@@ -98,7 +98,7 @@ struct PhotoSetCell: View, Equatable {
                                     .font(.system(size: isCompact ? 10 : 11, weight: .semibold))
                                     .foregroundStyle(pick == 1 ? Theme.Color.danger : Theme.Color.warning)
                                     .frame(width: isCompact ? 20 : 22, height: isCompact ? 20 : 22)
-                                    .background(.ultraThinMaterial, in: Circle())
+                                    .background(Color.black.opacity(0.62), in: Circle())
                                     .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline))
                             }
                         }
@@ -283,11 +283,11 @@ private struct FormatBadge: View {
                 Text(label.uppercased())
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .tracking(0.5)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(.white)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.62), in: Capsule())
             .overlay(
                 Capsule().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
             )
@@ -300,7 +300,7 @@ private struct FormatBadge: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.Color.warning)
                     .frame(width: 21, height: 21)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color.black.opacity(0.62), in: Circle())
                     .overlay(
                         Circle().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
                     )
@@ -309,7 +309,7 @@ private struct FormatBadge: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.Color.danger)
                     .frame(width: 21, height: 21)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(Color.black.opacity(0.62), in: Circle())
                     .overlay(
                         Circle().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
                     )
@@ -327,14 +327,14 @@ private struct RatingBadge: View {
         HStack(spacing: 3) {
             Text("\(rating)")
                 .font(.system(size: 11, weight: .bold, design: .rounded))
-                .foregroundStyle(.primary)
+                .foregroundStyle(.white)
             Image(systemName: "star.fill")
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(Theme.Color.rating)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(Color.black.opacity(0.62), in: Capsule())
         .overlay(
             Capsule().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
         )

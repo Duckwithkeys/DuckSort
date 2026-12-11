@@ -912,6 +912,15 @@ final class PhotoLibraryViewModel: ObservableObject {
                     self.exifLoadProgress = nil
                     return
                 }
+                // Yield completely to scrolling and visible thumbnail decoding so the
+                // grid never fights background EXIF for SSD IOPS or MainActor diffs.
+                while ScrollStateObserver.shared.isScrolling || ThumbnailService.shared.activeDecodeCount > 0 {
+                    if Task.isCancelled {
+                        self.exifLoadProgress = nil
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
                 let upper = min(offset + batchSize, uncachedSets.count)
                 let batch = Array(uncachedSets[offset..<upper])
                 let results = await Task.detached(priority: .utility) {

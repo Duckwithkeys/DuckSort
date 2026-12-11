@@ -21,9 +21,16 @@ struct PhotoGridView: View {
     @State private var showStatusToast = false
     @State private var statusFadeTask: Task<Void, Never>?
 
-    // Non-@State scroll offset holder so scrolling causes ZERO SwiftUI body re-evaluations.
+    // Non-@State scroll state holder so scrolling causes ZERO SwiftUI body re-evaluations.
     private final class ScrollOffsetBox {
         var y: CGFloat = 0
+        var viewportHeight: CGFloat = 800
+        var lastPrefetchRow: Int = -1
+        var prefetchTask: Task<Void, Never>?
+    }
+    private struct ScrollGeo: Equatable {
+        let offsetY: CGFloat
+        let viewportHeight: CGFloat
     }
     @State private var scrollOffsetBox = ScrollOffsetBox()
     @State private var marqueeStart: CGPoint? = nil
@@ -169,10 +176,27 @@ struct PhotoGridView: View {
                         .padding(.bottom, 52)
                     }
                 }
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    geo.contentOffset.y
-                } action: { _, newY in
-                    scrollOffsetBox.y = newY
+                .onScrollGeometryChange(for: ScrollGeo.self) { geo in
+                    ScrollGeo(offsetY: geo.contentOffset.y, viewportHeight: geo.containerSize.height)
+                } action: { oldGeo, newGeo in
+                    let scrollingDown = newGeo.offsetY >= oldGeo.offsetY
+                    scrollOffsetBox.y = newGeo.offsetY
+                    scrollOffsetBox.viewportHeight = max(200, newGeo.viewportHeight)
+                    scheduleScrollPrefetch(scrollingDown: scrollingDown)
+                }
+                .onAppear {
+                    scheduleScrollPrefetch(scrollingDown: true, force: true)
+                }
+                .onDisappear {
+                    scrollOffsetBox.prefetchTask?.cancel()
+                }
+                .onChange(of: viewModel.filteredPhotoSets.count) { _, _ in
+                    scrollOffsetBox.lastPrefetchRow = -1
+                    scheduleScrollPrefetch(scrollingDown: true, force: true)
+                }
+                .onChange(of: itemWidth) { _, _ in
+                    scrollOffsetBox.lastPrefetchRow = -1
+                    scheduleScrollPrefetch(scrollingDown: true, force: true)
                 }
                 .coordinateSpace(name: "PhotoGrid")
                 .background(GeometryReader { geometry in
@@ -281,6 +305,66 @@ struct PhotoGridView: View {
             .allowsHitTesting(false)
             .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
+    }
+
+    /// Proactively decodes the next 8 rows ahead of the viewport in the active
+    /// scroll direction so incoming cells hit `ThumbnailCache.global` synchronously
+    /// on frame 0 with zero placeholder flash.
+    private func scheduleScrollPrefetch(scrollingDown: Bool, force: Bool = false) {
+        let sets = viewModel.filteredPhotoSets
+        guard !sets.isEmpty else { return }
+
+        let cols = Self.columnCount(forWidth: gridContainerWidth, itemWidth: CGFloat(itemWidth))
+        let available = max(1, gridContainerWidth - Self.horizontalPadding * 2)
+        let cellW = (available - Self.gridSpacing * CGFloat(max(0, cols - 1))) / CGFloat(max(1, cols))
+        let cellH = cellW + 46
+        let strideY = max(1, cellH + Self.gridSpacing)
+
+        let totalRows = (sets.count + cols - 1) / cols
+        let firstVisibleRow = max(0, min(totalRows - 1, Int(floor((scrollOffsetBox.y - Self.topPadding) / strideY))))
+        let visibleRowCount = max(1, Int(ceil(scrollOffsetBox.viewportHeight / strideY)) + 1)
+        let lastVisibleRow = min(totalRows - 1, firstVisibleRow + visibleRowCount)
+
+        if !force && firstVisibleRow == scrollOffsetBox.lastPrefetchRow {
+            return
+        }
+        scrollOffsetBox.lastPrefetchRow = firstVisibleRow
+
+        let startRow: Int
+        let endRow: Int
+        if scrollingDown {
+            startRow = firstVisibleRow
+            endRow = min(totalRows - 1, lastVisibleRow + 8)
+        } else {
+            startRow = max(0, firstVisibleRow - 8)
+            endRow = lastVisibleRow
+        }
+        guard startRow <= endRow else { return }
+
+        let startIndex = startRow * cols
+        let endIndex = min(sets.count - 1, (endRow + 1) * cols - 1)
+        guard startIndex <= endIndex else { return }
+
+        let bucket = ThumbnailService.bucketSize(for: CGSize(width: itemWidth, height: itemWidth))
+        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+
+        // Order URLs closest to the viewport first so immediate rows finish before deeper lookahead.
+        let indices: [Int] = scrollingDown
+            ? Array(startIndex...endIndex)
+            : Array((startIndex...endIndex).reversed())
+
+        var urls: [URL] = []
+        urls.reserveCapacity(indices.count)
+        for idx in indices {
+            if let url = sets[idx].preferredPreviewURL,
+               ThumbnailCache.global.image(for: url, size: bucket) == nil {
+                urls.append(url)
+            }
+        }
+
+        scrollOffsetBox.prefetchTask?.cancel()
+        guard !urls.isEmpty else { return }
+        scrollOffsetBox.prefetchTask = ThumbnailService.prefetch(urls: urls, size: bucket, scale: scale)
     }
 
     @ViewBuilder

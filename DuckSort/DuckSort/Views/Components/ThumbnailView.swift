@@ -196,13 +196,31 @@ final class ThumbnailService: @unchecked Sendable {
         return ns
     }
 
-    /// Prefetch a batch of upcoming thumbnails in the background at low priority.
-    nonisolated static func prefetch(urls: [URL], size: CGSize, scale: CGFloat = 2.0) {
+    /// Prefetch a batch of upcoming thumbnails in parallel across CPU cores.
+    /// Returns a cancellable Task so fast scrolling can immediately cancel stale
+    /// prefetch windows and redirect all cores to the new scroll destination.
+    @discardableResult
+    nonisolated static func prefetch(urls: [URL], size: CGSize, scale: CGFloat = 2.0) -> Task<Void, Never> {
         let bucketed = Self.bucketSize(for: size)
-        Task.detached(priority: .utility) {
-            for url in urls {
-                if ThumbnailCache.global.image(for: url, size: bucketed) != nil { continue }
-                _ = await ThumbnailService.shared.thumbnail(for: url, size: bucketed, scale: scale)
+        return Task.detached(priority: .utility) {
+            let maxWorkers = max(4, ProcessInfo.processInfo.activeProcessorCount)
+            await withTaskGroup(of: Void.self) { group in
+                var inFlight = 0
+                for url in urls {
+                    if Task.isCancelled { break }
+                    if ThumbnailCache.global.image(for: url, size: bucketed) != nil { continue }
+                    if inFlight >= maxWorkers {
+                        await group.next()
+                        inFlight -= 1
+                    }
+                    if Task.isCancelled { break }
+                    inFlight += 1
+                    group.addTask {
+                        guard !Task.isCancelled else { return }
+                        _ = await ThumbnailService.shared.thumbnail(for: url, size: bucketed, scale: scale)
+                    }
+                }
+                await group.waitForAll()
             }
         }
     }
@@ -251,6 +269,13 @@ final class ThumbnailService: @unchecked Sendable {
             try await self.semaphore.acquire()
         } catch {
             return nil
+        }
+
+        // Re-check RAM cache after acquiring semaphore: a scroll-ahead prefetch
+        // may have finished decoding this exact URL while we waited.
+        if !skipMemoryCache, let hit = ThumbnailCache.global.image(for: url, size: bucketSize) {
+            await self.semaphore.release()
+            return hit
         }
 
         do {
@@ -528,14 +553,14 @@ final class ThumbnailCache {
         let physicalMemory = ProcessInfo.processInfo.physicalMemory
         let memoryGB = Int(physicalMemory / (1024 * 1024 * 1024))
         if memoryGB >= 32 {
-            cache.countLimit = 2500
-            cache.totalCostLimit = 400 * 1024 * 1024
+            cache.countLimit = 4000
+            cache.totalCostLimit = 900 * 1024 * 1024
         } else if memoryGB >= 16 {
-            cache.countLimit = 1500
-            cache.totalCostLimit = 200 * 1024 * 1024
+            cache.countLimit = 2500
+            cache.totalCostLimit = 512 * 1024 * 1024
         } else {
-            cache.countLimit = 800
-            cache.totalCostLimit = 120 * 1024 * 1024
+            cache.countLimit = 1200
+            cache.totalCostLimit = 256 * 1024 * 1024
         }
     }
 
