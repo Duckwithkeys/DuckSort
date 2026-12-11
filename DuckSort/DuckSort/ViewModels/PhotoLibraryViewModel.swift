@@ -900,6 +900,11 @@ final class PhotoLibraryViewModel: ObservableObject {
             self.applySidecarOnlyResults(sidecarResults)
 
             // Pass 2: Adaptive full-core EXIF trickle for uncached sets + persist to SQLite.
+            // Give the first viewport of visible thumbnails 350 ms of uncontested CPU/SSD
+            // bandwidth so the grid pops in instantaneously before background EXIF starts.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+
             self.exifLoadProgress = (completed: cachedHits.count, total: sets.count)
             var offset = 0
             while offset < uncachedSets.count {

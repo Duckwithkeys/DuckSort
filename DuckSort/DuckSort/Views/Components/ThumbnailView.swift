@@ -33,7 +33,6 @@ struct ThumbnailView: View {
     var cornerRadius: CGFloat = Theme.Radius.xl
     var contentMode: ContentMode = .fill
     @StateObject private var loader = ThumbnailLoader()
-    @State private var isLoading = true
 
     var body: some View {
         let bucketed = ThumbnailService.bucketSize(for: size)
@@ -63,29 +62,19 @@ struct ThumbnailView: View {
                         Image(nsImage: image)
                             .resizable()
                             .aspectRatio(contentMode: contentMode)
-                    } else {
-                        // Show subtle animated shimmer while loading
-                        ShimmerView()
-                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-                            .opacity(isLoading ? 1 : 0)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
-            guard let url else {
-                isLoading = false
-                return
-            }
+            guard let url else { return }
 
             // Fast synchronous memory-cache hit (already rendered above)
             if let hit = ThumbnailCache.global.image(for: url, size: bucketed) {
                 loader.image = hit
-                isLoading = false
                 return
             }
 
-            isLoading = true
             let scale = NSScreen.main?.backingScaleFactor ?? 2
             let ext = url.pathExtension.lowercased()
             let isRaw = FileExtension.rawLikeExtensions.contains(ext) && !FileExtension.heifLikeExtensions.contains(ext)
@@ -114,7 +103,6 @@ struct ThumbnailView: View {
                 guard !Task.isCancelled else { return }
                 loader.image = result
             }
-            isLoading = false
         }
     }
 }
@@ -122,35 +110,6 @@ struct ThumbnailView: View {
 private struct ThumbnailTaskKey: Equatable {
     let url: URL?
     let bucket: Int
-}
-
-// MARK: - Shimmer placeholder
-
-/// Lightweight animated shimmer shown while thumbnails decode.
-private struct ShimmerView: View {
-    @State private var phase: CGFloat = 0
-
-    var body: some View {
-        GeometryReader { geo in
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        stops: [
-                            .init(color: Theme.Color.cellBackground.opacity(0.6), location: 0),
-                            .init(color: Theme.Color.separator.opacity(0.4), location: 0.4),
-                            .init(color: Theme.Color.cellBackground.opacity(0.6), location: 1)
-                        ],
-                        startPoint: UnitPoint(x: phase - 0.3, y: 0.5),
-                        endPoint: UnitPoint(x: phase + 0.3, y: 0.5)
-                    )
-                )
-                .onAppear {
-                    withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
-                        phase = 1.3
-                    }
-                }
-        }
-    }
 }
 
 // MARK: - Loader
@@ -177,18 +136,18 @@ final class ThumbnailService: @unchecked Sendable {
     )
 
     /// Quantize thumbnail decode dimensions into crisp Retina tiers (points)
-    /// so Filmstrip (120 pt -> 240 px) and Grid (220 / 320 / 440 pt -> 440 / 640 / 880 px)
+    /// so Filmstrip (120 pt -> 240 px) and Grid (200 / 300 / 400 pt -> 400 / 600 / 800 px)
     /// decode at optimal speed without wasting CPU on oversized textures.
     nonisolated static func bucketSize(for size: CGSize) -> CGSize {
         let maxDim = max(size.width, size.height)
         if maxDim <= 100 {
             return CGSize(width: 120, height: 120)
-        } else if maxDim <= 180 {
-            return CGSize(width: 220, height: 220)
-        } else if maxDim <= 320 {
-            return CGSize(width: 320, height: 320)
+        } else if maxDim <= 210 {
+            return CGSize(width: 200, height: 200)
+        } else if maxDim <= 310 {
+            return CGSize(width: 300, height: 300)
         } else {
-            return CGSize(width: 440, height: 440)
+            return CGSize(width: 400, height: 400)
         }
     }
 
@@ -197,13 +156,13 @@ final class ThumbnailService: @unchecked Sendable {
     private let semaphore = AsyncSemaphore(
         limit: max(8, ProcessInfo.processInfo.activeProcessorCount * 2)
     )
-    private let inFlightLock = NSLock()
-    private var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
+    private let activeCountLock = NSLock()
+    private var _activeDecodes: Int = 0
 
     /// Count of currently active thumbnail decodes (used to politely throttle
     /// background EXIF scanning while visible thumbnails are decoding).
     var activeDecodeCount: Int {
-        inFlightLock.withLock { inFlightTasks.count }
+        activeCountLock.withLock { _activeDecodes }
     }
 
     private init() {}
@@ -254,6 +213,7 @@ final class ThumbnailService: @unchecked Sendable {
 
     func thumbnail(for url: URL?, size: CGSize, scale: CGFloat = 2.0, skipMemoryCache: Bool = false) async -> NSImage? {
         guard let url else { return nil }
+        guard !Task.isCancelled else { return nil }
 
         let bucketSize = diskCacheSize(for: size)
 
@@ -262,54 +222,48 @@ final class ThumbnailService: @unchecked Sendable {
             return hit
         }
 
-        // 2. In-flight task deduplication (lightweight NSLock, zero actor serialization)
-        let key = "\(url.path)_\(Int(bucketSize.width))x\(Int(bucketSize.height))"
-        let task: Task<NSImage?, Never> = inFlightLock.withLock {
-            if let existing = inFlightTasks[key] {
-                return existing
-            }
-            let created = Task<NSImage?, Never>(priority: .medium) {
-                defer {
-                    self.inFlightLock.withLock {
-                        _ = self.inFlightTasks.removeValue(forKey: key)
-                    }
-                }
+        let ext = url.pathExtension.lowercased()
+        let isJPEG = (ext == "jpg" || ext == "jpeg")
 
-                // 2a. Disk cache (pre-decompressed off main thread!)
-                let diskHit: NSImage? = await withCheckedContinuation { continuation in
-                    Self.decodeQueue.async {
-                        continuation.resume(returning: DiskThumbnailCache.shared.image(for: url, size: bucketSize))
-                    }
-                }
-                if let diskHit {
-                    ThumbnailCache.global.insert(diskHit, for: url, size: bucketSize)
-                    return diskHit
-                }
+        // 2. Structured, immediately-cancellable decode path!
+        // Running inside the caller's structured task means scrolling a cell off-screen
+        // cancels it immediately before it ever touches disk or consumes a semaphore slot.
+        activeCountLock.withLock { _activeDecodes += 1 }
+        defer { activeCountLock.withLock { _activeDecodes = max(0, _activeDecodes - 1) } }
 
-                do {
-                    try Task.checkCancellation()
-                    try await self.semaphore.acquire()
-                } catch {
-                    return nil
-                }
-
-                do {
-                    let result = try await self.decode(url: url, size: bucketSize, scale: scale, bucketSize: bucketSize)
-                    await self.semaphore.release()
-                    return result
-                } catch {
-                    await self.semaphore.release()
-                    return nil
+        // 2a. Disk cache (only check for non-JPEGs — hardware JPEG downscale is faster than
+        // SHA-256 hashing + disk-cache lookup + re-encoding!)
+        if !isJPEG {
+            guard !Task.isCancelled else { return nil }
+            let diskHit: NSImage? = await withCheckedContinuation { continuation in
+                Self.decodeQueue.async {
+                    continuation.resume(returning: DiskThumbnailCache.shared.image(for: url, size: bucketSize))
                 }
             }
-            inFlightTasks[key] = created
-            return created
+            if let diskHit {
+                ThumbnailCache.global.insert(diskHit, for: url, size: bucketSize)
+                return diskHit
+            }
         }
 
-        return await task.value
+        do {
+            try Task.checkCancellation()
+            try await self.semaphore.acquire()
+        } catch {
+            return nil
+        }
+
+        do {
+            let result = try await self.decode(url: url, size: bucketSize, scale: scale, bucketSize: bucketSize, persistToDisk: !isJPEG)
+            await self.semaphore.release()
+            return result
+        } catch {
+            await self.semaphore.release()
+            return nil
+        }
     }
 
-    private func decode(url: URL, size: CGSize, scale: CGFloat, bucketSize: CGSize) async throws -> NSImage? {
+    private func decode(url: URL, size: CGSize, scale: CGFloat, bucketSize: CGSize, persistToDisk: Bool) async throws -> NSImage? {
         try Task.checkCancellation()
 
         let maxPixels = max(size.width, size.height) * scale
@@ -327,9 +281,6 @@ final class ThumbnailService: @unchecked Sendable {
                 try Task.checkCancellation()
                 let ns = NSImage(cgImage: fastCG, size: NSSize(width: fastCG.width, height: fastCG.height))
                 ThumbnailCache.global.insert(ns, for: url, size: bucketSize)
-                Task(priority: .background) {
-                    await DiskThumbnailCache.shared.insert(ns, for: url, size: bucketSize)
-                }
                 return ns
             }
         }
@@ -339,8 +290,10 @@ final class ThumbnailService: @unchecked Sendable {
             try Task.checkCancellation()
             let ns = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
             ThumbnailCache.global.insert(ns, for: url, size: bucketSize)
-            Task(priority: .background) {
-                await DiskThumbnailCache.shared.insert(ns, for: url, size: bucketSize)
+            if persistToDisk {
+                Task(priority: .background) {
+                    await DiskThumbnailCache.shared.insert(ns, for: url, size: bucketSize)
+                }
             }
             return ns
         }
@@ -452,7 +405,7 @@ final class ThumbnailService: @unchecked Sendable {
             Self.decodeQueue.async {
                 let ext = url.pathExtension.lowercased()
                 var sourceOptions: [CFString: Any] = [
-                    kCGImageSourceShouldCache: true
+                    kCGImageSourceShouldCache: false
                 ]
                 if let typeHint = FileExtension.typeIdentifierHint(for: ext) {
                     sourceOptions[kCGImageSourceTypeIdentifierHint] = typeHint
@@ -465,8 +418,7 @@ final class ThumbnailService: @unchecked Sendable {
                 var decodeOptions: [CFString: Any] = [
                     kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                     kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceShouldAllowFloat: true
+                    kCGImageSourceShouldCacheImmediately: true
                 ]
                 if alwaysCreate {
                     decodeOptions[kCGImageSourceCreateThumbnailFromImageAlways] = true
@@ -478,7 +430,11 @@ final class ThumbnailService: @unchecked Sendable {
                     continuation.resume(returning: nil)
                     return
                 }
-                let oriented = Self.ensureOrientedIfNeeded(from: source, thumbnail: result)
+                // Only HEIF/HIF (e.g. Fuji .HIF) can ignore kCGImageSourceCreateThumbnailWithTransform;
+                // skip full EXIF property parsing on JPEGs/RAWs for maximum throughput.
+                let oriented = FileExtension.heifLikeExtensions.contains(ext)
+                    ? Self.ensureOrientedIfNeeded(from: source, thumbnail: result)
+                    : result
                 continuation.resume(returning: oriented)
             }
         }
@@ -595,15 +551,14 @@ final class ThumbnailCache {
     /// all bucket tiers so LargeImagePane can render instantaneously on frame 0.
     func anyCachedImage(for url: URL) -> NSImage? {
         let sizes = [
+            CGSize(width: 400, height: 400),
+            CGSize(width: 300, height: 300),
+            CGSize(width: 200, height: 200),
+            CGSize(width: 120, height: 120),
             CGSize(width: 440, height: 440),
             CGSize(width: 320, height: 320),
             CGSize(width: 220, height: 220),
-            CGSize(width: 120, height: 120),
-            CGSize(width: 800, height: 800),
-            CGSize(width: 560, height: 560),
-            CGSize(width: 600, height: 600),
-            CGSize(width: 160, height: 160),
-            CGSize(width: 128, height: 128)
+            CGSize(width: 160, height: 160)
         ]
         for s in sizes {
             if let hit = cache.object(forKey: cacheKey(for: url, size: s)) {

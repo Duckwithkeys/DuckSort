@@ -285,10 +285,12 @@ struct PhotoGridView: View {
 
     @ViewBuilder
     private func cell(for photoSet: PhotoSet, isFocused: Bool) -> some View {
+        let bucket = ThumbnailService.bucketSize(for: CGSize(width: itemWidth, height: itemWidth)).width
         EquatableView(content: PhotoSetCell(
             photoSet: photoSet,
             tags: viewModel.assignedTags(for: photoSet),
             isFocusedGridItem: isFocused,
+            thumbnailPointSize: bucket,
             isCompact: itemWidth < 155,
             handleClick: { click in
                 if let idx = viewModel.filteredPhotoSets.firstIndex(where: { $0.id == photoSet.id }) {

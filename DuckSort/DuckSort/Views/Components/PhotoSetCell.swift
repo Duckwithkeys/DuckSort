@@ -17,6 +17,7 @@ struct PhotoSetCell: View, Equatable {
     let photoSet: PhotoSet
     let tags: [CustomTag]
     let isFocusedGridItem: Bool
+    var thumbnailPointSize: CGFloat = 200
     var aspectFit: Bool = false
     var isCompact: Bool = false
     let handleClick: (MouseClick) -> Void
@@ -27,6 +28,7 @@ struct PhotoSetCell: View, Equatable {
         lhs.photoSet == rhs.photoSet &&
         lhs.tags == rhs.tags &&
         lhs.isFocusedGridItem == rhs.isFocusedGridItem &&
+        lhs.thumbnailPointSize == rhs.thumbnailPointSize &&
         lhs.aspectFit == rhs.aspectFit &&
         lhs.isCompact == rhs.isCompact
     }
@@ -149,6 +151,7 @@ struct PhotoSetCell: View, Equatable {
     private var thumbnail: some View {
         ThumbnailView(
             url: photoSet.preferredPreviewURL,
+            size: CGSize(width: thumbnailPointSize, height: thumbnailPointSize),
             contentMode: aspectFit ? .fit : .fill
         )
         .frame(maxWidth: .infinity)
