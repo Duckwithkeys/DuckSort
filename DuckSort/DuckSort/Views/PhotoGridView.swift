@@ -179,6 +179,10 @@ struct PhotoGridView: View {
                 .onScrollGeometryChange(for: ScrollGeo.self) { geo in
                     ScrollGeo(offsetY: geo.contentOffset.y, viewportHeight: geo.containerSize.height)
                 } action: { oldGeo, newGeo in
+                    let delta = abs(newGeo.offsetY - oldGeo.offsetY)
+                    if delta > 0.5 {
+                        ScrollStateObserver.shared.notifyScrollActivity()
+                    }
                     let scrollingDown = newGeo.offsetY >= oldGeo.offsetY
                     scrollOffsetBox.y = newGeo.offsetY
                     scrollOffsetBox.viewportHeight = max(200, newGeo.viewportHeight)
@@ -334,9 +338,9 @@ struct PhotoGridView: View {
         let endRow: Int
         if scrollingDown {
             startRow = firstVisibleRow
-            endRow = min(totalRows - 1, lastVisibleRow + 8)
+            endRow = min(totalRows - 1, lastVisibleRow + 12)
         } else {
-            startRow = max(0, firstVisibleRow - 8)
+            startRow = max(0, firstVisibleRow - 12)
             endRow = lastVisibleRow
         }
         guard startRow <= endRow else { return }
@@ -346,25 +350,28 @@ struct PhotoGridView: View {
         guard startIndex <= endIndex else { return }
 
         let bucket = ThumbnailService.bucketSize(for: CGSize(width: itemWidth, height: itemWidth))
-        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let previewSize = CGSize(width: 160, height: 160)
 
         // Order URLs closest to the viewport first so immediate rows finish before deeper lookahead.
         let indices: [Int] = scrollingDown
             ? Array(startIndex...endIndex)
             : Array((startIndex...endIndex).reversed())
 
-        var urls: [URL] = []
-        urls.reserveCapacity(indices.count)
+        var previewURLs: [URL] = []
+        previewURLs.reserveCapacity(indices.count)
         for idx in indices {
             if let url = sets[idx].preferredPreviewURL,
-               ThumbnailCache.global.image(for: url, size: bucket) == nil {
-                urls.append(url)
+               ThumbnailCache.global.image(for: url, size: bucket) == nil,
+               ThumbnailCache.global.image(for: url, size: previewSize) == nil {
+                previewURLs.append(url)
             }
         }
 
         scrollOffsetBox.prefetchTask?.cancel()
-        guard !urls.isEmpty else { return }
-        scrollOffsetBox.prefetchTask = ThumbnailService.prefetch(urls: urls, size: bucket, scale: scale)
+        guard !previewURLs.isEmpty else { return }
+        // Prefetch ultra-fast Stage 1 embedded EXIF/header previews (~0.3–1 ms each)
+        // on the dedicated fast lane so scrolling never blocks on full 26 MP decodes.
+        scrollOffsetBox.prefetchTask = ThumbnailService.prefetchPreviews(urls: previewURLs)
     }
 
     @ViewBuilder

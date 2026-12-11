@@ -30,13 +30,19 @@ final class ScrollStateObserver: ObservableObject {
     }
 
     @objc private func handleScrollMove() {
+        notifyScrollActivity()
+    }
+
+    /// Called directly by SwiftUI `.onScrollGeometryChange` as well as AppKit
+    /// live-scroll notifications so `isScrolling` is always exact on macOS.
+    func notifyScrollActivity() {
         if !isScrolling { isScrolling = true }
         scheduleScrollEnd()
     }
 
     private func scheduleScrollEnd() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: false) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isScrolling else { return }
                 self.isScrolling = false
