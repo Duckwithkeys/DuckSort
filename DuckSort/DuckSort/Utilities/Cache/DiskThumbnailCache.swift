@@ -56,14 +56,20 @@ actor DiskThumbnailCache {
 
     // MARK: - Public API
 
-    /// Reads a cached thumbnail directly from disk without blocking on the actor
-    /// or writing LRU mtime attributes on every hit, so all CPU cores can serve
-    /// disk-cached thumbnails in parallel.
+    /// Reads and pre-decompresses a cached thumbnail directly from disk off the
+    /// main thread (no actor serialization, no lazy main-thread JPEG decompression).
     nonisolated func image(for url: URL, size: CGSize) -> NSImage? {
         let fileURL = cacheFileURL(for: url, size: size)
-        guard FileManager.default.fileExists(atPath: fileURL.path),
-              let image = NSImage(contentsOf: fileURL) else { return nil }
-        return image
+        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, [
+            kCGImageSourceTypeIdentifierHint: "public.jpeg" as CFString,
+            kCGImageSourceShouldCache: false
+        ] as CFDictionary),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, [
+                  kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
     /// Writes an NSImage to disk as JPEG. Evicts LRU entries if the budget

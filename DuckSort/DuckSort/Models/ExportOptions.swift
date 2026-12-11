@@ -7,7 +7,7 @@ import Foundation
 
 
 
-struct MetadataSnapshot: Sendable {
+struct MetadataSnapshot: Codable, Sendable {
     var cameraModel: String? = nil
     var lensModel: String? = nil
     var captureDate: Date? = nil

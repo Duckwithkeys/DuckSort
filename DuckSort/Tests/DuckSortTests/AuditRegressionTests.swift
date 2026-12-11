@@ -185,4 +185,79 @@ struct AuditRegressionTests {
         #expect(!mgr.canUndo)
         #expect(!mgr.canRedo)
     }
+
+    @Test("FastRAWPreviewExtractor extracts embedded JPEG from Fuji RAF header")
+    func fastRAWPreviewExtractor_fujiRAF() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Build a valid >4KB JPEG payload
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(
+            data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 128 * 4,
+            space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
+        let cgImage = ctx.makeImage()!
+        let jpegBuf = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(jpegBuf as CFMutableData, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+        var jpegData = jpegBuf as Data
+        // Pad to >4096 bytes if compact
+        if jpegData.count < 4_200 {
+            jpegData.append(Data(repeating: 0x00, count: 4_200 - jpegData.count))
+        }
+
+        // Assemble minimal Fuji RAF container: 128-byte header + embedded JPEG
+        var raf = Data(repeating: 0, count: 128)
+        let magic = Data("FUJIFILMCCD-RAW ".utf8)
+        raf.replaceSubrange(0..<16, with: magic)
+        var offsetBE = UInt32(128).bigEndian
+        var lengthBE = UInt32(jpegData.count).bigEndian
+        withUnsafeBytes(of: &offsetBE) { raf.replaceSubrange(0x54..<0x58, with: $0) }
+        withUnsafeBytes(of: &lengthBE) { raf.replaceSubrange(0x58..<0x5C, with: $0) }
+        raf.append(jpegData)
+
+        let rafURL = tempDir.appendingPathComponent("DSCF9999.RAF")
+        try raf.write(to: rafURL)
+
+        let decoded = FastRAWPreviewExtractor.decodePreviewCGImage(from: rafURL, maxPixels: 128)
+        #expect(decoded != nil)
+        #expect(decoded?.width == 128)
+        #expect(decoded?.height == 128)
+    }
+
+    @Test("SQLiteMetadataCache round-trips entries and auto-invalidates on file change")
+    func sqliteMetadataCache_roundTripAndInvalidation() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("test_meta.sqlite")
+        let cache = SQLiteMetadataCache(databaseURL: dbURL)
+
+        let mediaURL = tempDir.appendingPathComponent("IMG_1000.JPG")
+        try Data("hello-image-bytes".utf8).write(to: mediaURL)
+
+        let photoID = UUID()
+        let entry = CachedPhotoMetadataEntry(
+            metadata: MetadataSnapshot(cameraModel: "X-H2S", aperture: 2.8, iso: 800),
+            sidecarTags: ["Stage", "Portrait"],
+            sidecarRating: 5,
+            sidecarPick: 1,
+            sidecarDescription: "Opening scene"
+        )
+
+        cache.batchStore([(mediaURL: mediaURL, xmpURL: nil, entry: entry)])
+        let hits = cache.batchLookup(items: [(id: photoID, mediaURL: mediaURL, xmpURL: nil)])
+        #expect(hits[photoID]?.metadata.cameraModel == "X-H2S")
+        #expect(hits[photoID]?.sidecarRating == 5)
+        #expect(hits[photoID]?.sidecarTags == ["Stage", "Portrait"])
+
+        // Modifying the file changes size/mtime -> cache automatically invalidates
+        try Data("modified-larger-image-bytes-12345".utf8).write(to: mediaURL)
+        let afterModify = cache.batchLookup(items: [(id: photoID, mediaURL: mediaURL, xmpURL: nil)])
+        #expect(afterModify[photoID] == nil)
+    }
 }

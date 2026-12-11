@@ -79,18 +79,21 @@ struct FilmstripView: View {
     private func prefetchNeighbors(around index: Int) {
         let list = viewModel.filteredPhotoSets
         guard !list.isEmpty else { return }
-        let window = 10
+        let window = 12
         let start = max(0, index - window)
         let end = min(list.count - 1, index + window)
         guard start <= end else { return }
-        let size = Self.thumbSize
+        let bucketed = ThumbnailService.bucketSize(for: Self.thumbSize)
         let scale = NSScreen.main?.backingScaleFactor ?? 2
+        var urlsToPrefetch: [URL] = []
+        urlsToPrefetch.reserveCapacity(end - start + 1)
         for i in start...end {
             guard let url = list[i].preferredPreviewURL else { continue }
-            if ThumbnailCache.global.image(for: url, size: size) != nil { continue }
-            Task(priority: .utility) {
-                _ = await ThumbnailService.shared.thumbnail(for: url, size: size, scale: scale)
-            }
+            if ThumbnailCache.global.anyCachedImage(for: url) != nil { continue }
+            urlsToPrefetch.append(url)
+        }
+        if !urlsToPrefetch.isEmpty {
+            ThumbnailService.prefetch(urls: urlsToPrefetch, size: bucketed, scale: scale)
         }
     }
 }

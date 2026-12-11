@@ -210,16 +210,26 @@ struct MetadataReader: Sendable {
                 }
             }
 
-            // Always check embedded XMP for tags, ratings, and capture date
+            // Targeted embedded XMP extraction: only parse rating, pick, keywords,
+            // caption, and (if still missing) captureDate — skips ~30 redundant regexes.
             if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
                 if let xmpData = CGImageMetadataCreateXMPData(metadata, nil) as Data?,
                    let xmpString = String(data: xmpData, encoding: .utf8) {
-                    let xmpSnapshot = parseXMPText(xmpString)
-                    if rating == nil { rating = xmpSnapshot.rating }
-                    if pick == nil   { pick   = xmpSnapshot.pick   }
-                    if captureDate == nil { captureDate = xmpSnapshot.captureDate }
-                    if caption == nil { caption = xmpSnapshot.caption }
-                    keywords.formUnion(xmpSnapshot.keywords)
+                    if rating == nil, xmpString.contains("Rating") {
+                        rating = XMPTaggingService.extractRating(from: xmpString)
+                    }
+                    if pick == nil, (xmpString.contains("good") || xmpString.contains("Label") || xmpString.contains("Pick")) {
+                        pick = XMPTaggingService.extractPick(from: xmpString)
+                    }
+                    if xmpString.contains("subject") || xmpString.contains("hierarchicalSubject") {
+                        keywords.formUnion(Self.extractKeywords(from: xmpString))
+                    }
+                    if caption == nil, xmpString.contains("description") {
+                        caption = Self.extractDescription(from: xmpString)
+                    }
+                    if captureDate == nil, (xmpString.contains("DateTimeOriginal") || xmpString.contains("CreateDate") || xmpString.contains("DateCreated")) {
+                        captureDate = parseXMPText(xmpString).captureDate
+                    }
                 } else {
                     CGImageMetadataEnumerateTagsUsingBlock(metadata, nil, nil) { path, tag in
                         let pathStr = path as String

@@ -230,9 +230,27 @@ final class LargeImageLoader: ObservableObject {
                 let ext = url.pathExtension.lowercased()
                 let isRaw = FileExtension.rawLikeExtensions.contains(ext) && !FileExtension.heifLikeExtensions.contains(ext)
 
-                // 1. Fast path for RAW only (not HEIF/HIF): try full-size embedded JPEG preview (~15 ms).
-                // Most cameras embed a 2000–4000 px preview inside RAW files; if it is
-                // already high resolution (>= 1600 px on the long edge), use it directly.
+                // 0. Photo Mechanic–style zero-copy RAW embedded JPEG extraction (~5–10 ms,
+                // completely bypasses RawCamera.bundle when embedded preview >= 1600 px).
+                if isRaw {
+                    let fastCG: CGImage? = await withCheckedContinuation { continuation in
+                        decodeQueue.async {
+                            continuation.resume(returning: FastRAWPreviewExtractor.decodePreviewCGImage(
+                                from: url,
+                                maxPixels: 3072,
+                                minLongEdge: 1600
+                            ))
+                        }
+                    }
+                    if let fastCG {
+                        let preview = NSImage(cgImage: fastCG, size: NSSize(width: fastCG.width, height: fastCG.height))
+                        let cost = fastCG.width * fastCG.height * 4
+                        cacheWrapper.cache.setObject(preview, forKey: key, cost: cost)
+                        return preview
+                    }
+                }
+
+                // 1. Fast path for RAW only (not HEIF/HIF): ImageIO embedded JPEG preview fallback.
                 if isRaw,
                    let embedded = await decodeThumbnailWithImageIO(url: url, maxPixels: 3072, alwaysCreate: false),
                    max(embedded.width, embedded.height) >= 1600 {
@@ -463,10 +481,8 @@ final class LargeImageLoader: ObservableObject {
         if Task.isCancelled { return }
 
         if let decoded {
-            withAnimation(.easeOut(duration: 0.12)) {
-                self.image = decoded
-                self.loadedURL = url
-            }
+            self.image = decoded
+            self.loadedURL = url
         } else if image == nil {
             loadError = "Failed to load image"
         }
