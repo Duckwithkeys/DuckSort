@@ -588,9 +588,9 @@ final class PhotoLibraryViewModel: ObservableObject {
     
     func metadata(for photoSet: PhotoSet) -> MetadataSnapshot {
         var snapshot = photoMetadata[photoSet.id] ?? MetadataSnapshot()
-        if let caption = photoCaptions[photoSet.id] {
-            snapshot.caption = caption
-        }
+        snapshot.rating = photoSet.rating
+        snapshot.pick = photoSet.pick
+        snapshot.caption = photoCaptions[photoSet.id]
         return snapshot
     }
 
@@ -2237,9 +2237,21 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
     
     // MARK: - Plain transfer (no routing)
+
+    func waitForPendingEdits() async {
+        await tagTask?.value
+    }
+
+    func waitForTransfer() async {
+        await transferTask?.value
+    }
     
     func transferSelectedPhotoSets(operation: TransferOperation) {
         guard let destinationDirectory else { return }
+        transferSelectedPhotoSets(operation: operation, to: destinationDirectory)
+    }
+
+    func transferSelectedPhotoSets(operation: TransferOperation, to destinationDirectory: URL) {
         let selected = selectedPhotoSets
         guard !selected.isEmpty else {
             errorMessage = TransferError.noSelection.localizedDescription
@@ -2260,11 +2272,13 @@ final class PhotoLibraryViewModel: ObservableObject {
             destinationDirectory: destinationDirectory,
             photoSets: selected,
             tagNames: tagNameMap,
-            metadata: photoMetadata
+            metadata: Dictionary(uniqueKeysWithValues: selected.map { ($0.id, metadata(for: $0)) })
         )
         let currentSources = sourceDirectories
         transferTask = Task { @MainActor [transferService, currentSources] in
             do {
+                await self.waitForPendingEdits()
+                try Task.checkCancellation()
                 let summary = try await transferService.execute(plan) { progress in
                     Task { @MainActor in
                         self.operationProgress = progress
@@ -2306,11 +2320,19 @@ final class PhotoLibraryViewModel: ObservableObject {
             errorMessage = "Create an export routing rule first."
             return
         }
-        
+        prepareRoutedPlan(operation, photos: selected, to: destinationDirectory, rule: rule)
+    }
+
+    func prepareRoutedPlan(
+        _ operation: RoutedOperation,
+        photos selected: [PhotoSet],
+        to destinationDirectory: URL,
+        rule: ExportPathRule
+    ) {
         let routedPhotos: [RoutedPhoto] = selected.map { photo in
             RoutedPhoto(
                 photoSet: photo,
-                metadata: photoMetadata[photo.id] ?? MetadataSnapshot(),
+                metadata: metadata(for: photo),
                 tags: tagStore.assignedTags(for: photo.id)
             )
         }
@@ -2345,6 +2367,8 @@ final class PhotoLibraryViewModel: ObservableObject {
         let currentSources = sourceDirectories
         transferTask = Task { @MainActor [routedTransfer, currentSources] in
             do {
+                await self.waitForPendingEdits()
+                try Task.checkCancellation()
                 let summary = try await routedTransfer.execute(
                     plan,
                     categoryNameProvider: categoryNameProvider

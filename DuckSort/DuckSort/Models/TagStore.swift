@@ -60,7 +60,7 @@ final class TagStore: ObservableObject {
         categoriesByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
     }
 
-    init() {
+    convenience init() {
         let appSupport = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first ?? FileManager.default.temporaryDirectory
@@ -72,7 +72,11 @@ final class TagStore: ObservableObject {
         }
         
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.storeURL = folder.appendingPathComponent("tags.json")
+        self.init(storeURL: folder.appendingPathComponent("tags.json"))
+    }
+
+    init(storeURL: URL) {
+        self.storeURL = storeURL
         load()
         if categories.isEmpty && tags.isEmpty {
             seedDefaults()
@@ -419,6 +423,10 @@ final class TagStore: ObservableObject {
                 // Task was cancelled
             }
         }
+    }
+
+    func waitForSave() async {
+        await saveTask?.value
     }
 
     private func performSave() {
