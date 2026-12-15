@@ -48,13 +48,17 @@ final class TagPackLibrary: ObservableObject {
 
     private let storeURL: URL
 
-    init() {
+    convenience init() {
         let appSupport = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first ?? FileManager.default.temporaryDirectory
         let folder = appSupport.appendingPathComponent("DuckSort", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.storeURL = folder.appendingPathComponent("tag-packs.json")
+        self.init(storeURL: folder.appendingPathComponent("tag-packs.json"))
+    }
+
+    init(storeURL: URL) {
+        self.storeURL = storeURL
         load()
         rebuildIndexes()
         if packs.isEmpty {

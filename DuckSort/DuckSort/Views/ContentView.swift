@@ -316,18 +316,16 @@ struct PhotoKeyboardShortcuts {
 
     // MARK: - Global Key Handling
 
-    private func eventMatchesShortcut(_ event: NSEvent, shortcut: KeyboardShortcutInfo) -> Bool {
-        guard let chars = event.charactersIgnoringModifiers?.lowercased(),
-              chars.count == 1,
-              let char = chars.first else { return false }
-
-        if String(char) != shortcut.key.lowercased() { return false }
-
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        return flags.contains(.shift)    == shortcut.shift &&
-               flags.contains(.control)  == shortcut.control &&
-               flags.contains(.option)   == shortcut.option &&
-               flags.contains(.command)  == shortcut.command
+    private func shortcut(for event: NSEvent) -> KeyboardShortcutInfo? {
+        guard let key = event.charactersIgnoringModifiers?.lowercased(), key.count == 1 else { return nil }
+        let flags = event.modifierFlags
+        return KeyboardShortcutInfo(
+            key: key,
+            shift: flags.contains(.shift),
+            control: flags.contains(.control),
+            option: flags.contains(.option),
+            command: flags.contains(.command)
+        )
     }
 
     func handleGlobalKeyPress(_ event: NSEvent) -> Bool {
@@ -365,55 +363,26 @@ struct PhotoKeyboardShortcuts {
             return true
         }
 
-        if let autoAdvanceHotkeyStr = toggleShortcut,
-           !autoAdvanceHotkeyStr.isEmpty {
-            let autoAdvanceShortcut = KeyboardShortcutInfo.parse(autoAdvanceHotkeyStr)
-            if !autoAdvanceShortcut.key.isEmpty && eventMatchesShortcut(event, shortcut: autoAdvanceShortcut) {
+        if let pressed = shortcut(for: event) {
+            if let toggleShortcut, pressed == KeyboardShortcutInfo.parse(toggleShortcut) {
                 UserPreferences.shared.speedCullingEnabled.toggle()
                 viewModel.triggerHapticFeedback()
                 viewModel.setStatusMessage("Speed Culling (Auto-Advance): \(UserPreferences.shared.speedCullingEnabled ? "Enabled" : "Disabled")")
                 return true
             }
-        }
-
-        if let photomatorHotkeyStr = editorShortcut,
-           !photomatorHotkeyStr.isEmpty {
-            let photomatorShortcut = KeyboardShortcutInfo.parse(photomatorHotkeyStr)
-            if !photomatorShortcut.key.isEmpty && eventMatchesShortcut(event, shortcut: photomatorShortcut) {
+            if let editorShortcut, pressed == KeyboardShortcutInfo.parse(editorShortcut) {
                 viewModel.openFocusedPhotoInPhotomator()
                 return true
             }
-        }
-
-        if handlePackHotkey(event) {
-            return true
+            if let packID = viewModel.packLibrary.packID(for: pressed) {
+                viewModel.switchTagPack(id: packID)
+                return true
+            }
         }
 
         return viewModel.isLargeImageViewerOpen
             ? handleViewerKeyPress(event)
             : handleGridKeyPress(event)
-    }
-
-    /// Look up the user's pressed combo in the pack library's hotkey
-    /// index. If a pack claims this combo, activate it and return true.
-    /// Returns false (so the caller falls through) when no pack matches.
-    private func handlePackHotkey(_ event: NSEvent) -> Bool {
-        guard let chars = event.charactersIgnoringModifiers, chars.count == 1,
-              let char = chars.first else { return false }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let info = KeyboardShortcutInfo(
-            key: String(char).lowercased(),
-            shift: flags.contains(.shift),
-            control: flags.contains(.control),
-            option: flags.contains(.option),
-            command: flags.contains(.command)
-        )
-        guard info.key.count == 1 else { return false }
-        if let packID = viewModel.packLibrary.packID(for: info) {
-            viewModel.switchTagPack(id: packID)
-            return true
-        }
-        return false
     }
 
     private func handleViewerKeyPress(_ event: NSEvent) -> Bool {
@@ -496,10 +465,7 @@ struct PhotoKeyboardShortcuts {
     private func handlePhotoKey(char: Character, event: NSEvent) -> Bool {
         let viewer = viewModel.isLargeImageViewerOpen
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let tag = viewModel.tagStore.tags.first { tag in
-            guard let shortcut = tag.shortcutInfo else { return false }
-            return eventMatchesShortcut(event, shortcut: shortcut)
-        }
+        let tag = shortcut(for: event).flatMap { viewModel.tagStore.tag(for: $0) }
 
         if let tag {
             guard !viewModel.batchTargetPhotoSets.isEmpty else { return false }
@@ -592,7 +558,7 @@ struct ShortcutsPopoverView: View {
                     sectionHeader("CULLING CONTROL")
 
                     shortcutRow(label: "Toggle Selection", shortcut: "S")
-                    shortcutRow(label: "Clear All Tags", shortcut: "0")
+                    shortcutRow(label: "Clear Rating, Pick & Tags", shortcut: "0")
                     shortcutRow(label: "Close Large Viewer", shortcut: "Esc")
                     shortcutRow(label: "Navigate Photos", shortcut: "← / → / ↑ / ↓")
                     shortcutRow(label: "Next/Prev Category", shortcut: "[ / ]")

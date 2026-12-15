@@ -14,7 +14,8 @@ struct KeyboardWorkflowTests {
         let category = store.addCategory(name: "Wildlife")
         _ = store.addTag(name: "Heron", categoryID: category.id, hotkey: "opt+k")
         _ = store.addTag(name: "Egret", categoryID: category.id, hotkey: "shift+z")
-        let model = PhotoLibraryViewModel(tagStore: store)
+        let packs = TagPackLibrary(storeURL: root.appendingPathComponent("packs.json"))
+        let model = PhotoLibraryViewModel(tagStore: store, packLibrary: packs)
         model.photoSets = try (1...4).map { index in
             let url = root.appendingPathComponent("\(index).jpg")
             try ImageFixture.writeJPEG(to: url, cameraModel: "Camera", lensModel: "Lens", iso: 200)
@@ -180,13 +181,60 @@ struct KeyboardWorkflowTests {
             #expect(keys.viewModel.selectedCount == 0)
         }
     }
+
+    @Test(arguments: [" ", "\r"])
+    func viewerCyclesCategoriesAndReturnsToGrid(close: String) async throws {
+        try await withLibrary(viewer: true) { keys, photos in
+            let model = keys.viewModel
+            let categories = model.tagStore.categories
+            try #require(categories.count >= 2)
+            try keys.press("[")
+            #expect(model.currentTagCategoryID == categories.last?.id)
+            try keys.press("]")
+            #expect(model.currentTagCategoryID == categories.first?.id)
+            try keys.press(close)
+            #expect(!model.isLargeImageViewerOpen)
+            #expect(model.currentFocusedPhotoSet?.id == photos[0].id)
+        }
+    }
+
+    @Test
+    func selectAllExcludesHiddenRejectsAndAdvanceStopsAtEnd() async throws {
+        try await withLibrary(autoAdvance: true) { keys, photos in
+            let model = keys.viewModel
+            try keys.press("x")
+            try keys.press("a", .command)
+            #expect(Set(model.selectedPhotoSets.map(\.id)) == Set(photos.dropFirst().map(\.id)))
+            try keys.press("escape")
+            model.focusedPhotoIndex = 2
+            try keys.press("3")
+            #expect(model.currentFocusedPhotoSet?.id == photos.last?.id)
+            try keys.press("x")
+            #expect(model.currentFocusedPhotoSet?.id == photos[2].id)
+        }
+    }
+
+    @Test
+    func equivalentAndReservedTagShortcutsCannotReplaceExistingActions() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TagStore(storeURL: root.appendingPathComponent("tags.json"))
+        let category = store.addCategory(name: "Birds")
+        let first = store.addTag(name: "Heron", categoryID: category.id, hotkey: "opt+k")
+        let duplicate = store.addTag(name: "Egret", categoryID: category.id, hotkey: "Option+K")
+        let reserved = store.addTag(name: "Goose", categoryID: category.id, hotkey: "z")
+        #expect(duplicate.hotkey == nil)
+        #expect(reserved.hotkey == nil)
+        #expect(store.tag(for: .parse("option+k"))?.id == first.id)
+        await store.waitForSave()
+    }
 }
 
 @MainActor
 private extension PhotoKeyboardShortcuts {
     func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = [],
                responder: NSResponder? = nil, handled: Bool = true) throws {
-        let codes: [String: UInt16] = [" ": 49, "\r": 36, "escape": 53, "delete": 51,
+        let codes: [String: UInt16] = [" ": 49, "\r": 36, "escape": 53, "delete": 51, "[": 33, "]": 30,
             "left": 123, "right": 124, "down": 125, "up": 126, "z": 6, "x": 7, "u": 32,
             "i": 34, "s": 1, "a": 0, "k": 40, "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23]
         let code = try #require(codes[key.lowercased()])
