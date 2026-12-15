@@ -40,5 +40,20 @@ visible. Keep the library-wide scan out of this test.
 For the last check, ExifTool copied the whole XMP packet into a disposable
 JPEG. Extracting it with `exiftool -b -XMP` and comparing with `cmp`
 confirmed byte equality. DuckSort itself continued to write external files.
-This checks rating and flag display in these folders. RAW workflows,
-Photomator keyword and caption display, and other versions remain unverified.
+
+### DNG album scans
+
+I used one DNG 1.6 file without a rating or pick and edited a copy of its
+existing sidecar using the corpus test above. Each folder held a separate
+local copy of the photo. The table shows the counts returned by Photomator's
+Scan Album for Ratings and Flags command for each one-photo folder.
+
+| Packet location | Rated | Flagged |
+| --- | --- | --- |
+| External `BaseName.xmp` beside `BaseName.DNG` | 0 | 0 |
+| External `FullName.DNG.xmp` beside `FullName.DNG` | 0 | 0 |
+| Embedded in `Embedded.DNG` with ExifTool | 1 | 1 |
+
+The extracted embedded packet matched the DuckSort packet byte for byte.
+These checks cover one DNG sample. Proprietary RAW formats, Photomator
+keyword and caption display, and other versions remain unverified.
