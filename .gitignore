@@ -23,6 +23,7 @@ xcuserdata/
 *.xcuserstate
 
 # Local temporary/scratch files
+/.claude/
 Ai.txt
 *.log
 
