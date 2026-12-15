@@ -7,7 +7,7 @@ import Testing
 struct AuditRegressionTests {
 
     @Test("mergeDescription updates and clears existing dc:description without NSRangeException")
-    func mergeDescription_updatesAndClearsSafely() {
+    func mergeDescription_updatesAndClearsSafely() throws {
         let initial = """
         <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
         <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -22,11 +22,18 @@ struct AuditRegressionTests {
         <?xpacket end="w"?>
         """
 
-        let replaced = XMPTaggingService.mergeDescription("New short caption", into: initial)
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("IMG.xmp")
+        try initial.write(to: file, atomically: true, encoding: .utf8)
+        let photo = PhotoSet(baseName: "IMG", mediaFiles: [dir.appendingPathComponent("IMG.jpg")], editPath: nil)
+        try XMPTaggingService().updateCaption("New short caption", for: photo)
+        let replaced = try String(contentsOf: file, encoding: .utf8)
         #expect(replaced.contains("New short caption"))
         #expect(!replaced.contains("Original very long caption"))
 
-        let cleared = XMPTaggingService.mergeDescription(nil, into: replaced)
+        try XMPTaggingService().updateCaption(nil, for: photo)
+        let cleared = try String(contentsOf: file, encoding: .utf8)
         #expect(!cleared.contains("<dc:description>"))
         #expect(!cleared.contains("New short caption"))
     }

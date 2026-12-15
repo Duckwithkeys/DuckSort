@@ -7,47 +7,6 @@ import Foundation
 import ImageIO
 
 struct MetadataReader: Sendable {
-    private static let keysToPrecompile = [
-        "tiff:Make", "Make", "tiff:Model", "Model",
-        "exifEX:LensModel", "exif:LensModel", "aux:Lens", "LensModel", "Lens",
-        "exif:FocalLengthIn35mmFilm", "exifEX:FocalLengthIn35mmFilm", "FocalLengthIn35mmFilm",
-        "exif:FocalLength", "FocalLength", "exif:ISOSpeedRatings",
-        "exif:RecommendedExposureIndex", "exifEX:RecommendedExposureIndex", "ISOSpeedRatings",
-        "exif:FNumber", "exif:ApertureValue", "FNumber",
-        "exif:Fired", "stEvt:action", "Fired", "exif:Flash", "Flash",
-        "tiff:ImageWidth", "exif:PixelXDimension", "ImageWidth",
-        "tiff:ImageLength", "exif:PixelYDimension", "ImageLength",
-        "exif:DateTimeOriginal", "xmp:CreateDate", "photoshop:DateCreated", "CreateDate", "DateTimeOriginal"
-    ]
-
-    private static let precompiledAttrRegexes: [String: NSRegularExpression] = {
-        var dict: [String: NSRegularExpression] = [:]
-        for key in keysToPrecompile {
-            let pattern = #"\b"# + NSRegularExpression.escapedPattern(for: key) + #"\s*=\s*["']([^"']+)["']"#
-            dict[key] = try! NSRegularExpression(pattern: pattern, options: [])
-        }
-        return dict
-    }()
-
-    private static let precompiledTagRegexes: [String: NSRegularExpression] = {
-        var dict: [String: NSRegularExpression] = [:]
-        for key in keysToPrecompile {
-            let pattern = #"<"# + NSRegularExpression.escapedPattern(for: key) + #"\b[^>]*>([^<]+)</"# + NSRegularExpression.escapedPattern(for: key) + #">"#
-            dict[key] = try! NSRegularExpression(pattern: pattern, options: [])
-        }
-        return dict
-    }()
-
-    private static let seqRegexes: [String: NSRegularExpression] = {
-        var dict: [String: NSRegularExpression] = [:]
-        let keys = ["exif:ISOSpeedRatings"]
-        for key in keys {
-            let pattern = #"<"# + NSRegularExpression.escapedPattern(for: key) + #"\b[^>]*>.*?<rdf:li[^>]*>([^<]+)</rdf:li>.*?</"# + NSRegularExpression.escapedPattern(for: key) + #">"#
-            dict[key] = try! NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators])
-        }
-        return dict
-    }()
-
     func metadata(for url: URL) -> MetadataSnapshot {
         AppLogger.metadata.debug("Reading metadata: \(url.lastPathComponent)")
 
@@ -210,26 +169,14 @@ struct MetadataReader: Sendable {
                 }
             }
 
-            // Targeted embedded XMP extraction: only parse rating, pick, keywords,
-            // caption, and (if still missing) captureDate — skips ~30 redundant regexes.
             if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
                 if let xmpData = CGImageMetadataCreateXMPData(metadata, nil) as Data?,
-                   let xmpString = String(data: xmpData, encoding: .utf8) {
-                    if rating == nil, xmpString.contains("Rating") {
-                        rating = XMPTaggingService.extractRating(from: xmpString)
-                    }
-                    if pick == nil, (xmpString.contains("good") || xmpString.contains("Label") || xmpString.contains("Pick")) {
-                        pick = XMPTaggingService.extractPick(from: xmpString)
-                    }
-                    if xmpString.contains("subject") || xmpString.contains("hierarchicalSubject") {
-                        keywords.formUnion(Self.extractKeywords(from: xmpString))
-                    }
-                    if caption == nil, xmpString.contains("description") {
-                        caption = Self.extractDescription(from: xmpString)
-                    }
-                    if captureDate == nil, (xmpString.contains("DateTimeOriginal") || xmpString.contains("CreateDate") || xmpString.contains("DateCreated")) {
-                        captureDate = parseXMPText(xmpString).captureDate
-                    }
+                   let xml = String(data: xmpData, encoding: .utf8), let document = XMPDocument(xml) {
+                    rating = rating ?? document.rating
+                    pick = pick ?? document.pick
+                    keywords.formUnion(document.keywords)
+                    caption = caption ?? document.caption
+                    if captureDate == nil { captureDate = Self.captureDate(in: document) }
                 } else {
                     CGImageMetadataEnumerateTagsUsingBlock(metadata, nil, nil) { path, tag in
                         let pathStr = path as String
@@ -438,36 +385,15 @@ struct MetadataReader: Sendable {
         return gregorianCalendar.date(from: dateComponents)
     }
 
+    private static func captureDate(in document: XMPDocument) -> Date? {
+        let keys = ["exif:DateTimeOriginal", "xmp:CreateDate", "photoshop:DateCreated", "CreateDate", "DateTimeOriginal"]
+        return keys.lazy.compactMap(document.value).first.flatMap { Self.parseExifDate($0) }
+    }
+
     private func parseXMPText(_ xml: String) -> MetadataSnapshot {
-        let xmlRange = NSRange(xml.startIndex..., in: xml)
-
+        guard let document = XMPDocument(xml) else { return MetadataSnapshot() }
         func extractValue(forKeys keys: [String]) -> String? {
-            for key in keys {
-                guard xml.contains(key) else { continue }
-                // Check attribute: key="val" or key='val'
-                if let regex = Self.precompiledAttrRegexes[key],
-                   let match = regex.firstMatch(in: xml, options: [], range: xmlRange),
-                   let range = Range(match.range(at: 1), in: xml) {
-                    return String(xml[range])
-                }
-                // Check tag: <key>val</key>
-                if let regex = Self.precompiledTagRegexes[key],
-                   let match = regex.firstMatch(in: xml, options: [], range: xmlRange),
-                   let range = Range(match.range(at: 1), in: xml) {
-                    return String(xml[range])
-                }
-            }
-            return nil
-        }
-
-        func extractSeqValue(forKey key: String) -> String? {
-            guard xml.contains(key) else { return nil }
-            if let regex = Self.seqRegexes[key],
-               let match = regex.firstMatch(in: xml, options: [], range: xmlRange),
-               let range = Range(match.range(at: 1), in: xml) {
-                return String(xml[range])
-            }
-            return nil
+            keys.lazy.compactMap(document.value).first
         }
 
         // 1. Camera Model
@@ -500,7 +426,7 @@ struct MetadataReader: Sendable {
 
         // 4. ISO
         var iso: Int? = nil
-        if let isoStr = extractSeqValue(forKey: "exif:ISOSpeedRatings") ?? extractValue(forKeys: ["exif:ISOSpeedRatings", "exif:RecommendedExposureIndex", "exifEX:RecommendedExposureIndex", "ISOSpeedRatings"]) {
+        if let isoStr = extractValue(forKeys: ["exif:ISOSpeedRatings", "exif:RecommendedExposureIndex", "exifEX:RecommendedExposureIndex", "ISOSpeedRatings"]) {
             iso = Int(isoStr)
         }
 
@@ -531,19 +457,11 @@ struct MetadataReader: Sendable {
         if let wStr = extractValue(forKeys: ["tiff:ImageWidth", "exif:PixelXDimension", "ImageWidth"]) { width = Int(wStr) }
         if let hStr = extractValue(forKeys: ["tiff:ImageLength", "exif:PixelYDimension", "ImageLength"]) { height = Int(hStr) }
 
-        // 8. Date created
-        var captureDate: Date? = nil
-        if let dateStr = extractValue(forKeys: ["exif:DateTimeOriginal", "xmp:CreateDate", "photoshop:DateCreated", "CreateDate", "DateTimeOriginal"]) {
-            captureDate = Self.parseExifDate(dateStr)
-        }
-
-        // 9. Star Rating & Pick/Reject Flags
-        let rating = XMPTaggingService.extractRating(from: xml)
-        let pick = XMPTaggingService.extractPick(from: xml)
-
-        // 10. Keywords & Caption
-        let keywords = Self.extractKeywords(from: xml)
-        let caption = Self.extractDescription(from: xml)
+        let captureDate = Self.captureDate(in: document)
+        let rating = document.rating
+        let pick = document.pick
+        let keywords = document.keywords
+        let caption = document.caption
 
         return MetadataSnapshot(
             cameraModel: cameraModel,
@@ -576,7 +494,7 @@ struct MetadataReader: Sendable {
     }
 
     static func extractKeywords(from xml: String) -> Set<String> {
-        XMPTaggingService.extractKeywords(from: xml)
+        XMPDocument(xml)?.keywords ?? []
     }
 
     /// Reads macOS Finder tags and Finder keywords stored in file extended attributes (`xattr`).
@@ -619,11 +537,7 @@ struct MetadataReader: Sendable {
     }
 
     static func extractDescription(from xml: String) -> String? {
-        XMPTaggingService.extractDescription(from: xml)
-    }
-
-    static func unescapeXMP(_ value: String) -> String {
-        XMPTaggingService.unescape(value)
+        XMPDocument(xml)?.caption
     }
 }
 

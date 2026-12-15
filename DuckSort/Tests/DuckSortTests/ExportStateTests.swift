@@ -14,7 +14,7 @@ struct ExportStateTests {
             try ImageFixture.writeJPEG(to: file, cameraModel: "Camera", lensModel: "Lens", iso: 100)
         }
         for name in ["Duck.xmp", "Duck.jpg.xmp"] {
-            try "<rdf:Description/>".write(to: src.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            try #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>"#.write(to: src.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         let model = PhotoLibraryViewModel(tagStore: TagStore(storeURL: src.appendingPathComponent("tags.json")))
         model.photoSets = await FileScanner().scanFiles(files).photoSets
@@ -38,7 +38,7 @@ struct ExportStateTests {
         try ImageFixture.writeJPEG(to: source, cameraModel: "Camera", lensModel: "Lens", iso: 100)
         let shared = root.appendingPathComponent("Duck.xmp")
         let specific = root.appendingPathComponent("Duck.jpg.xmp")
-        let packet = #"<rdf:Description xmp:Rating="3"/>"#
+        let packet = #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/>"#
         for url in [shared, specific] {
             try packet.write(to: url, atomically: true, encoding: .utf8)
         }
@@ -78,7 +78,7 @@ struct ExportStateTests {
         try Data([1]).write(to: media)
         let photo = PhotoSet(baseName: "IMG", mediaFiles: [media], editPath: nil)
         for name in ["IMG.xmp", "IMG.jpg.xmp"] {
-            try "<rdf:Description/>".write(to: src.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            try #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>"#.write(to: src.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         let service = XMPTaggingService()
         #expect(throws: SidecarError.self) { try service.applyTagNames(["Duck"], to: photo) }

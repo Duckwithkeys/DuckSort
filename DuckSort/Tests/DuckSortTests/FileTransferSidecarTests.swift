@@ -11,7 +11,7 @@ struct FileTransferSidecarTests {
         let media = ["IMG.jpg", "IMG.raf"].map { src.appendingPathComponent($0) }
         for file in media {
             try Data([1]).write(to: file)
-            let packet = #"<rdf:Description other:Value="\#(file.pathExtension)"/>"#
+            let packet = #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:other="urn:other" other:Value="\#(file.pathExtension)"/>"#
             try packet.write(to: file.appendingPathExtension("xmp"), atomically: true, encoding: .utf8)
         }
         let occupied = dst.appendingPathComponent("IMG.jpg.xmp")
