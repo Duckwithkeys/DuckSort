@@ -66,7 +66,10 @@ struct RoutedPlan: Identifiable, Sendable {
         photos: [RoutedPhoto]
     ) {
         self.operation = operation
-        self.baseDestination = baseDestination
+        // macOS can shorten /private/tmp to /tmp for an existing directory
+        // while leaving its uncreated children unchanged. Start both preview
+        // and execution from the same spelling before appending rule folders.
+        self.baseDestination = baseDestination.standardizedFileURL
         self.rule = rule
         self.photos = photos
     }
