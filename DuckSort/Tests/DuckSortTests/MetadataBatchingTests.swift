@@ -1,157 +1,85 @@
-import Testing
 import Foundation
+import Testing
 @testable import DuckSort
-
-// MARK: - MetadataBatchingTests
-//
-// Tests that verify the adaptive batch-loading strategy introduced in Phase 1:
-//   • `metadataBatchSize` constant is in the expected 100–250 range
-//   • `loadBatchMetadataAndTags` respects the concurrency cap (≤ 16)
-//   • All sets are processed across multiple batches for large libraries
-//
-// The test class is @MainActor because PhotoLibraryViewModel (and its static
-// properties) are @MainActor-isolated in Swift 6 strict concurrency.
 
 @MainActor
 struct MetadataBatchingTests {
-
-    // MARK: - Batch size constant
-
     @Test
-    func metadataBatchSize_isInReasonableRange() {
-        let batchSize = PhotoLibraryViewModel.metadataBatchSize
-        #expect(batchSize >= 100)
-        #expect(batchSize <= 250)
+    func batchSizeStaysWithinTuningRange() {
+        #expect((100...250).contains(PhotoLibraryViewModel.metadataBatchSize))
     }
 
-    // MARK: - Batch metadata loading
-
-    @Test
-    func loadBatchMetadataAndTags_returnsResultsForAllInputSets() async {
-        // Non-existent URLs → MetadataReader falls back to empty MetadataSnapshot.
-        let sets = (0..<10).map { i -> PhotoSet in
-            PhotoSet(
-                id: UUID(),
-                baseName: "TEST_\(i)",
-                mediaFiles: [URL(fileURLWithPath: "/tmp/nonexistent_\(i).jpg")],
-                editPath: nil
-            )
-        }
-        let reader = MetadataReader()
-        let xmpService = XMPTaggingService()
-
-        let results = await batchLoad(sets, reader: reader, xmp: xmpService)
-
-        #expect(results.count == sets.count)
-    }
-
-    @Test
-    func loadBatchMetadataAndTags_returnsEmptyForEmptyInput() async {
-        let reader = MetadataReader()
-        let xmpService = XMPTaggingService()
-        let results = await batchLoad([], reader: reader, xmp: xmpService)
-        #expect(results.count == 0)
-    }
-
-    @Test
-    func loadBatchMetadataAndTags_concurrencyCapNotExceeded() async {
-        // 50 sets triggers the 16-task gate multiple times.
-        let sets = (0..<50).map { i -> PhotoSet in
-            PhotoSet(
-                id: UUID(),
-                baseName: "BATCH_\(i)",
-                mediaFiles: [URL(fileURLWithPath: "/tmp/batch_\(i).jpg")],
-                editPath: nil
-            )
-        }
-        let reader = MetadataReader()
-        let xmpService = XMPTaggingService()
-
-        let results = await batchLoad(sets, reader: reader, xmp: xmpService)
-
-        #expect(results.count == 50)
-    }
-
-    // MARK: - Adaptive batching simulation
-
-    @Test
-    func adaptiveBatching_allSetsEventuallyProcessed() {
-        let batchSize = PhotoLibraryViewModel.metadataBatchSize
-        let total = 300
-        var processedCount = 0
-        var offset = 0
-        while offset < total {
-            let upper = min(offset + batchSize, total)
-            processedCount += (upper - offset)
-            offset += batchSize
-        }
-        #expect(processedCount == total)
-    }
-
-    @Test
-    func adaptiveBatching_smallLibrary_singleBatch() {
-        let batchSize = PhotoLibraryViewModel.metadataBatchSize
-        let total = 50 // less than one batch
-        var batchCount = 0
-        var offset = 0
-        while offset < total {
-            batchCount += 1
-            offset += batchSize
-        }
-        #expect(batchCount == 1)
-    }
-
-    @Test
-    func adaptiveBatching_largeLibrary_multipleBatches() {
-        let batchSize = PhotoLibraryViewModel.metadataBatchSize
-        let total = 5000
-        var batchCount = 0
-        var offset = 0
-        while offset < total {
-            batchCount += 1
-            offset += batchSize
-        }
-        let expected = Int(ceil(Double(total) / Double(batchSize)))
-        #expect(batchCount == expected)
-    }
-
-    // MARK: - Helpers
-
-    /// Minimal reimplementation of loadBatchMetadataAndTags without touching
-    /// the private production version — tests the same algorithm and invariants.
-    private func batchLoad(
-        _ sets: [PhotoSet],
-        reader: MetadataReader,
-        xmp: XMPTaggingService
-    ) async -> [BatchResult] {
-        let maxConcurrency = 16
-        return await withTaskGroup(of: BatchResult.self) { group in
-            var inFlight = 0
-            var out: [BatchResult] = []
-            out.reserveCapacity(sets.count)
-            for photo in sets {
-                if inFlight >= maxConcurrency {
-                    if let r = await group.next() { out.append(r); inFlight -= 1 }
-                }
-                inFlight += 1
-                group.addTask {
-                    let metadata: MetadataSnapshot
-                    if let url = photo.preferredPreviewURL {
-                        metadata = reader.metadata(for: url)
-                    } else {
-                        metadata = MetadataSnapshot()
-                    }
-                    return BatchResult(id: photo.id, metadata: metadata)
-                }
-            }
-            for await r in group { out.append(r) }
-            return out
+    @Test(arguments: [0, 1, 50, 149, 150, 151, 300, 301, 5_000])
+    func batchesCoverEveryIndexExactlyOnce(count: Int) throws {
+        let ranges = PhotoLibraryViewModel.metadataBatchRanges(count: count)
+        let size = PhotoLibraryViewModel.metadataBatchSize
+        #expect(ranges.flatMap { $0 } == Array(0..<count))
+        #expect(ranges.count == (count + size - 1) / size)
+        #expect(ranges.dropLast().allSatisfy { $0.count == size })
+        if count > 0 {
+            let last = try #require(ranges.last)
+            #expect((1...size).contains(last.count))
         }
     }
-}
 
-/// Minimal result type for test inspection.
-struct BatchResult: Sendable {
-    let id: UUID
-    let metadata: MetadataSnapshot
+    @Test
+    func emptyBatchSubmitsNoWork() async {
+        let result = await PhotoLibraryViewModel.loadBatchMetadataAndTags(
+            [], metadataReader: MetadataReader(), xmpTagging: XMPTaggingService()
+        )
+        #expect(result.photos.isEmpty)
+        #expect(result.peakInFlight == 0)
+    }
+
+    @Test
+    func missingMediaStillProducesOneResultPerPhoto() async throws {
+        let directory = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let photos = (0..<10).map { index in
+            PhotoSet(baseName: "\(index)", mediaFiles: [directory.appendingPathComponent("\(index).jpg")], editPath: nil)
+        }
+        let result = await PhotoLibraryViewModel.loadBatchMetadataAndTags(
+            photos, metadataReader: MetadataReader(), xmpTagging: XMPTaggingService()
+        )
+        #expect(result.photos.count == photos.count)
+        #expect(Set(result.photos.map(\.id)) == Set(photos.map(\.id)))
+        #expect(result.photos.allSatisfy { $0.metadata.cameraModel == nil && $0.sidecarTags.isEmpty })
+    }
+
+    @Test(arguments: [true, false])
+    func boundsOutstandingReadsAndAssociatesMetadataByID(decodingThumbnails: Bool) async throws {
+        let directory = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let xmp = XMPTaggingService()
+        let photos = try (0..<50).map { index in
+            let name = "photo-\(index)"
+            let file = directory.appendingPathComponent("\(name).jpg")
+            try ImageFixture.writeJPEG(to: file, cameraModel: name, lensModel: "Lens", iso: 400)
+            let photo = PhotoSet(baseName: name, mediaFiles: [file], editPath: nil)
+            try xmp.updatePermanentTags(rating: 4, pick: 1, for: photo, tagNames: [name])
+            try xmp.updateCaption(name, for: photo)
+            return photo
+        }
+
+        let result = await PhotoLibraryViewModel.loadBatchMetadataAndTags(
+            photos, metadataReader: MetadataReader(), xmpTagging: xmp,
+            decodingThumbnails: decodingThumbnails
+        )
+        if decodingThumbnails {
+            #expect(result.peakInFlight == 3)
+        } else {
+            #expect((4...10).contains(result.peakInFlight))
+        }
+        #expect(result.photos.count == photos.count)
+        let byID = Dictionary(grouping: result.photos, by: \.id)
+        for photo in photos {
+            let info = try #require(byID[photo.id]?.first)
+            #expect(info.metadata.cameraModel == photo.baseName)
+            #expect(info.metadata.iso == 400)
+            #expect(info.sidecarTags == [photo.baseName])
+            #expect(info.sidecarRating == 4)
+            #expect(info.sidecarPick == 1)
+            #expect(info.sidecarDescription == photo.baseName)
+        }
+    }
 }

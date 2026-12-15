@@ -412,6 +412,12 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Tunable range: 100–250 items.
     static let metadataBatchSize: Int = 150
 
+    static func metadataBatchRanges(count: Int) -> [Range<Int>] {
+        stride(from: 0, to: count, by: metadataBatchSize).map { start in
+            start..<min(start + metadataBatchSize, count)
+        }
+    }
+
     // MARK: - Memory pressure
 
     private var memoryPressureSource: DispatchSourceMemoryPressure?
@@ -906,8 +912,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
 
             self.exifLoadProgress = (completed: cachedHits.count, total: sets.count)
-            var offset = 0
-            while offset < uncachedSets.count {
+            for range in Self.metadataBatchRanges(count: uncachedSets.count) {
                 if Task.isCancelled {
                     self.exifLoadProgress = nil
                     return
@@ -921,9 +926,8 @@ final class PhotoLibraryViewModel: ObservableObject {
                     }
                     try? await Task.sleep(nanoseconds: 200_000_000)
                 }
-                let upper = min(offset + batchSize, uncachedSets.count)
-                let batch = Array(uncachedSets[offset..<upper])
-                let results = await Task.detached(priority: .utility) {
+                let batch = Array(uncachedSets[range])
+                let loaded = await Task.detached(priority: .utility) {
                     await Self.loadBatchMetadataAndTags(
                         batch,
                         metadataReader: metadataReader,
@@ -934,6 +938,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                     self.exifLoadProgress = nil
                     return
                 }
+                let results = loaded.photos
                 self.applyMetadataAndTagResults(results, nameToID: nameToID, refreshDerived: false)
 
                 // Persist batch to SQLite asynchronously so next launch is 100x faster.
@@ -955,9 +960,9 @@ final class PhotoLibraryViewModel: ObservableObject {
                     SQLiteMetadataCache.shared.batchStore(toStore)
                 }
 
-                offset = upper
-                self.exifLoadProgress = (completed: cachedHits.count + offset, total: sets.count)
-                AppLogger.metadata.debug("Applied EXIF batch: \(cachedHits.count + offset)/\(sets.count) sets")
+                let completed = cachedHits.count + range.upperBound
+                self.exifLoadProgress = (completed: completed, total: sets.count)
+                AppLogger.metadata.debug("Applied EXIF batch: \(completed)/\(sets.count) sets, peak outstanding reads: \(loaded.peakInFlight)")
             }
             self.exifLoadProgress = nil
             // Run a single derived refresh (re-sort/re-filter) once all EXIF is loaded
@@ -1073,32 +1078,24 @@ final class PhotoLibraryViewModel: ObservableObject {
         updateDerivedState()
     }
 
-    /// Read EXIF metadata + XMP sidecar for every photo in `batch` in parallel.
-    /// One task per photo so each set's I/O runs concurrently.
-    /// Concurrency is capped at 16 concurrent in-flight tasks to avoid
-    /// saturating the disk I/O scheduler on low-IOPS storage.
-    private static func loadBatchMetadataAndTags(
+    /// Limit outstanding photo reads to leave capacity for visible thumbnails.
+    static func loadBatchMetadataAndTags(
         _ batch: [PhotoSet],
         metadataReader: MetadataReader,
-        xmpTagging: XMPTaggingService
-    ) async -> [LoadedPhotoInfo] {
-        // Dynamically scale concurrency: throttle to 3 workers while visible
-        // thumbnails are actively decoding, or open up to 10 workers when idle
-        // so first-time EXIF ingestion flies through thousands of files.
-        let maxConcurrency = ThumbnailService.shared.activeDecodeCount > 0 ? 3 : min(10, max(4, ProcessInfo.processInfo.activeProcessorCount))
+        xmpTagging: XMPTaggingService,
+        decodingThumbnails: Bool = ThumbnailService.shared.activeDecodeCount > 0
+    ) async -> (photos: [LoadedPhotoInfo], peakInFlight: Int) {
+        let maxConcurrency = decodingThumbnails ? 3 : min(10, max(4, ProcessInfo.processInfo.activeProcessorCount))
         AppLogger.metadata.debug("Loading metadata batch: \(batch.count) sets, concurrency cap: \(maxConcurrency)")
         return await withTaskGroup(of: LoadedPhotoInfo.self) { group in
-            var inFlight = 0
+            var peakInFlight = 0
             var out: [LoadedPhotoInfo] = []
             out.reserveCapacity(batch.count)
-            for photo in batch {
-                if inFlight >= maxConcurrency {
-                    if let result = await group.next() {
-                        out.append(result)
-                        inFlight -= 1
-                    }
+            for (index, photo) in batch.enumerated() {
+                if index - out.count >= maxConcurrency, let result = await group.next() {
+                    out.append(result)
                 }
-                inFlight += 1
+                peakInFlight = max(peakInFlight, index + 1 - out.count)
                 group.addTask {
                     let metadata: MetadataSnapshot
                     if let url = photo.preferredPreviewURL {
@@ -1137,7 +1134,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 }
             }
             for await result in group { out.append(result) }
-            return out
+            return (out, peakInFlight)
         }
     }
 
@@ -1222,7 +1219,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Compact value type used by `loadMetadataAndTags` to ferry per-photo
     /// results out of the task group without depending on the sidecar tuple
     /// type alias.
-    fileprivate struct LoadedPhotoInfo: Sendable {
+    struct LoadedPhotoInfo: Sendable {
         let id: UUID
         let metadata: MetadataSnapshot
         let sidecarTags: Set<String>
