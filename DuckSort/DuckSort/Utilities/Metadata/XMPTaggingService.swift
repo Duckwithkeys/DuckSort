@@ -261,10 +261,22 @@ struct XMPTaggingService: Sendable {
         var attrs: [String: String] = [:]
         if let rating { attrs["xmp:Rating"] = String(rating) }
         if let pick { attrs["xmpDM:pick"] = String(pick) }
-        // mergeAttributes is the single point that declares xmp:/xmpDM:
-        // namespaces before writing their attributes; this used to
-        // hand-roll the same upsert without declaring them.
-        let updated = Self.mergeAttributes(attrs, into: content)
+        // The caller supplies both current values. Remove both representations
+        // first so a cleared value cannot reappear from a duplicate field.
+        func removing(_ patterns: [NSRegularExpression], from xml: String) -> String {
+            patterns.reduce(xml) { text, pattern in
+                let range = NSRange(text.startIndex..., in: text)
+                return pattern.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+            }
+        }
+        var packet = removing([Regex.ratingTag, Regex.pickTag], from: content)
+        let range = NSRange(packet.startIndex..., in: packet)
+        for match in Regex.descriptionTag.matches(in: packet, range: range).reversed() {
+            guard let tagRange = Range(match.range, in: packet) else { continue }
+            let tag = removing([Regex.ratingAttr, Regex.pickAttr], from: String(packet[tagRange]))
+            packet.replaceSubrange(tagRange, with: tag)
+        }
+        let updated = Self.mergeAttributes(attrs, into: packet)
         try updated.write(to: url, atomically: true, encoding: .utf8)
     }
 
@@ -990,7 +1002,7 @@ private enum XMPSchema {
         // Rating and pick — attribute form (xmp:Rating="5") and tag form
         // (<xmp:Rating>5</xmp:Rating>).
         static let ratingAttr = try! NSRegularExpression(
-            pattern: #"\b(?:xmp:)?Rating\s*=\s*["']([0-5])["']"#,
+            pattern: #"(?:^|\s)(?:xmp:)?Rating\s*=\s*["']([0-5])["']"#,
             options: []
         )
         static let ratingTag = try! NSRegularExpression(
@@ -998,7 +1010,7 @@ private enum XMPSchema {
             options: []
         )
         static let pickAttr = try! NSRegularExpression(
-            pattern: #"\bxmpDM:pick\s*=\s*["'](-?[0-1])["']"#,
+            pattern: #"(?:^|\s)xmpDM:pick\s*=\s*["'](-?[0-1])["']"#,
             options: []
         )
         static let pickTag = try! NSRegularExpression(

@@ -3,6 +3,37 @@ import Foundation
 @testable import DuckSort
 
 struct SidecarWriteTests {
+    @Test(arguments: [
+        #"<rdf:Description xmp:Rating="4" xmpDM:pick='-1' other:Rating="3"/>"#,
+        #"<rdf:Description Rating='4' xmpDM:pick="-1" other:Rating="3"/>"#,
+        #"<rdf:Description other:Rating="3"><xmp:Rating>4</xmp:Rating><xmpDM:pick>-1</xmpDM:pick></rdf:Description>"#
+    ])
+    func clearRatingAndPickIndependently(_ packet: String) throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let photo = PhotoSet(baseName: "IMG", mediaFiles: [dir.appendingPathComponent("IMG.jpg")], editPath: nil)
+        let sidecar = dir.appendingPathComponent("IMG.xmp")
+        let service = XMPTaggingService()
+        try packet.write(to: sidecar, atomically: true, encoding: .utf8)
+        try service.updatePermanentTags(rating: nil, pick: 1, for: photo)
+        let flagged = service.readSidecarData(from: photo)
+        #expect(flagged.rating == nil)
+        #expect(flagged.pick == 1)
+
+        try packet.write(to: sidecar, atomically: true, encoding: .utf8)
+        try service.updatePermanentTags(rating: 5, pick: nil, for: photo)
+        let rated = service.readSidecarData(from: photo)
+        #expect(rated.rating == 5)
+        #expect(rated.pick == nil)
+
+        try service.updatePermanentTags(rating: nil, pick: nil, for: photo)
+        let cleared = service.readSidecarData(from: photo)
+        #expect(cleared.rating == nil)
+        #expect(cleared.pick == nil)
+        let xml = try String(contentsOf: sidecar, encoding: .utf8)
+        #expect(xml.contains(#"other:Rating="3""#))
+    }
+
     @Test
     func writeExportSidecar_emitsKeywordsAndCapture() async throws {
         let dir = try TempDir.make()
