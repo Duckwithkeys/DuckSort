@@ -71,7 +71,7 @@ struct XMPTaggingService: Sendable {
     /// Tag names are written as <dc:subject> <rdf:li> entries so apps like
     /// Photomator, Lightroom, and Bridge can read them.
     func applyTagNames(_ tagNames: Set<String>, to photoSet: PhotoSet, metadata: MetadataSnapshot? = nil) throws {
-        let urls = Self.xmpSidecarURLs(for: photoSet)
+        let urls = try Self.writableSidecars(for: photoSet)
         guard !urls.isEmpty else { return }
         let tagHash = Self.deterministicTagHash(tagNames)
         for url in urls {
@@ -82,7 +82,7 @@ struct XMPTaggingService: Sendable {
 
     /// Remove tag keywords (<dc:subject>) from the XMP sidecars without unlinking sidecars containing other metadata.
     func clear(for photoSet: PhotoSet) throws {
-        let urls = Self.xmpSidecarURLs(for: photoSet)
+        let urls = try Self.writableSidecars(for: photoSet)
         for url in urls {
             guard let content = try Self.readExistingSidecar(url) else { continue }
             if let updated = Self.tryRemoveSubject(from: content) {
@@ -100,7 +100,7 @@ struct XMPTaggingService: Sendable {
         tagNames: Set<String> = [],
         metadata: MetadataSnapshot? = nil
     ) throws {
-        let urls = Self.xmpSidecarURLs(for: photoSet)
+        let urls = try Self.writableSidecars(for: photoSet)
         guard !urls.isEmpty else { return }
 
         for url in urls {
@@ -117,7 +117,7 @@ struct XMPTaggingService: Sendable {
         tagNames: Set<String> = [],
         metadata: MetadataSnapshot? = nil
     ) throws {
-        let urls = Self.xmpSidecarURLs(for: photoSet)
+        let urls = try Self.writableSidecars(for: photoSet)
         guard !urls.isEmpty else { return }
         for url in urls {
             try updateSidecarCaption(url: url, caption: caption, tagNames: tagNames, metadata: metadata)
@@ -136,19 +136,21 @@ struct XMPTaggingService: Sendable {
 
     // MARK: - Sidecar URLs
 
-    nonisolated static func mediaSidecars(for photoSet: PhotoSet) -> [URL: URL] {
+    nonisolated static func hasConflictingSidecars(_ file: URL) -> Bool {
+        sidecarExists(file.appendingPathExtension("xmp")) && sidecarExists(exportSidecarURL(for: file))
+    }
+
+    nonisolated static func mediaSidecars(for photoSet: PhotoSet) throws -> [URL: URL] {
         var matches: [URL: URL] = [:]
         let groups = Dictionary(grouping: photoSet.mediaFiles, by: exportSidecarURL(for:))
         for (shared, files) in groups {
-            if !sidecarExists(shared) {
-                for file in files {
-                    let specific = file.appendingPathExtension("xmp")
-                    if sidecarExists(specific) { matches[file] = specific }
-                }
-                // A sibling without its own packet must not create a competing shared one.
-                if files.contains(where: { matches[$0] != nil }) { continue }
+            let specific = files.filter { sidecarExists($0.appendingPathExtension("xmp")) }
+            if let first = specific.first {
+                guard !sidecarExists(shared) else { throw SidecarError.conflict(first) }
+                for file in specific { matches[file] = file.appendingPathExtension("xmp") }
+            } else {
+                for file in files { matches[file] = shared }
             }
-            for file in files { matches[file] = shared }
         }
         return matches
     }
@@ -167,7 +169,12 @@ struct XMPTaggingService: Sendable {
     }
 
     nonisolated static func xmpSidecarURLs(for photoSet: PhotoSet) -> [URL] {
-        var result = Set(mediaSidecars(for: photoSet).values)
+        // Ambiguous packets contribute no metadata until the user resolves them.
+        (try? writableSidecars(for: photoSet)) ?? []
+    }
+
+    nonisolated private static func writableSidecars(for photoSet: PhotoSet) throws -> [URL] {
+        var result = Set(try mediaSidecars(for: photoSet).values)
         if let editPath = photoSet.editPath {
             let editSidecar = editPath.deletingLastPathComponent()
                 .appendingPathComponent(photoSet.baseName)
@@ -951,6 +958,7 @@ struct XMPTaggingService: Sendable {
 }
 
 enum SidecarError: LocalizedError {
+    case conflict(URL)
     /// The path exists but is a symlink or other special file, not a
     /// regular file — refused rather than read/written through.
     case notRegularFile(URL)
@@ -960,6 +968,8 @@ enum SidecarError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .conflict(let file):
+            return "Two XMP sidecars match \(file.lastPathComponent). Keep one and rescan to edit or transfer this photo."
         case .notRegularFile(let url):
             return "\(url.lastPathComponent) is a symlink or special file, not a sidecar, and was not touched."
         case .notXMP(let url):

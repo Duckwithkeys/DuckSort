@@ -8,6 +8,42 @@
 
 import SwiftUI
 
+struct SidecarConflictBanner: View {
+    let files: [URL]
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.Space.s12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Theme.Color.warning)
+            VStack(alignment: .leading) {
+                Text("Multiple XMP sidecars found for \(files.count) \(files.count == 1 ? "file" : "files")")
+                    .font(Theme.Font.bodyBold)
+                Text("Edits and transfers are blocked for the affected photo sets. Keep one matching sidecar per file, then rescan.")
+                    .font(Theme.Font.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Affected files") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading) {
+                            ForEach(files.indices, id: \.self) { index in
+                                Text(files[index].path).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 160)
+                }
+            }
+            Button(action: onDismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss sidecar warning")
+        }
+        .padding(Theme.Space.s12)
+        .background(Theme.Color.cellBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.l))
+        .shadow(radius: 4)
+        .padding(Theme.Space.s12)
+    }
+}
+
 struct GridErrorBannerView: View {
     let message: String
     let onDismiss: () -> Void

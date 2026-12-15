@@ -38,6 +38,22 @@ struct KeyboardWorkflowTests {
         #expect(model.errorMessage == nil)
     }
 
+    @Test(arguments: ["5", "0", "z", "x", "u"])
+    func blockedShortcutKeepsFocusAndShowsNoSuccess(_ key: String) async throws {
+        try await withLibrary(viewer: true, autoAdvance: true) { keys, photos in
+            let model = keys.viewModel
+            let index = try #require(model.photoSets.firstIndex { $0.id == photos[0].id })
+            model.photoSets[index].sidecarConflicts = photos[0].mediaFiles
+            model.updateDerivedState()
+            try #require(model.currentFocusedPhotoSet?.sidecarConflicts == photos[0].mediaFiles)
+            try keys.press(key)
+            #expect(model.currentFocusedPhotoSet?.id == photos[0].id)
+            #expect(model.cullingToast == nil)
+            #expect(model.photoSets[index].rating == nil)
+            #expect(model.photoSets[index].pick == nil)
+        }
+    }
+
     @Test(arguments: [false, true], 1...5)
     func ratingPersists(viewer: Bool, rating: Int) async throws {
         try await withLibrary(viewer: viewer) { keys, photos in

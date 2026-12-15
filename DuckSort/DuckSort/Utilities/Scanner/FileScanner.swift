@@ -135,10 +135,12 @@ struct FileScanner: Sendable {
             var modDatesByGroup: [String: Date] = [:]
             var ignoredFileCount = 0
 
+            var xmpPaths = Set<String>()
             while let itemURL = enumerator.nextObject() as? URL {
                 try Task.checkCancellation()
 
                 let ext = itemURL.pathExtension.lowercased()
+                if ext == "xmp" { xmpPaths.insert(itemURL.standardizedFileURL.path.lowercased()) }
                 guard let extensionKind = extensionLookup[ext] else {
                     if itemURL.hasDirectoryPath {
                         continue
@@ -190,6 +192,7 @@ struct FileScanner: Sendable {
             let photoSets = Self.assemble(
                 media: mediaURLsByBaseName,
                 sidecars: sidecars,
+                xmpPaths: xmpPaths,
                 fileSizes: fileSizesByGroup,
                 modDates: modDatesByGroup
             )
@@ -287,6 +290,7 @@ struct FileScanner: Sendable {
     private static func assemble(
         media: [String: [URL]],
         sidecars: [String: URL],
+        xmpPaths: Set<String>? = nil,
         fileSizes: [String: Int64] = [:],
         modDates: [String: Date] = [:]
     ) -> [PhotoSet] {
@@ -295,13 +299,24 @@ struct FileScanner: Sendable {
 
         for (groupingKey, mediaURLs) in media {
             processed.insert(groupingKey)
-            photoSets.append(PhotoSet(
+            var photo = PhotoSet(
                 baseName: displayBaseName(for: groupingKey),
                 mediaFiles: mediaURLs,
                 editPath: sidecars[groupingKey],
                 totalFileSize: fileSizes[groupingKey],
                 modificationDate: modDates[groupingKey]
-            ))
+            )
+            photo.sidecarConflicts = mediaURLs.filter { file in
+                // Directory scans already saw every filename. Avoid network stats
+                // except for possible conflicts and individually imported files.
+                if let xmpPaths {
+                    guard xmpPaths.contains(file.appendingPathExtension("xmp").path.lowercased()),
+                          xmpPaths.contains(XMPTaggingService.exportSidecarURL(for: file).path.lowercased())
+                    else { return false }
+                }
+                return XMPTaggingService.hasConflictingSidecars(file)
+            }
+            photoSets.append(photo)
         }
 
         // Handle sidecar-only entries (rare edge case).

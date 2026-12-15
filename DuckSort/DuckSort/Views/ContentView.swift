@@ -469,6 +469,7 @@ struct PhotoKeyboardShortcuts {
 
         if let tag {
             guard !viewModel.batchTargetPhotoSets.isEmpty else { return false }
+            guard viewModel.batchTargetPhotoSets.contains(where: { $0.sidecarConflicts.isEmpty }) else { return true }
             viewModel.applyTagToSelection(tag)
         } else {
             guard modifiers.subtracting(.shift).isEmpty else { return false }
@@ -487,21 +488,26 @@ struct PhotoKeyboardShortcuts {
                 return true
             case "z":
                 guard let photo = viewModel.currentFocusedPhotoSet else { return false }
+                guard photo.sidecarConflicts.isEmpty else { return true }
                 viewModel.setPick(1, for: photo.id)
                 if viewer { viewModel.showCullingToast(icon: "flag.fill", text: "Picked", isPositive: true) }
             case "x":
                 guard let photo = viewModel.currentFocusedPhotoSet else { return false }
+                guard photo.sidecarConflicts.isEmpty else { return true }
                 viewModel.rejectAndAdvance(for: photo.id)
                 if viewer { viewModel.showCullingToast(icon: "flag.slash.fill", text: "Rejected", isWarning: true) }
                 return true
             case "u":
                 guard !viewModel.batchTargetPhotoSets.isEmpty else { return false }
+                guard viewModel.batchTargetPhotoSets.contains(where: { $0.sidecarConflicts.isEmpty }) else { return true }
                 viewModel.clearPickFlagOnSelection()
                 if viewer { viewModel.showCullingToast(icon: "flag", text: "Unflagged") }
             default:
                 guard let rating = Int(String(char)), (0...5).contains(rating) else { return false }
-                let ids = viewModel.batchTargetPhotoSets.map(\.id)
-                guard !ids.isEmpty else { return false }
+                let targets = viewModel.batchTargetPhotoSets
+                guard !targets.isEmpty else { return false }
+                let ids = targets.filter { $0.sidecarConflicts.isEmpty }.map(\.id)
+                guard !ids.isEmpty else { return true }
                 if rating == 0 {
                     viewModel.clearCullingEdits(forIDs: ids)
                     if viewer { viewModel.showCullingToast(icon: "arrow.uturn.backward.circle.fill", text: "Cleared") }
@@ -648,6 +654,10 @@ struct MainLayout: View {
                         GridErrorBannerView(message: errorMsg, onDismiss: {
                             viewModel.errorMessage = nil
                         })
+                    } else if !viewModel.sidecarWarning.isEmpty {
+                        SidecarConflictBanner(files: viewModel.sidecarWarning) {
+                            viewModel.sidecarWarning = []
+                        }
                     }
                 }
             .background(Theme.Color.background)

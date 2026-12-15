@@ -31,6 +31,8 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     /// Photomator `.photo-edit` sidecar bundle, if present.
     var editPath: URL?
 
+    var sidecarConflicts: [URL] = []
+
     // MARK: - User state
 
     /// Whether the user has selected this PhotoSet in the grid.
@@ -167,6 +169,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     nonisolated static func == (lhs: PhotoSet, rhs: PhotoSet) -> Bool {
         lhs.id == rhs.id &&
+        lhs.sidecarConflicts == rhs.sidecarConflicts &&
         lhs.isSelected == rhs.isSelected &&
         lhs.rating == rhs.rating &&
         lhs.pick == rhs.pick
@@ -174,6 +177,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     nonisolated func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+        hasher.combine(sidecarConflicts)
         hasher.combine(isSelected)
         hasher.combine(rating)
         hasher.combine(pick)

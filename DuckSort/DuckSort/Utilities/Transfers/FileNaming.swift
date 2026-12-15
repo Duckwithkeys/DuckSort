@@ -70,7 +70,7 @@ struct CollisionResolver {
             }
         }
         occupied[directory, default: []].insert(stem.lowercased())
-        let sidecars = XMPTaggingService.mediaSidecars(for: photo)
+        let sidecars = try XMPTaggingService.mediaSidecars(for: photo)
         var writers = Set<URL>()
         return sources.map { source in
             let name = stem == base ? source.lastPathComponent : "\(stem).\(source.pathExtension)"
