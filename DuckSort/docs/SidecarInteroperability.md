@@ -1,0 +1,44 @@
+# XMP interoperability check
+
+## Local copy test
+
+Run from the Swift package directory. Supply a directory of UTF-8 sidecars
+without pre-existing ratings, flags, keywords or captions. Keep original
+filenames unique when collecting packets from multiple directories.
+
+```sh
+DUCKSORT_XMP_CORPUS=/path/to/copies DUCKSORT_KEEP_XMP=1 swift test --filter SidecarCorpusTests
+```
+
+The test edits numbered copies in a new temporary directory. Omit
+`DUCKSORT_KEEP_XMP` to clean them up automatically. For an independent
+check, run the following on the printed directory and verify that every
+packet has rating 4, pick 1, both keywords and the caption.
+
+```sh
+exiftool -T -Rating -Pick -Subject -Description -Warning -Error /path/to/edited | sort | uniq -c
+```
+
+On 2026-12-15 all 550 source packets passed. Repeating the edits left
+each packet byte-identical. Clearing the edits restored the original bytes
+after accounting for the added namespace declarations. ExifTool 13.68
+read all four fields correctly in all 550 edited copies.
+
+## Photomator 3.4.15 on macOS
+
+Use a new local folder for each run and disposable images without embedded
+ratings. Open the folder in the Files browser with Flag and Star Rating
+visible. Keep the library-wide scan out of this test.
+
+| Input | Observed result |
+| --- | --- |
+| DuckSort packet beside JPEG as `Duck.xmp` or `Goose.jpg.xmp`, beside HEIC as `Mallard.HEIC.xmp` | No badges. Scan Album for Ratings and Flags reported three checked, zero rated, zero flagged and zero rejected. |
+| ExifTool control, embedded JPEG | Five stars and a flag |
+| ExifTool controls, JPEG with basename sidecar and HEIC with full filename sidecar | No badges |
+| Same DuckSort packet embedded in JPEG, beside JPEG as `Shared.xmp`, and beside HEIC as `Full.HEIC.xmp` | Four stars and a flag on the embedded JPEG only |
+
+For the last check, ExifTool copied the whole XMP packet into a disposable
+JPEG. Extracting it with `exiftool -b -XMP` and comparing with `cmp`
+confirmed byte equality. DuckSort itself continued to write external files.
+This checks rating and flag display in these folders. RAW workflows,
+Photomator keyword and caption display, and other versions remain unverified.
