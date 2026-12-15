@@ -2,14 +2,19 @@
 # Stage an isolated bundle layout, then test the binary away from node_modules.
 set -euo pipefail
 cd "$(dirname "$0")"
-usage="Usage: ./test-bundle.sh [node|bun]   (run npm ci and ./build-runtime.sh first)"
+usage="Usage: ./test-bundle.sh [node|bun] [Perl directory containing bin/perl and lib]"
 runtime=${1-node}
+perl_root=${2-../.build/perl-5.42.0/runtime}
 case "$runtime" in
     -h|--help) echo "$usage"; exit 0 ;;
     node|bun) ;;
     *) echo "$usage" >&2; exit 2 ;;
 esac
-if (( $# > 1 )); then echo "$usage" >&2; exit 2; fi
+if (( $# > 2 )); then echo "$usage" >&2; exit 2; fi
+if [[ ! -x "$perl_root/bin/perl" || ! -d "$perl_root/lib" ]]; then
+    echo "Missing bin/perl or lib under $perl_root. Run ./build-runtime.sh or pass a Perl directory." >&2
+    exit 2
+fi
 node_modules/.bin/tsc --noEmit --strict --target es2022 --module nodenext --types node probe.ts
 stage=$(mktemp -d "../.build/Metadata Probe $runtime.XXXXXX")
 helpers="$stage/Contents/Helpers"
@@ -31,8 +36,8 @@ fi
 codesign --verify --strict "$helpers/DuckSortMetadataProbe"
 cp -R node_modules/exiftool-vendored.pl/bin/{lib,exiftool} "$resources/exiftool/"
 mkdir -p "$resources/runtime/bin"
-cp ../.build/perl-5.42.0/runtime/bin/perl "$resources/runtime/bin/"
-rsync -a --exclude=CORE/ --exclude=pods/ --exclude="*.pod" ../.build/perl-5.42.0/runtime/lib "$resources/runtime/"
+cp "$perl_root/bin/perl" "$resources/runtime/bin/"
+rsync -a --exclude=CORE/ --exclude=pods/ --exclude="*.pod" "$perl_root/lib" "$resources/runtime/"
 swiftc -module-cache-path ../.build/probe-cache PipeTest.swift -o "$stage/PipeTest"
 sips -s format jpeg ../DuckSort/Resources/AppIcons/AppIcon-Light.png --out "$stage/source.jpg"
 (
