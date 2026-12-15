@@ -36,11 +36,7 @@ struct ThumbnailView: View {
 
     var body: some View {
         let bucketed = ThumbnailService.bucketSize(for: size)
-        let cachedHit = url.flatMap {
-            ThumbnailCache.global.image(for: $0, size: bucketed)
-                ?? ThumbnailCache.global.anyCachedImage(for: $0)
-        }
-        let displayedImage = loader.image ?? cachedHit
+        let displayedImage = loader.url == url ? loader.image : nil
 
         Color.clear
             .overlay {
@@ -67,14 +63,16 @@ struct ThumbnailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
-            guard let url else { return }
-
-            // Fast synchronous memory-cache hit (already rendered above)
-            if let hit = ThumbnailCache.global.image(for: url, size: bucketed) {
+            loader.image = nil
+            loader.url = url
+            guard let url,
+                  let source = await ThumbnailService.shared.source(for: url),
+                  !Task.isCancelled else { return }
+            if let hit = ThumbnailCache.global.image(for: source, size: bucketed) {
                 loader.image = hit
                 return
             }
-
+            loader.image = ThumbnailCache.global.anyCachedImage(for: source)
             let scale = NSScreen.main?.backingScaleFactor ?? 2
 
             // Stage 1 (Instant, ~0.3–1 ms for ALL photo types: JPEG, HEIF, RAW):
@@ -82,7 +80,7 @@ struct ThumbnailView: View {
             // decoding a full 15 MB 26 MP image) on its own high-speed fast lane so
             // scrolling at 120 FPS populates every tile instantaneously.
             if loader.image == nil,
-               let preview = await ThumbnailService.shared.embeddedPreview(for: url, maxPixels: 320) {
+               let preview = await ThumbnailService.shared.embeddedPreview(for: source, maxPixels: 320) {
                 guard !Task.isCancelled else { return }
                 loader.image = preview
             }
@@ -98,7 +96,7 @@ struct ThumbnailView: View {
             guard !Task.isCancelled else { return }
 
             // Stage 2 (Crisp Retina Upgrade): decode full bucketed resolution.
-            if let result = await ThumbnailService.shared.thumbnail(for: url, size: bucketed, scale: scale) {
+            if let result = await ThumbnailService.shared.thumbnail(for: source, size: bucketed, scale: scale) {
                 guard !Task.isCancelled else { return }
                 loader.image = result
             }
@@ -115,6 +113,7 @@ private struct ThumbnailTaskKey: Equatable {
 
 @MainActor
 final class ThumbnailLoader: ObservableObject {
+    var url: URL?
     @Published var image: NSImage?
 }
 
@@ -170,15 +169,24 @@ final class ThumbnailService: @unchecked Sendable {
 
     private init() {}
 
+    nonisolated func source(for url: URL) async -> ThumbnailSource? {
+        await withCheckedContinuation { continuation in
+            Self.decodeQueue.async {
+                continuation.resume(returning: ThumbnailSource(url))
+            }
+        }
+    }
+
     /// Stage 1 instant embedded EXIF/header preview (~0.3–1 ms, ~15 KB read).
     /// Works for ALL photo types:
     /// - RAWs: Photo Mechanic–style zero-copy header extraction (`FastRAWPreviewExtractor`)
     /// - JPEGs & HEIFs: ImageIO embedded EXIF thumbnail (`CreateThumbnailFromImageIfAbsent: false`)
     /// Runs on its own 32-slot fast-lane semaphore so scrolling is never blocked by Stage 2.
-    nonisolated func embeddedPreview(for url: URL, maxPixels: CGFloat = 320) async -> NSImage? {
+    nonisolated func embeddedPreview(for source: ThumbnailSource, maxPixels: CGFloat = 320) async -> NSImage? {
         guard !Task.isCancelled else { return nil }
+        let url = source.url
         let previewSize = CGSize(width: 160, height: 160)
-        if let hit = ThumbnailCache.global.image(for: url, size: previewSize) {
+        if let hit = ThumbnailCache.global.image(for: source, size: previewSize) {
             return hit
         }
 
@@ -189,7 +197,7 @@ final class ThumbnailService: @unchecked Sendable {
             return nil
         }
 
-        if let hit = ThumbnailCache.global.image(for: url, size: previewSize) {
+        if let hit = ThumbnailCache.global.image(for: source, size: previewSize) {
             await self.previewSemaphore.release()
             return hit
         }
@@ -213,7 +221,7 @@ final class ThumbnailService: @unchecked Sendable {
 
         guard !Task.isCancelled, let finalCG = resolvedCG else { return nil }
         let ns = NSImage(cgImage: finalCG, size: NSSize(width: finalCG.width, height: finalCG.height))
-        ThumbnailCache.global.insert(ns, for: url, size: previewSize)
+        ThumbnailCache.global.insert(ns, for: source, size: previewSize)
         return ns
     }
 
@@ -222,14 +230,12 @@ final class ThumbnailService: @unchecked Sendable {
     /// `ThumbnailCache.global` in ~15–20 ms without touching Stage 2's semaphore.
     @discardableResult
     nonisolated static func prefetchPreviews(urls: [URL]) -> Task<Void, Never> {
-        let previewSize = CGSize(width: 160, height: 160)
         return Task.detached(priority: .userInitiated) {
             let maxWorkers = 24
             await withTaskGroup(of: Void.self) { group in
                 var inFlight = 0
                 for url in urls {
                     if Task.isCancelled { break }
-                    if ThumbnailCache.global.image(for: url, size: previewSize) != nil { continue }
                     if inFlight >= maxWorkers {
                         await group.next()
                         inFlight -= 1
@@ -238,7 +244,8 @@ final class ThumbnailService: @unchecked Sendable {
                     inFlight += 1
                     group.addTask {
                         guard !Task.isCancelled else { return }
-                        _ = await ThumbnailService.shared.embeddedPreview(for: url, maxPixels: 320)
+                        guard let source = await ThumbnailService.shared.source(for: url) else { return }
+                        _ = await ThumbnailService.shared.embeddedPreview(for: source, maxPixels: 320)
                     }
                 }
                 await group.waitForAll()
@@ -258,7 +265,6 @@ final class ThumbnailService: @unchecked Sendable {
                 var inFlight = 0
                 for url in urls {
                     if Task.isCancelled { break }
-                    if ThumbnailCache.global.image(for: url, size: bucketed) != nil { continue }
                     if inFlight >= maxWorkers {
                         await group.next()
                         inFlight -= 1
@@ -283,10 +289,17 @@ final class ThumbnailService: @unchecked Sendable {
         guard let url else { return nil }
         guard !Task.isCancelled else { return nil }
 
+        guard let source = await source(for: url) else { return nil }
+        return await thumbnail(for: source, size: size, scale: scale, skipMemoryCache: skipMemoryCache)
+    }
+
+    func thumbnail(for source: ThumbnailSource, size: CGSize, scale: CGFloat, skipMemoryCache: Bool = false) async -> NSImage? {
+        guard !Task.isCancelled else { return nil }
+        let url = source.url
         let bucketSize = diskCacheSize(for: size)
 
         // 1. Memory cache (lock-free NSCache lookup, zero actor hops)
-        if !skipMemoryCache, let hit = ThumbnailCache.global.image(for: url, size: bucketSize) {
+        if !skipMemoryCache, let hit = ThumbnailCache.global.image(for: source, size: bucketSize) {
             return hit
         }
 
@@ -305,11 +318,11 @@ final class ThumbnailService: @unchecked Sendable {
             guard !Task.isCancelled else { return nil }
             let diskHit: NSImage? = await withCheckedContinuation { continuation in
                 Self.decodeQueue.async {
-                    continuation.resume(returning: DiskThumbnailCache.shared.image(for: url, size: bucketSize))
+                    continuation.resume(returning: DiskThumbnailCache.shared.image(for: source, size: bucketSize))
                 }
             }
             if let diskHit {
-                ThumbnailCache.global.insert(diskHit, for: url, size: bucketSize)
+                ThumbnailCache.global.insert(diskHit, for: source, size: bucketSize)
                 return diskHit
             }
         }
@@ -323,13 +336,13 @@ final class ThumbnailService: @unchecked Sendable {
 
         // Re-check RAM cache after acquiring semaphore: a scroll-ahead prefetch
         // may have finished decoding this exact URL while we waited.
-        if !skipMemoryCache, let hit = ThumbnailCache.global.image(for: url, size: bucketSize) {
+        if !skipMemoryCache, let hit = ThumbnailCache.global.image(for: source, size: bucketSize) {
             await self.semaphore.release()
             return hit
         }
 
         do {
-            let result = try await self.decode(url: url, size: bucketSize, scale: scale, bucketSize: bucketSize, persistToDisk: !isJPEG)
+            let result = try await self.decode(source: source, size: bucketSize, scale: scale, bucketSize: bucketSize, persistToDisk: !isJPEG)
             await self.semaphore.release()
             return result
         } catch {
@@ -338,9 +351,10 @@ final class ThumbnailService: @unchecked Sendable {
         }
     }
 
-    private func decode(url: URL, size: CGSize, scale: CGFloat, bucketSize: CGSize, persistToDisk: Bool) async throws -> NSImage? {
+    private func decode(source: ThumbnailSource, size: CGSize, scale: CGFloat, bucketSize: CGSize, persistToDisk: Bool) async throws -> NSImage? {
         try Task.checkCancellation()
 
+        let url = source.url
         let maxPixels = max(size.width, size.height) * scale
         let ext = url.pathExtension.lowercased()
         let isRaw = FileExtension.rawLikeExtensions.contains(ext) && !FileExtension.heifLikeExtensions.contains(ext)
@@ -355,7 +369,7 @@ final class ThumbnailService: @unchecked Sendable {
             if let fastCG {
                 try Task.checkCancellation()
                 let ns = NSImage(cgImage: fastCG, size: NSSize(width: fastCG.width, height: fastCG.height))
-                ThumbnailCache.global.insert(ns, for: url, size: bucketSize)
+                ThumbnailCache.global.insert(ns, for: source, size: bucketSize)
                 return ns
             }
         }
@@ -364,10 +378,10 @@ final class ThumbnailService: @unchecked Sendable {
         if let cgImage = await decodeWithImageIO(url: url, maxPixels: maxPixels, alwaysCreate: true) {
             try Task.checkCancellation()
             let ns = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-            ThumbnailCache.global.insert(ns, for: url, size: bucketSize)
+            ThumbnailCache.global.insert(ns, for: source, size: bucketSize)
             if persistToDisk {
                 Task(priority: .background) {
-                    await DiskThumbnailCache.shared.insert(ns, for: url, size: bucketSize)
+                    await DiskThumbnailCache.shared.insert(ns, for: source, size: bucketSize)
                 }
             }
             return ns
@@ -378,9 +392,9 @@ final class ThumbnailService: @unchecked Sendable {
             if let cg = await loadWithImageIOFallback(url: url, maxPixels: maxPixels) {
                 try Task.checkCancellation()
                 let ns = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                ThumbnailCache.global.insert(ns, for: url, size: size)
+                ThumbnailCache.global.insert(ns, for: source, size: size)
                 Task(priority: .background) {
-                    await DiskThumbnailCache.shared.insert(ns, for: url, size: bucketSize)
+                    await DiskThumbnailCache.shared.insert(ns, for: source, size: bucketSize)
                 }
                 return ns
             }
@@ -400,16 +414,16 @@ final class ThumbnailService: @unchecked Sendable {
             let rep = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
             try Task.checkCancellation()
             let image = rep.nsImage
-            ThumbnailCache.global.insert(image, for: url, size: size)
+            ThumbnailCache.global.insert(image, for: source, size: size)
             Task(priority: .background) {
-                await DiskThumbnailCache.shared.insert(image, for: url, size: bucketSize)
+                await DiskThumbnailCache.shared.insert(image, for: source, size: bucketSize)
             }
             return image
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             let icon = NSWorkspace.shared.icon(forFile: url.path)
-            ThumbnailCache.global.insert(icon, for: url, size: size)
+            ThumbnailCache.global.insert(icon, for: source, size: size)
             return icon
         }
     }
@@ -614,17 +628,21 @@ final class ThumbnailCache {
         }
     }
 
-    private func cacheKey(for url: URL, size: CGSize) -> NSString {
-        "\(url.path)_\(Int(size.width))x\(Int(size.height))" as NSString
+    func image(for url: URL, size: CGSize) -> NSImage? {
+        ThumbnailSource(url).flatMap { image(for: $0, size: size) }
     }
 
-    func image(for url: URL, size: CGSize) -> NSImage? {
-        cache.object(forKey: cacheKey(for: url, size: size))
+    func image(for source: ThumbnailSource, size: CGSize) -> NSImage? {
+        cache.object(forKey: source.key(size: size) as NSString)
     }
 
     /// Returns the highest-resolution cached thumbnail available for `url` across
     /// all bucket tiers so LargeImagePane can render instantaneously on frame 0.
     func anyCachedImage(for url: URL) -> NSImage? {
+        ThumbnailSource(url).flatMap { anyCachedImage(for: $0) }
+    }
+
+    func anyCachedImage(for source: ThumbnailSource) -> NSImage? {
         let sizes = [
             CGSize(width: 400, height: 400),
             CGSize(width: 300, height: 300),
@@ -636,24 +654,24 @@ final class ThumbnailCache {
             CGSize(width: 160, height: 160)
         ]
         for s in sizes {
-            if let hit = cache.object(forKey: cacheKey(for: url, size: s)) {
+            if let hit = image(for: source, size: s) {
                 return hit
             }
         }
         return nil
     }
 
-    func insert(_ image: NSImage, for url: URL, size: CGSize) {
+    func insert(_ image: NSImage, for source: ThumbnailSource, size: CGSize) {
         let rep = image.representations.first
         let pw = rep?.pixelsWide ?? Int(image.size.width)
         let ph = rep?.pixelsHigh ?? Int(image.size.height)
         let cost = Int(max(pw * ph * 4, 1))
-        cache.setObject(image, forKey: cacheKey(for: url, size: size), cost: cost)
+        cache.setObject(image, forKey: source.key(size: size) as NSString, cost: cost)
     }
 
     /// Removes a single entry by URL + size.
-    func remove(for url: URL, size: CGSize) {
-        cache.removeObject(forKey: cacheKey(for: url, size: size))
+    func remove(for source: ThumbnailSource, size: CGSize) {
+        cache.removeObject(forKey: source.key(size: size) as NSString)
     }
 
     /// Evicts the entire in-memory cache. Called on memory pressure events.
