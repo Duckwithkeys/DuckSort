@@ -15,11 +15,9 @@ actor RoutedTransferService {
 
     struct RoutedJob: Sendable {
         let sourceURL: URL
-        let destinationFolder: URL
-        let photoSet: PhotoSet
+        let file: PlannedFile
         let tagNames: Set<String>
         let metadata: MetadataSnapshot
-        let mediaSet: Set<URL>
     }
 
     /// Per-file item produced by the routing pass. Used to drive both the
@@ -46,7 +44,8 @@ actor RoutedTransferService {
                 baseDestination: plan.baseDestination,
                 foldersCreated: 0,
                 sidecarFailures: 0,
-                filesLeftInPlace: 0
+                filesLeftInPlace: 0,
+                cleanupFailures: []
             )
         }
 
@@ -104,53 +103,32 @@ actor RoutedTransferService {
         //    stat() syscalls into chunks sized to activeProcessorCount.
         let totalBytes = await Self.chunkedTotalBytes(items: walkItems)
 
-        // 3. Build job list. Computed before any directory is created or
-        //    file touched, so the same-source-and-destination guard right
-        //    after it can refuse the whole operation before any write
-        //    happens.
+        try Self.verifyExistingAncestorContainment(allRoutedFolders, under: plan.baseDestination, fileManager: fm)
+        var resolver = CollisionResolver()
         var jobs: [RoutedJob] = []
         jobs.reserveCapacity(routingResults.reduce(0) { $0 + $1.folders.count * $1.routed.photoSet.allFiles.count })
         for result in routingResults {
             let routed = result.routed
-            let mediaSet = Set(routed.photoSet.mediaFiles.map { $0.standardizedFileURL })
             let tagNames = Set(routed.tags.map(\.name))
 
             for folder in result.folders {
-                for sourceURL in routed.photoSet.allFiles {
+                for file in try resolver.plan(routed.photoSet, in: folder) {
                     jobs.append(RoutedJob(
-                        sourceURL: sourceURL,
-                        destinationFolder: folder,
-                        photoSet: routed.photoSet,
+                        sourceURL: file.source,
+                        file: file,
                         tagNames: tagNames,
-                        metadata: routed.metadata,
-                        mediaSet: mediaSet
+                        metadata: routed.metadata
                     ))
                 }
             }
         }
 
-        // 4. A single job whose destination resolves back onto its own
-        //    source file is not an error — a mixed plan (some photos
-        //    already sitting in their routed folder, others not) must
-        //    still move the ones that aren't. Each such job is left alone
-        //    below (CollisionResolver resolves it to `.skip`, so it's
-        //    never copied or deleted — Finding 1). Only refuse the whole
-        //    plan, before any directory is created, when *every* job is
-        //    same-location: a plan that would touch nothing is the actual
-        //    "wrong destination" case Finding 3 was about.
-        let sameLocationFlags = jobs.map { job in
-            job.destinationFolder
-                .appendingPathComponent(job.sourceURL.lastPathComponent)
-                .standardizedFileURL == job.sourceURL.standardizedFileURL
-        }
-        if !sameLocationFlags.isEmpty && sameLocationFlags.allSatisfy({ $0 }) {
+        if !jobs.isEmpty && jobs.allSatisfy({
+            $0.file.destination.standardizedFileURL == $0.sourceURL.standardizedFileURL
+        }) {
             throw TransferError.sameSourceAndDestination
         }
 
-        // 5. Verify deepest existing ancestor of each routed folder does not
-        // traverse a symlink outside baseDestination BEFORE creating any
-        // subdirectories, then pre-create directories sequentially.
-        try Self.verifyExistingAncestorContainment(allRoutedFolders, under: plan.baseDestination, fileManager: fm)
         for result in routingResults {
             for folder in result.folders {
                 let existed = fm.fileExists(atPath: folder.path)
@@ -169,22 +147,9 @@ actor RoutedTransferService {
         let startTime = Date()
         var completedBytes: Int64 = 0
         var processed = 0
-        // Sources actually copied at least once. Phase 7 only deletes a
-        // source that appears here — `.skip` (identical file already at the
-        // destination) and same-location resolutions never insert into this
-        // set, so a source that was never copied can never be removed
-        // (Finding 3).
         var copiedSources = Set<URL>()
-        // Sources whose destination sidecar write failed. Phase 7 must not
-        // delete a source's orphan `.xmp` unless a fresh export sidecar
-        // actually exists at the destination — otherwise a failed write
-        // (e.g. a read-only destination) would destroy the only copy of
-        // the tagging data with no replacement anywhere (Finding 3).
+        var retainedSources = Set<URL>()
         var sidecarFailedSources = Set<URL>()
-        // Jobs left untouched: an identical file already at the
-        // destination (hash match), or a destination that resolved back
-        // onto the source itself. Reported on `RoutedSummary` instead of
-        // going silent (Finding 2).
         var filesLeftInPlace = 0
 
         try await withThrowingTaskGroup(of: (Int64, Bool, URL, URL, Bool).self) { group in
@@ -213,6 +178,7 @@ actor RoutedTransferService {
                 if copied {
                     copiedSources.insert(sourceURL.standardizedFileURL)
                 } else {
+                    retainedSources.insert(sourceURL.standardizedFileURL)
                     filesLeftInPlace += 1
                 }
 
@@ -241,30 +207,32 @@ actor RoutedTransferService {
             }
         }
 
-        // 7. Clean up original source files for moveOriginals. Only a
-        //    source that was actually copied somewhere (present in
-        //    `copiedSources`) is removed — a file that was skipped as an
-        //    identical duplicate, or whose destination collapsed onto its
-        //    own location, was never in `copiedSources` and is left alone
-        //    (Finding 3). The orphan `.xmp` is additionally left alone if
-        //    the destination sidecar write for that source failed, so a
-        //    failed write never leaves zero copies of the tagging data
-        //    (Finding 3 follow-up).
+        var cleanupFailures: [URL] = []
         if plan.operation == .moveOriginals {
-            for routed in plan.photos {
-                let mediaSet = Set(routed.photoSet.mediaFiles.map { $0.standardizedFileURL })
-                for sourceURL in routed.photoSet.allFiles {
-                    guard copiedSources.contains(sourceURL.standardizedFileURL) else { continue }
-                    if fm.fileExists(atPath: sourceURL.path) {
-                        try? fm.removeItem(at: sourceURL)
-                    }
-                    if mediaSet.contains(sourceURL.standardizedFileURL)
-                        && !sidecarFailedSources.contains(sourceURL.standardizedFileURL) {
-                        let orphan = XMPTaggingService.exportSidecarURL(for: sourceURL)
-                        if fm.fileExists(atPath: orphan.path) {
-                            try? fm.removeItem(at: orphan)
-                        }
-                    }
+            let media = Set(plan.photos.flatMap { $0.photoSet.mediaFiles }.map { $0.standardizedFileURL })
+            var protectedSidecars = Set(sidecarFailedSources.union(retainedSources).map {
+                XMPTaggingService.exportSidecarURL(for: $0)
+            })
+            var orphans = Set<URL>()
+            for source in copiedSources.subtracting(retainedSources) {
+                let sidecar = XMPTaggingService.exportSidecarURL(for: source)
+                do {
+                    try fm.removeItem(at: source)
+                    if media.contains(source) { orphans.insert(sidecar) }
+                } catch {
+                    cleanupFailures.append(source)
+                    filesLeftInPlace += 1
+                    protectedSidecars.insert(sidecar)
+                }
+            }
+            // RAW and JPEG may share an XMP. Finish all media removals first.
+            for orphan in orphans.subtracting(protectedSidecars) {
+                do {
+                    try fm.removeItem(at: orphan)
+                } catch CocoaError.fileNoSuchFile {
+                    continue
+                } catch {
+                    cleanupFailures.append(orphan)
                 }
             }
         }
@@ -275,7 +243,8 @@ actor RoutedTransferService {
             baseDestination: plan.baseDestination,
             foldersCreated: foldersCreated,
             sidecarFailures: sidecarFailures,
-            filesLeftInPlace: filesLeftInPlace
+            filesLeftInPlace: filesLeftInPlace,
+            cleanupFailures: cleanupFailures
         )
     }
 
@@ -289,56 +258,14 @@ actor RoutedTransferService {
         sidecarService: XMPTaggingService
     ) async throws -> (Int64, Bool, URL, URL, Bool) {
         let fm = FileManager.default
-        let resolution = CollisionResolver.resolve(source: job.sourceURL, destinationDir: job.destinationFolder, fileManager: fm)
-
-        let dest: URL
-        var skipTransfer = false
-        var isOverwrite = false
-        var isSameLocation = false
-
-        switch resolution {
-        case .skip:
-            dest = job.destinationFolder.appendingPathComponent(job.sourceURL.lastPathComponent)
-            skipTransfer = true
-        case .overwrite:
-            dest = job.destinationFolder.appendingPathComponent(job.sourceURL.lastPathComponent)
-            isOverwrite = true
-        case .rename(let uniqueURL):
-            dest = uniqueURL
-        case .normal(let destURL):
-            dest = destURL
-        }
-
+        let dest = job.file.destination
         let fileSize = (try? fm.attributesOfItem(atPath: job.sourceURL.path)[.size] as? Int64) ?? 0
-        if !skipTransfer {
-            isSameLocation = job.sourceURL.standardizedFileURL == dest.standardizedFileURL
-            if !isSameLocation {
-                if isOverwrite {
-                    // Copy to a temporary sibling first so a failed copy (e.g. disk full)
-                    // never destroys the existing destination file.
-                    let tempDest = job.destinationFolder.appendingPathComponent(
-                        ".\(dest.lastPathComponent).ducksort-\(UUID().uuidString).tmp"
-                    )
-                    do {
-                        try fm.copyItem(at: job.sourceURL, to: tempDest)
-                        _ = try fm.replaceItemAt(dest, withItemAt: tempDest)
-                    } catch {
-                        try? fm.removeItem(at: tempDest)
-                        throw error
-                    }
-                } else {
-                    try fm.copyItem(at: job.sourceURL, to: dest)
-                }
-            }
+        guard job.file.resolution != .skip else {
+            return (fileSize, false, job.sourceURL, dest, false)
         }
-        // No copy exists for this source unless a real transfer happened:
-        // `.skip` never wrote anything, and a same-location result means
-        // `dest` *is* the source file, not a copy of it. Feeds phase 7's
-        // deletion guard (Finding 3).
-        let copied = !skipTransfer && !isSameLocation
-        
+        try fm.copyItem(at: job.sourceURL, to: dest)
         var sidecarFailed = false
-        if !skipTransfer && job.mediaSet.contains(job.sourceURL.standardizedFileURL) {
+        if job.file.writesSidecar {
             let sourceSidecar = XMPTaggingService.exportSidecarURL(for: job.sourceURL)
             let payload = SidecarPayload(
                 tagNames: job.tagNames,
@@ -357,14 +284,15 @@ actor RoutedTransferService {
                 try sidecarService.writeExportSidecar(
                     payload,
                     besideDestinationFile: dest,
-                    mergingSourceSidecar: sourceSidecar
+                    mergingSourceSidecar: sourceSidecar,
+                    exclusive: true
                 )
             } catch {
                 sidecarFailed = true
             }
         }
-        
-        return (fileSize, sidecarFailed, job.sourceURL, dest, copied)
+
+        return (fileSize, sidecarFailed, job.sourceURL, dest, true)
     }
 
 
@@ -479,18 +407,4 @@ actor RoutedTransferService {
             return total
         }
     }
-
-    // MARK: - Unique destination helper
-
-    nonisolated private func uniqueDestinationURL(
-        for sourceURL: URL,
-        in directory: URL,
-        fileManager: FileManager
-    ) -> URL {
-        FileNaming.uniqueDestinationURL(
-            for: sourceURL, in: directory, fileManager: fileManager
-        )
-    }
-
-
 }

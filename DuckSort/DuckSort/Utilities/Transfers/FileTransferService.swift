@@ -63,13 +63,14 @@ struct TransferSummary: Sendable {
     let fileCount: Int
     let destinationDirectory: URL
     let sidecarFailures: Int
+    let cleanupFailures: [URL]
 }
 
 actor FileTransferService {
     private let sidecarService = XMPTaggingService()
 
     struct TransferJob: Sendable {
-        let photoSet: PhotoSet
+        let file: PlannedFile
         let sourceURL: URL
         let tagNames: Set<String>
         let setMetadata: MetadataSnapshot
@@ -100,6 +101,7 @@ actor FileTransferService {
         var completedBytes: Int64 = 0
         var sidecarFailures = 0
 
+        var resolver = CollisionResolver()
         var jobs: [TransferJob] = []
         jobs.reserveCapacity(files.count)
         for photoSet in plan.photoSets {
@@ -107,9 +109,10 @@ actor FileTransferService {
             let tagNames = plan.tagNames[photoSet.id] ?? []
             let setMetadata = plan.metadata[photoSet.id] ?? MetadataSnapshot()
 
-            for sourceURL in photoSet.allFiles {
+            for file in try resolver.plan(photoSet, in: plan.destinationDirectory, skipIdentical: false) {
+                let sourceURL = file.source
                 jobs.append(TransferJob(
-                    photoSet: photoSet,
+                    file: file,
                     sourceURL: sourceURL,
                     tagNames: tagNames,
                     setMetadata: setMetadata,
@@ -174,15 +177,19 @@ actor FileTransferService {
         // Remove orphan source .xmp sidecars only after all jobs have finished
         // reading them (so RAW+JPEG siblings don't race), and never if any
         // sidecar write failed.
+        var cleanupFailures: [URL] = []
         if plan.operation == .move {
             let failedSidecarPaths = Set(sidecarFailedSources.map {
                 XMPTaggingService.exportSidecarURL(for: $0).standardizedFileURL.path
             })
-            let fm = FileManager.default
-            for sourceURL in movedSources {
-                let orphanPath = XMPTaggingService.exportSidecarURL(for: sourceURL).standardizedFileURL.path
-                if !failedSidecarPaths.contains(orphanPath) {
-                    removeOrphanSourceSidecar(for: sourceURL, fileManager: fm)
+            let orphans = Set(movedSources.map { XMPTaggingService.exportSidecarURL(for: $0) })
+            for orphan in orphans where !failedSidecarPaths.contains(orphan.standardizedFileURL.path) {
+                do {
+                    try fm.removeItem(at: orphan)
+                } catch CocoaError.fileNoSuchFile {
+                    continue
+                } catch {
+                    cleanupFailures.append(orphan)
                 }
             }
         }
@@ -191,7 +198,8 @@ actor FileTransferService {
             operation: plan.operation,
             fileCount: transferred,
             destinationDirectory: plan.destinationDirectory,
-            sidecarFailures: sidecarFailures
+            sidecarFailures: sidecarFailures,
+            cleanupFailures: cleanupFailures
         )
     }
 
@@ -202,9 +210,7 @@ actor FileTransferService {
         sidecarService: XMPTaggingService
     ) async throws -> (Int64, Bool, URL, Bool) {
         let fm = FileManager.default
-        let destinationURL = FileNaming.uniqueDestinationURL(
-            for: job.sourceURL, in: plan.destinationDirectory, fileManager: fm
-        )
+        let destinationURL = job.file.destination
         // Reuse the size from the pre-pass; only stat the file if the
         // pre-pass missed it (shouldn't happen in normal flows).
         var fileSize = job.precomputedSize
@@ -222,7 +228,7 @@ actor FileTransferService {
 
         var sidecarFailed = false
         let isMedia = job.mediaSet.contains(job.sourceURL.standardizedFileURL)
-        if isMedia {
+        if job.file.writesSidecar {
             let payload = SidecarPayload(
                 tagNames: job.tagNames,
                 capture: job.setMetadata,
@@ -233,7 +239,8 @@ actor FileTransferService {
                 try sidecarService.writeExportSidecar(
                     payload,
                     besideDestinationFile: destinationURL,
-                    mergingSourceSidecar: sourceSidecarURL
+                    mergingSourceSidecar: sourceSidecarURL,
+                    exclusive: !isSameLocation
                 )
             } catch {
                 sidecarFailed = true
@@ -242,15 +249,6 @@ actor FileTransferService {
 
         let didMoveMedia = plan.operation == .move && !isSameLocation && isMedia
         return (fileSize, sidecarFailed, job.sourceURL, didMoveMedia)
-    }
-
-    /// On move, delete any pre-existing source `.xmp` so the moved file leaves
-    /// no orphaned sidecar behind. The destination sidecar is regenerated.
-    nonisolated private func removeOrphanSourceSidecar(for sourceURL: URL, fileManager fm: FileManager) {
-        let orphan = XMPTaggingService.exportSidecarURL(for: sourceURL)
-        if fm.fileExists(atPath: orphan.path) {
-            try? fm.removeItem(at: orphan)
-        }
     }
 
     /// Chunked stat() across every URL. Returns a `[URL: Int64]` map so the

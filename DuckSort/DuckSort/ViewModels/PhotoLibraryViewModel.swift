@@ -2286,13 +2286,11 @@ final class PhotoLibraryViewModel: ObservableObject {
                     }
                 }
                 self.statusMessage = "\(summary.operation.rawValue) complete: \(summary.fileCount) files to \(summary.destinationDirectory.lastPathComponent)."
-                if summary.sidecarFailures > 0 {
-                    self.statusMessage += " (\(summary.sidecarFailures) sidecar(s) could not be written)"
-                }
                 self.clearSelection()
                 if operation == .move {
                     self.scanSourceDirectories(currentSources)
                 }
+                self.reportTransferFailures(sidecars: summary.sidecarFailures, cleanup: summary.cleanupFailures)
             } catch is CancellationError {
                 self.statusMessage = "Transfer cancelled."
             } catch {
@@ -2304,7 +2302,20 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
     
-    // MARK: - Routed transfer (copy / move / export JPEG with rule)
+    private func reportTransferFailures(sidecars: Int, cleanup: [URL]) {
+        var warnings: [String] = []
+        if sidecars > 0 {
+            warnings.append("Could not write \(sidecars) XMP sidecar(s). Check the original metadata before removing source files.")
+        }
+        if let first = cleanup.first {
+            warnings.append("DuckSort could not remove \(cleanup.count) source item(s), including \(first.path).")
+        }
+        guard !warnings.isEmpty else { return }
+        statusMessage = "Transfer partially completed."
+        errorMessage = warnings.joined(separator: "\n")
+    }
+
+    // MARK: - Routed transfer
     
     func performRoutedOperation(_ operation: RoutedOperation) {
         guard let destinationDirectory else {
@@ -2380,16 +2391,14 @@ final class PhotoLibraryViewModel: ObservableObject {
                 }
                 let foldersText = summary.foldersCreated == 1 ? "1 folder" : "\(summary.foldersCreated) folders"
                 self.statusMessage = "\(operation.displayName) complete: \(summary.fileCount) files across \(foldersText) under \(summary.baseDestination.lastPathComponent)."
-                if summary.sidecarFailures > 0 {
-                    self.statusMessage += " (\(summary.sidecarFailures) sidecar(s) could not be written)"
-                }
                 if summary.filesLeftInPlace > 0 {
-                    self.statusMessage += " (\(summary.filesLeftInPlace) file(s) left in place, already present at destination)"
+                    self.statusMessage += " (\(summary.filesLeftInPlace) file(s) left in place)"
                 }
                 self.clearSelection()
                 if operation == .moveOriginals {
                     self.scanSourceDirectories(currentSources)
                 }
+                self.reportTransferFailures(sidecars: summary.sidecarFailures, cleanup: summary.cleanupFailures)
             } catch is CancellationError {
                 self.statusMessage = "Operation cancelled."
             } catch {
