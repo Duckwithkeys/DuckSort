@@ -209,23 +209,20 @@ actor RoutedTransferService {
 
         var cleanupFailures: [URL] = []
         if plan.operation == .moveOriginals {
-            let media = Set(plan.photos.flatMap { $0.photoSet.mediaFiles }.map { $0.standardizedFileURL })
-            var protectedSidecars = Set(sidecarFailedSources.union(retainedSources).map {
-                XMPTaggingService.exportSidecarURL(for: $0)
-            })
-            var orphans = Set<URL>()
+            var protectedSources = sidecarFailedSources.union(retainedSources)
             for source in copiedSources.subtracting(retainedSources) {
-                let sidecar = XMPTaggingService.exportSidecarURL(for: source)
                 do {
                     try fm.removeItem(at: source)
-                    if media.contains(source) { orphans.insert(sidecar) }
                 } catch {
                     cleanupFailures.append(source)
                     filesLeftInPlace += 1
-                    protectedSidecars.insert(sidecar)
+                    protectedSources.insert(source)
                 }
             }
             // RAW and JPEG may share an XMP. Finish all media removals first.
+            let protectedSidecars = Set(jobs.filter { protectedSources.contains($0.sourceURL.standardizedFileURL) }
+                .compactMap { $0.file.sourceSidecar })
+            let orphans = Set(jobs.filter { $0.file.writesSidecar }.compactMap { $0.file.sourceSidecar })
             for orphan in orphans.subtracting(protectedSidecars) {
                 do {
                     try fm.removeItem(at: orphan)
@@ -266,7 +263,6 @@ actor RoutedTransferService {
         try fm.copyItem(at: job.sourceURL, to: dest)
         var sidecarFailed = false
         if job.file.writesSidecar {
-            let sourceSidecar = XMPTaggingService.exportSidecarURL(for: job.sourceURL)
             let payload = SidecarPayload(
                 tagNames: job.tagNames,
                 capture: job.metadata,
@@ -284,7 +280,8 @@ actor RoutedTransferService {
                 try sidecarService.writeExportSidecar(
                     payload,
                     besideDestinationFile: dest,
-                    mergingSourceSidecar: sourceSidecar,
+                    mergingSourceSidecar: job.file.sourceSidecar,
+                    usesFullFilename: job.file.usesFullFilename,
                     exclusive: true
                 )
             } catch {

@@ -136,25 +136,47 @@ struct XMPTaggingService: Sendable {
 
     // MARK: - Sidecar URLs
 
-    nonisolated static func xmpSidecarURLs(for photoSet: PhotoSet) -> [URL] {
-        var seen = Set<URL>()
-        var result: [URL] = []
-        result.reserveCapacity(photoSet.mediaFiles.count + 1)
-
-        for file in photoSet.mediaFiles {
-            let sidecar = file.deletingPathExtension().appendingPathExtension("xmp")
-            if seen.insert(sidecar).inserted { result.append(sidecar) }
+    nonisolated static func mediaSidecars(for photoSet: PhotoSet) -> [URL: URL] {
+        var matches: [URL: URL] = [:]
+        let groups = Dictionary(grouping: photoSet.mediaFiles, by: exportSidecarURL(for:))
+        for (shared, files) in groups {
+            if !sidecarExists(shared) {
+                for file in files {
+                    let specific = file.appendingPathExtension("xmp")
+                    if sidecarExists(specific) { matches[file] = specific }
+                }
+                // A sibling without its own packet must not create a competing shared one.
+                if files.contains(where: { matches[$0] != nil }) { continue }
+            }
+            for file in files { matches[file] = shared }
         }
+        return matches
+    }
 
+    // Only a missing path allows fallback. Let the reader/writer reject unsafe
+    // or inaccessible entries, including dangling symbolic links.
+    nonisolated private static func sidecarExists(_ url: URL) -> Bool {
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: url.path)
+            return true
+        } catch CocoaError.fileReadNoSuchFile {
+            return false
+        } catch {
+            return true
+        }
+    }
+
+    nonisolated static func xmpSidecarURLs(for photoSet: PhotoSet) -> [URL] {
+        var result = Set(mediaSidecars(for: photoSet).values)
         if let editPath = photoSet.editPath {
             let editSidecar = editPath.deletingLastPathComponent()
                 .appendingPathComponent(photoSet.baseName)
                 .appendingPathExtension("xmp")
-            if seen.insert(editSidecar).inserted { result.append(editSidecar) }
+            if !photoSet.mediaFiles.contains(where: { exportSidecarURL(for: $0) == editSidecar }) {
+                result.insert(editSidecar)
+            }
         }
-
-        result.sort { $0.path < $1.path }
-        return result
+        return result.sorted { $0.path < $1.path }
     }
 
     // MARK: - Write
@@ -464,9 +486,10 @@ struct XMPTaggingService: Sendable {
         _ payload: SidecarPayload,
         besideDestinationFile fileURL: URL,
         mergingSourceSidecar sourceSidecarURL: URL? = nil,
+        usesFullFilename: Bool = false,
         exclusive: Bool = false
     ) throws {
-        let url = Self.exportSidecarURL(for: fileURL)
+        let url = usesFullFilename ? fileURL.appendingPathExtension("xmp") : Self.exportSidecarURL(for: fileURL)
         let fm = FileManager.default
         try fm.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true

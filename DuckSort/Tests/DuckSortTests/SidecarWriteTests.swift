@@ -3,6 +3,33 @@ import Foundation
 @testable import DuckSort
 
 struct SidecarWriteTests {
+    @Test
+    func pairedMediaWithOneSidecarDoesNotCreateSharedMetadata() throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let media = ["IMG.jpg", "IMG.raf"].map { dir.appendingPathComponent($0) }
+        let photo = PhotoSet(baseName: "IMG", mediaFiles: media, editPath: dir.appendingPathComponent("IMG.photo-edit"))
+        let sidecar = dir.appendingPathComponent("IMG.raf.xmp")
+        try #"<rdf:Description xmp:Rating="3"/>"#.write(to: sidecar, atomically: true, encoding: .utf8)
+        #expect(XMPTaggingService.xmpSidecarURLs(for: photo) == [sidecar])
+    }
+
+    @Test
+    func readsAndUpdatesFileSpecificSidecarInPlace() throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let media = dir.appendingPathComponent("IMG.HEIC")
+        let photo = PhotoSet(baseName: "IMG", mediaFiles: [media], editPath: nil)
+        let sidecar = dir.appendingPathComponent("IMG.HEIC.xmp")
+        try #"<rdf:Description xmp:Rating="4"/>"#.write(to: sidecar, atomically: true, encoding: .utf8)
+        let service = XMPTaggingService()
+        #expect(service.readSidecarData(from: photo).rating == 4)
+        try service.updatePermanentTags(rating: 2, pick: nil, for: photo)
+        let xml = try String(contentsOf: sidecar, encoding: .utf8)
+        #expect(XMPTaggingService.extractRating(from: xml) == 2)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("IMG.xmp").path))
+    }
+
     @Test(arguments: [
         #"<rdf:Description xmp:Rating="4" xmpDM:pick='-1' other:Rating="3"/>"#,
         #"<rdf:Description Rating='4' xmpDM:pick="-1" other:Rating="3"/>"#,

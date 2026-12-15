@@ -19,11 +19,16 @@ struct PlannedFile: Sendable {
     let source: URL
     let destination: URL
     let resolution: CollisionResolution
+    let sourceSidecar: URL?
     let writesSidecar: Bool
+
+    var usesFullFilename: Bool {
+        sourceSidecar == source.appendingPathExtension("xmp")
+    }
 }
 
 /// Reserve one stem per photo set before concurrent transfers begin.
-/// RAW and JPEG siblings share a single XMP writer.
+/// Each distinct sidecar gets one writer, even when siblings share it.
 struct CollisionResolver {
     private var occupied: [URL: Set<String>] = [:]
 
@@ -41,10 +46,16 @@ struct CollisionResolver {
                 ? try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) : []
             occupied[directory] = Set(entries.map { $0.deletingPathExtension().lastPathComponent.lowercased() })
         }
+        let names = occupied[directory, default: []]
+        func conflicts(_ stem: String) -> Bool {
+            names.contains(stem.lowercased()) || photo.mediaFiles.contains {
+                names.contains("\(stem).\($0.pathExtension)".lowercased())
+            }
+        }
 
         var stem = base
         var skip = sameLocation && skipIdentical
-        if !sameLocation && occupied[directory, default: []].contains(base.lowercased()) {
+        if !sameLocation && conflicts(base) {
             if skipIdentical {
                 skip = try sources.allSatisfy { source in
                     try Self.identical(source, folder.appendingPathComponent(source.lastPathComponent))
@@ -55,17 +66,20 @@ struct CollisionResolver {
                 repeat {
                     stem = "\(base)-\(suffix)"
                     suffix += 1
-                } while occupied[directory, default: []].contains(stem.lowercased())
+                } while conflicts(stem)
             }
         }
         occupied[directory, default: []].insert(stem.lowercased())
+        let sidecars = XMPTaggingService.mediaSidecars(for: photo)
+        var writers = Set<URL>()
         return sources.map { source in
             let name = stem == base ? source.lastPathComponent : "\(stem).\(source.pathExtension)"
             let dest = folder.appendingPathComponent(name)
             return PlannedFile(
                 source: source, destination: dest,
                 resolution: skip ? .skip : (stem == base ? .normal(dest) : .rename(dest)),
-                writesSidecar: !skip && source == photo.mediaFiles.first
+                sourceSidecar: sidecars[source],
+                writesSidecar: !skip && sidecars[source].map { writers.insert($0).inserted } == true
             )
         }
     }

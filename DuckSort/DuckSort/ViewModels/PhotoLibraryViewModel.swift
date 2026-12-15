@@ -867,13 +867,12 @@ final class PhotoLibraryViewModel: ObservableObject {
         metadataTask = Task { @MainActor [weak self, metadataReader, xmpTagging] in
             // Pass 0 (Instant SQLite Cache — ~15–30 ms for 5,000+ photos):
             // Batch lookup every photo whose (mtime, fileSize, xmpMtime) matches disk.
-            let lookupItems: [(id: UUID, mediaURL: URL, xmpURL: URL?)] = sets.compactMap { photo in
-                guard let mediaURL = photo.preferredPreviewURL else { return nil }
-                let xmpURL = XMPTaggingService.xmpSidecarURLs(for: photo).first
-                return (photo.id, mediaURL, xmpURL)
-            }
             let cachedHits = await Task.detached(priority: .userInitiated) {
-                SQLiteMetadataCache.shared.batchLookup(items: lookupItems)
+                let lookupItems: [(id: UUID, mediaURL: URL, xmpURL: URL?)] = sets.compactMap { photo in
+                    guard let mediaURL = photo.preferredPreviewURL else { return nil }
+                    return (photo.id, mediaURL, XMPTaggingService.xmpSidecarURLs(for: photo).first)
+                }
+                return SQLiteMetadataCache.shared.batchLookup(items: lookupItems)
             }.value
             guard !Task.isCancelled, let self else { return }
 
@@ -943,10 +942,8 @@ final class PhotoLibraryViewModel: ObservableObject {
 
                 // Persist batch to SQLite asynchronously so next launch is 100x faster.
                 let batchByID = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0) })
-                let toStore: [(mediaURL: URL, xmpURL: URL?, entry: CachedPhotoMetadataEntry)] = results.compactMap { info in
-                    guard let photo = batchByID[info.id],
-                          let mediaURL = photo.preferredPreviewURL else { return nil }
-                    let xmpURL = XMPTaggingService.xmpSidecarURLs(for: photo).first
+                let toStore: [(photo: PhotoSet, entry: CachedPhotoMetadataEntry)] = results.compactMap { info in
+                    guard let photo = batchByID[info.id] else { return nil }
                     let entry = CachedPhotoMetadataEntry(
                         metadata: info.metadata,
                         sidecarTags: Array(info.sidecarTags),
@@ -954,10 +951,13 @@ final class PhotoLibraryViewModel: ObservableObject {
                         sidecarPick: info.sidecarPick,
                         sidecarDescription: info.sidecarDescription
                     )
-                    return (mediaURL, xmpURL, entry)
+                    return (photo, entry)
                 }
                 Task.detached(priority: .background) {
-                    SQLiteMetadataCache.shared.batchStore(toStore)
+                    SQLiteMetadataCache.shared.batchStore(toStore.compactMap { photo, entry in
+                        guard let mediaURL = photo.preferredPreviewURL else { return nil }
+                        return (mediaURL, XMPTaggingService.xmpSidecarURLs(for: photo).first, entry)
+                    })
                 }
 
                 let completed = cachedHits.count + range.upperBound

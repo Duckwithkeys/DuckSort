@@ -179,11 +179,12 @@ actor FileTransferService {
         // sidecar write failed.
         var cleanupFailures: [URL] = []
         if plan.operation == .move {
-            let failedSidecarPaths = Set(sidecarFailedSources.map {
-                XMPTaggingService.exportSidecarURL(for: $0).standardizedFileURL.path
-            })
-            let orphans = Set(movedSources.map { XMPTaggingService.exportSidecarURL(for: $0) })
-            for orphan in orphans where !failedSidecarPaths.contains(orphan.standardizedFileURL.path) {
+            let moved = Set(movedSources)
+            let failed = Set(jobs.filter { sidecarFailedSources.contains($0.sourceURL.standardizedFileURL) }
+                .compactMap { $0.file.sourceSidecar })
+            let orphans = Set(jobs.filter { moved.contains($0.sourceURL) && $0.file.writesSidecar }
+                .compactMap { $0.file.sourceSidecar })
+            for orphan in orphans.subtracting(failed) {
                 do {
                     try fm.removeItem(at: orphan)
                 } catch CocoaError.fileNoSuchFile {
@@ -234,12 +235,12 @@ actor FileTransferService {
                 capture: job.setMetadata,
                 iptc: iptc
             )
-            let sourceSidecarURL = XMPTaggingService.exportSidecarURL(for: job.sourceURL)
             do {
                 try sidecarService.writeExportSidecar(
                     payload,
                     besideDestinationFile: destinationURL,
-                    mergingSourceSidecar: sourceSidecarURL,
+                    mergingSourceSidecar: job.file.sourceSidecar,
+                    usesFullFilename: job.file.usesFullFilename,
                     exclusive: !isSameLocation
                 )
             } catch {
