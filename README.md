@@ -50,7 +50,11 @@ Open the active photo directly into Photomator from the viewer with `E` or a cli
 | Add source folder | `⇧⌘O` |
 | Import files | `⇧⌘I` |
 | Choose destination | `⇧⌘D` |
-| Open viewer (grid) | `Space`, `Return` |
+| Open viewer (grid) | `Space`, `Return`, `I` |
+| Navigate photos | Arrow keys |
+| Toggle inspector (viewer) | `I` |
+| Toggle selection of focused photo | `S` |
+| Clear selection (grid) | `Esc`, `Delete` |
 | Zoom in / out | Click zoom buttons in toolbar |
 | Toggle sidebar | `⌥⌘S` |
 | Select all visible | `⌘A` |
@@ -65,7 +69,11 @@ Open the active photo directly into Photomator from the viewer with `E` or a cli
 | Toggle Advanced EXIF | `⇧⌘E` |
 | Activity Console | `⇧⌘C` |
 | Settings | `⌘,` |
-| Close viewer / Escape | `Esc` |
+| Close viewer | `Esc`, `Space`, `Return` |
+
+Ratings, tags, `U`, and `0` apply to the selection, or to the focused photo when nothing is selected. `Z` and `X` always act on the focused photo. Undo restores all changes made by a single press of `0`.
+
+Speed Culling advances focus in both the grid and the viewer. Rejecting a photo hides it from the default view and keeps the next visible photo in focus. When you type in a caption or search field, the field receives your keystrokes.
 
 *Tag pack and tag-specific shortcuts are configurable per-pack in Settings → Tags.*
 
@@ -105,7 +113,7 @@ swift test     # Run the test suite
 | **Utilities / Cache** | Two-tier thumbnail cache (memory LRU + direct ImageIO disk JPEG, 500 MB budget) |
 | **Utilities / Transfers** | Routed copy/move with EXIF-aware path templating, symlink containment, and sidecar writing |
 | **Utilities / Metadata** | EXIF reading, XMP sidecar import/export, EXIF privacy sanitization, VCard IPTC profiles |
-| **Tests** | 110 unit tests across 21 suites covering scanning, caching, routing, security containment, XMP sidecars, and regressions |
+| **Tests** | Swift Testing suites covering keyboard workflows, scanning, caching, routing, destination containment, and XMP sidecars |
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history, or download the latest build from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
 
