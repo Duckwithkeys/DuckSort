@@ -60,6 +60,15 @@ final class XMPDocument: NSObject, XMLParserDelegate {
     private var declarations: [String: String] = [:]
     private(set) var descriptions: [Element] = []
 
+    static func validateOutput(_ xml: String, at url: URL) throws {
+        // Generated packets and patches contain only escaped values. Validate
+        // the final XML without rebuilding the source index a second time.
+        let parser = XMLParser(data: Data(xml.utf8))
+        parser.shouldProcessNamespaces = true
+        parser.shouldResolveExternalEntities = false
+        guard parser.parse(), parser.parserError == nil else { throw SidecarError.notXMP(url) }
+    }
+
     init?(_ xml: String) {
         let data = Data(xml.utf8)
         // XMP needs no DTD. Reject declarations before any entity expansion.
@@ -196,6 +205,17 @@ final class XMPDocument: NSObject, XMLParserDelegate {
 
     var rating: Int? { (value("xmp:Rating") ?? value("Rating")).flatMap(Int.init) }
     var pick: Int? { value("xmpDM:pick").flatMap(Int.init) }
+
+    var flashFired: String? {
+        for flash in elements("exif:Flash") {
+            let resource = flash.children.first(where: { $0.name == "rdf:Description" }) ?? flash
+            if let fired = resource.attributes["exif:Fired"]?.value ??
+                resource.children.first(where: { $0.name == "exif:Fired" })?.value {
+                return fired
+            }
+        }
+        return value("exif:Fired") ?? value("Fired")
+    }
 
     var caption: String? {
         if let alt = elements("dc:description").first?.children.first, alt.name == "rdf:Alt" {

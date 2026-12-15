@@ -101,4 +101,93 @@ struct XMLSidecarTests {
             #expect(try XMLDocument(contentsOf: file).rootElement() != nil)
         }
     }
+
+    @Test func readsStructuredExifAndPreservesItOnExport() throws {
+        let xml = """
+        <r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <r:Description xmlns:e="http://ns.adobe.com/exif/1.0/"
+                         xmlns:t="http://ns.adobe.com/tiff/1.0/" t:Model="A &amp; B">
+            <e:Flash r:parseType="Resource"><e:Fired>True</e:Fired></e:Flash>
+            <e:ISOSpeedRatings><r:Seq><r:li>1600</r:li></r:Seq></e:ISOSpeedRatings>
+          </r:Description>
+        </r:RDF>
+        """
+        try withPacket(xml) { _, file in
+            let info = MetadataReader().metadata(for: file)
+            #expect(info.cameraModel == "A & B")
+            #expect(info.iso == 1600)
+            #expect(info.flashFired == true)
+            let output = file.deletingLastPathComponent().appendingPathComponent("export.jpg")
+            let payload = SidecarPayload(tagNames: ["Snow & ice"],
+                                        capture: MetadataSnapshot(cameraModel: "Other", iso: 100, rating: 5),
+                                        iptc: IPTCMetadata(creatorName: "A & B"))
+            try service.writeExportSidecar(payload, besideDestinationFile: output, mergingSourceSidecar: file)
+            let copy = output.deletingPathExtension().appendingPathExtension("xmp")
+            let result = try String(contentsOf: copy, encoding: .utf8)
+            let exported = MetadataReader().metadata(for: copy)
+            #expect(exported.iso == 1600)
+            #expect(exported.cameraModel == "A & B")
+            #expect(exported.rating == 5)
+            #expect(exported.keywords == ["Snow & ice"])
+            #expect(result.contains("<rdf:li>A &amp; B</rdf:li>"))
+            #expect(try String(contentsOf: file, encoding: .utf8) == xml)
+        }
+    }
+
+    @Test func rejectsInvalidCharactersWhenCreatingSidecars() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Duck.jpg")
+        let photo = PhotoSet(baseName: "Duck", mediaFiles: [file], editPath: nil)
+        #expect(throws: SidecarError.self) { try service.updateCaption("bad\u{01}", for: photo) }
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Duck.xmp").path))
+    }
+
+    @Test func rejectsDTDWithoutChangingInput() throws {
+        try withPacket("<!DOCTYPE rdf:RDF [<!ENTITY value 'duck'>]>" + packet) { photo, _ in
+            #expect(throws: SidecarError.self) { try service.updateCaption("new", for: photo) }
+        }
+    }
+
+    @Test func preservesBOMAndLineEndings() throws {
+        let xml = "\u{feff}" + packet.replacingOccurrences(of: "\n", with: "\r\n")
+        try withPacket(xml) { photo, file in
+            try service.updatePermanentTags(rating: 2, pick: 1, for: photo)
+            let saved = try Data(contentsOf: file)
+            #expect(saved == Data(xml.replacingOccurrences(of: "'4'", with: "'2'").utf8))
+        }
+    }
+
+    @Test func refusesToEraseUnknownKeywordQualifiers() throws {
+        let xml = packet.replacingOccurrences(of: "<r:li>Bird", with: "<r:li xmp:id='a'>Bird")
+        try withPacket(xml) { photo, file in
+            #expect(throws: SidecarError.self) { try service.clear(for: photo) }
+            let saved = try Data(contentsOf: file)
+            #expect(saved == Data(xml.utf8))
+        }
+    }
+
+    @Test func keepsUnrelatedPacketDataThroughMultipleEdits() throws {
+        let history = """
+        <mm:History xmlns:mm="http://ns.adobe.com/xap/1.0/mm/"><r:Seq>
+          <r:li r:parseType="Resource" xmlns:s="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#">
+            <s:action>saved</s:action><s:parameters>α &amp; β</s:parameters>
+          </r:li>
+        </r:Seq></mm:History>
+        """
+        let xml = packet.replacingOccurrences(of: "<xmp:history>", with: history + "<xmp:history>")
+        try withPacket(xml) { photo, file in
+            try service.updatePermanentTags(rating: 5, pick: nil, for: photo)
+            try service.updateCaption("夕方", for: photo)
+            try service.applyTagNames(["Photo"], to: photo)
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            #expect(saved.contains(history))
+            #expect(saved.contains("<r:Description p:Rating=\"1\"/>"))
+            #expect(saved.hasSuffix("<?xpacket end=\"w\"?>"))
+            let data = service.readSidecarData(from: photo)
+            #expect(data.rating == 5 && data.pick == nil)
+            #expect(data.tags == ["Photo"])
+            #expect(data.description == "夕方")
+        }
+    }
 }

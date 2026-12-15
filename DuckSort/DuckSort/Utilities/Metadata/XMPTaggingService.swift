@@ -182,7 +182,12 @@ struct XMPTaggingService: Sendable {
             capture: metadata ?? MetadataSnapshot(),
             iptc: IPTCMetadata()
         )
-        let xmp = Self.exportXMP(payload)
+        try Self.writeNewSidecar(payload, to: url)
+    }
+
+    private static func writeNewSidecar(_ payload: SidecarPayload, to url: URL) throws {
+        let xmp = exportXMP(payload)
+        try XMPDocument.validateOutput(xmp, at: url)
         try xmp.write(to: url, atomically: true, encoding: .utf8)
     }
 
@@ -214,8 +219,7 @@ struct XMPTaggingService: Sendable {
                 capture: capture,
                 iptc: IPTCMetadata()
             )
-            let xmp = Self.exportXMP(payload)
-            try xmp.write(to: url, atomically: true, encoding: .utf8)
+            try Self.writeNewSidecar(payload, to: url)
             return
         }
 
@@ -244,8 +248,7 @@ struct XMPTaggingService: Sendable {
                 capture: capture,
                 iptc: IPTCMetadata()
             )
-            let xmp = Self.exportXMP(payload)
-            try xmp.write(to: url, atomically: true, encoding: .utf8)
+            try Self.writeNewSidecar(payload, to: url)
             return
         }
         try Self.edit(content, at: url) { try $0.caption(caption) }
@@ -259,7 +262,11 @@ struct XMPTaggingService: Sendable {
         } catch CocoaError.fileReadNoSuchFile {
             return nil
         }
-        let content = try String(contentsOf: url, encoding: .utf8)
+        // The file-based String initializer strips a leading UTF-8 BOM.
+        let bytes = try Data(contentsOf: url)
+        guard let content = String(validating: bytes, as: UTF8.self) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [NSURLErrorKey: url])
+        }
         guard let document = XMPDocument(content) else { throw SidecarError.notXMP(url) }
         return document
     }
@@ -308,6 +315,7 @@ struct XMPTaggingService: Sendable {
             finalXMP = try editor.result() ?? String(decoding: originalXMP.bytes, as: UTF8.self)
         } else {
             finalXMP = Self.exportXMP(payload)
+            try XMPDocument.validateOutput(finalXMP, at: url)
         }
 
         try Data(finalXMP.utf8).write(to: url, options: exclusive ? .withoutOverwriting : .atomic)
@@ -480,13 +488,13 @@ struct XMPTaggingService: Sendable {
     nonisolated static func escape(_ value: String) -> String {
         var result = ""
         result.reserveCapacity(value.count + value.count / 10)
-        for char in value {
+        for char in value.unicodeScalars {
             switch char {
             case "&":  result += "&amp;"
             case "<":  result += "&lt;"
             case ">":  result += "&gt;"
             case "\"": result += "&quot;"
-            default:   result.append(char)
+            default:   result.unicodeScalars.append(char)
             }
         }
         return result

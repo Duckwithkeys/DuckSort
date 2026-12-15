@@ -31,11 +31,18 @@ struct SidecarWriteTests {
     }
 
     @Test(arguments: [
-        #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/" xmlns:other="urn:other" xmp:Rating="4" xmpDM:pick='-1' other:Rating="3"/>"#,
-        #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/" xmlns:other="urn:other" Rating='4' xmpDM:pick="-1" other:Rating="3"/>"#,
-        #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/" xmlns:other="urn:other" other:Rating="3"><xmp:Rating>4</xmp:Rating><xmpDM:pick>-1</xmpDM:pick></rdf:Description>"#
+        #"<rdf:Description xmp:Rating="4" xmpDM:pick='-1' other:Rating="3"/>"#,
+        #"<rdf:Description Rating='4' xmpDM:pick="-1" other:Rating="3"/>"#,
+        #"<rdf:Description other:Rating="3"><xmp:Rating>4</xmp:Rating><xmpDM:pick>-1</xmpDM:pick></rdf:Description>"#
     ])
-    func clearRatingAndPickIndependently(_ packet: String) throws {
+    func clearRatingAndPickIndependently(_ description: String) throws {
+        let packet = """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                 xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/" xmlns:other="urn:other">
+          \(description)
+        </rdf:RDF>
+        """
         let dir = try TempDir.make()
         defer { try? FileManager.default.removeItem(at: dir) }
         let photo = PhotoSet(baseName: "IMG", mediaFiles: [dir.appendingPathComponent("IMG.jpg")], editPath: nil)
@@ -314,20 +321,11 @@ struct SidecarWriteTests {
         let type = try FileManager.default.attributesOfItem(atPath: sidecar.path)[.type] as? FileAttributeType
         #expect(type == .typeRegular)
 
-        // updatePermanentTags used to hand-roll the xmp:Rating / xmpDM:pick
-        // attribute upsert without declaring their namespaces, unlike every
-        // other attribute writer which goes through mergeAttributes. Both
-        // namespaces must be present for a reader that cares about them.
         let xml = try String(contentsOf: sidecar, encoding: .utf8)
         #expect(xml.contains("xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\""))
         #expect(xml.contains("xmlns:xmpDM=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\""))
     }
 
-    // Review item 4: `looksLikeXMP` passes on a lone `<x:xmpmeta` marker
-    // even with no `<rdf:Description>` tag to attach an attribute to.
-    // `mergeAttributes` silently hands such content back unchanged in that
-    // case; `updateSidecarRatingPick` must throw instead of pretending the
-    // write happened.
     @Test
     func updatePermanentTags_looksLikeXMPButNoDescriptionTag_throwsNotXMPAndLeavesBytesUnchanged() async throws {
         let dir = try TempDir.make()
@@ -382,15 +380,8 @@ struct SidecarWriteTests {
         #expect(try String(contentsOf: sidecar, encoding: .utf8) == plainText)
     }
 
-    // Discovered while fixing item 4: `mergeAttributes`'s namespace-presence
-    // check is `tagContent.contains(prefix)`, and "xmlns:xmp" is a literal
-    // substring of "xmlns:xmpDM". Swift's per-process Dictionary iteration
-    // order made this pass or fail non-deterministically depending on
-    // whether xmpDM's namespace got inserted before xmp's; seeding the
-    // content with xmlns:xmpDM already declared reproduces the false
-    // positive deterministically, independent of iteration order.
     @Test
-    func mergeAttributes_xmpDMAlreadyDeclared_stillDeclaresXmpNamespace() throws {
+    func xmpDMAlreadyDeclared_stillDeclaresXmpNamespace() throws {
         let content = """
         <rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/">
         </rdf:Description>

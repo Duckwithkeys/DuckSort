@@ -441,7 +441,7 @@ struct MetadataReader: Sendable {
 
         // 6. Flash Fired
         var flashFired: Bool? = nil
-        if let flashStr = extractValue(forKeys: ["exif:Fired", "Fired"]) {
+        if let flashStr = document.flashFired {
             flashFired = flashStr.lowercased() == "true" || flashStr == "1"
         } else if let flashRawStr = extractValue(forKeys: ["exif:Flash", "Flash"]) {
             if let rawInt = Int(flashRawStr) {

@@ -93,12 +93,15 @@ struct XMPEditor {
         let (attribute, field) = try field("dc:subject")
         guard attribute == nil else { throw SidecarError.notXMP(url) }
         if let field, let bag = field.children.first {
-            guard field.children.count == 1, bag.name == "rdf:Bag", bag.value.isEmpty,
+            guard field.children.count == 1, field.value.isEmpty, bag.name == "rdf:Bag", bag.value.isEmpty,
                   bag.children.allSatisfy({ $0.name == "rdf:li" && $0.children.isEmpty }) else {
                 throw SidecarError.notXMP(url)
             }
             guard Set(bag.children.map(\.value)) != names else { return }
-            if !names.isEmpty {
+            if names.isEmpty {
+                guard field.attributes.isEmpty, bag.attributes.isEmpty,
+                      bag.children.allSatisfy({ $0.attributes.isEmpty }) else { throw SidecarError.notXMP(url) }
+            } else {
                 for item in bag.children where !names.contains(item.value) {
                     guard item.attributes.isEmpty else { throw SidecarError.notXMP(url) }
                     patches.append((item.range, ""))
@@ -221,7 +224,7 @@ struct XMPEditor {
             limit = patch.range.lowerBound
         }
         let output = String(decoding: bytes, as: UTF8.self)
-        guard XMPDocument(output) != nil else { throw SidecarError.notXMP(url) }
+        try XMPDocument.validateOutput(output, at: url)
         return output
     }
 }
