@@ -65,7 +65,7 @@ notarization checks, and more format coverage.
 
 Run `npm ci --ignore-scripts`, `./build-runtime.sh` and `./build-miniperl.sh`
 from this directory. Use the printed build directory for the runtime argument.
-The test requires Python 3 and an independent ExifTool on PATH.
+The test requires Python 3.9 or later and an independent ExifTool on PATH.
 
 ```sh
 python3 test-miniperl.py /path/to/build/runtime photo.JPG photo.HEIC photo.DNG
@@ -86,5 +86,29 @@ about skipped large arrays on the DNG when extracting MakerNotes.
 
 This is a workload-specific experiment. The bootstrap interpreter lacks
 dynamic loading. Optional features can silently fall back when modules are
-missing. More formats, existing complex packets, clearing values and
+missing. More formats, existing complex packets and
 production signing still need testing.
+
+### Stamping and clearing on 21 local copies
+
+On 2026-12-15 the sample included ten JPEGs, three HEICs, two HEIFs,
+four Fujifilm RAFs and two iPhone DNGs. Two JPEGs had CR2 extensions.
+Both runtimes rejected them without producing output. Only the disposable
+copies were renamed for the JPEG retry. Genuine CR2 files remain untested.
+
+The probe stamps rating, pick, subject and description from the fixture,
+then explicitly deletes those four XMP properties in another copy.
+All 42 outputs from the persistent miniperl process matched full Perl
+byte for byte using ExifTool 13.65. ExifTool 13.68 verified the fields
+and unchanged image hashes. The 14 readable MakerNotes blocks matched
+their originals byte for byte. Seven inputs returned no MakerNotes.
+
+The probe compares command reports and individual statuses, since ExifTool
+retains the last nonzero status at process exit. It checks known read
+warnings against the input. Two Nikon, three GoPro, one stale IPTC digest
+and two DNG large-array diagnostics persisted through both operations.
+
+One GoPro JPEG triggered an additional write warning. Both runtimes removed
+the trailing slash from the MicrosoftPhoto namespace URI. The probe checks
+that rewrite explicitly. Matching runtimes do not guarantee preservation of
+every unrelated XMP property.
