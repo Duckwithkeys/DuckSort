@@ -112,3 +112,42 @@ One GoPro JPEG triggered an additional write warning. Both runtimes removed
 the trailing slash from the MicrosoftPhoto namespace URI. The probe checks
 that rewrite explicitly. Matching runtimes do not guarantee preservation of
 every unrelated XMP property.
+
+### Local export throughput
+
+Use Python 3.11 or newer with the same prerequisites as the miniperl probe.
+Supply local images with enough temporary space for two copies of the batch.
+The benchmark writes two full batches per worker count per round.
+
+```sh
+python3 benchmark-miniperl.py /path/to/build/runtime /path/to/images/*
+python3 benchmark-miniperl.py /path/to/build/runtime /path/to/images/* --workers 1 2 3 4 --rounds 5
+```
+
+The benchmark stages disposable copies and generates a reference export
+for each with full Perl. The two JPEGs with CR2 extensions use corrected
+extensions locally. The first batch includes process startup. The second
+uses the same workers after the first batch has been verified. Each worker
+takes the next available image. A seeded shuffle varies file and worker
+count order between rounds. Timing ends at the final ExifTool response.
+Every write must match the reference diagnostics, exit status and SHA-256.
+Hashing, staging and cleanup are outside the timings. These are local
+cached reads and buffered writes without an explicit disk flush.
+
+Apple M5, 32 GiB, 21 images (443.99 MiB), 2026-12-15. Medians pool
+three rounds of the full sweep with five more for counts 1–4. All 1,722
+timed outputs matched full Perl, including the known namespace rewrite.
+
+| Processes | Rounds | First batch (ms) | Reused batch (ms) | Reused images/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 8 | 617 | 436 | 48.2 |
+| 2 | 8 | 531 | 393 | 53.4 |
+| 3 | 8 | 504 | 374 | 56.1 |
+| 4 | 8 | 650 | 386 | 54.4 |
+| 6 | 3 | 626 | 436 | 48.1 |
+| 8 | 3 | 637 | 501 | 42.0 |
+| 10 | 3 | 664 | 489 | 42.9 |
+
+Three processes had the lowest pooled median for both batches. Two led
+the reused batch in the five-round follow-up. Treat three as a starting
+point for similar local exports. Longer runs and other storage may differ.
