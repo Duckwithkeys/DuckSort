@@ -60,3 +60,31 @@ signature verification. The experiment uses ad hoc signing and omits
 Perl documentation, development headers and
 extra executables. Distribution would require a license review, signing and
 notarization checks, and more format coverage.
+
+## Direct stamping with miniperl
+
+Run `npm ci --ignore-scripts`, `./build-runtime.sh` and `./build-miniperl.sh`
+from this directory. Use the printed build directory for the runtime argument.
+The test requires Python 3 and an independent ExifTool on PATH.
+
+```sh
+python3 test-miniperl.py /path/to/build/runtime photo.JPG photo.HEIC photo.DNG
+```
+
+On Apple Silicon the Perl 5.42.0 bootstrap interpreter compiled with size
+optimization and link-time optimization plus nine Perl modules occupied
+2,856 KiB (936 KiB zipped). Adding exiftool-vendored.pl 13.65.0's
+`bin/exiftool` and entire `bin/lib` yielded 23,920 KiB (6,788 KiB zipped
+with ditto). These measurements exclude distribution notices and DuckSort.
+
+The probe limits module lookup to the staged library and ExifTool's own
+modules. It requests four XMP fields from a synthetic sidecar through one
+persistent process. On one X-T5 JPEG and one iPhone HEIC and DNG each,
+outputs matched the full Perl reference byte for byte. ImageDataHash and
+raw MakerNotes also matched the inputs. ExifTool reports a minor warning
+about skipped large arrays on the DNG when extracting MakerNotes.
+
+This is a workload-specific experiment. The bootstrap interpreter lacks
+dynamic loading. Optional features can silently fall back when modules are
+missing. More formats, existing complex packets, clearing values and
+production signing still need testing.
