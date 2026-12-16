@@ -4,6 +4,9 @@ set -e
 # Ensure we run from the project root
 cd "$(dirname "$0")"
 
+if [[ ! -x .build/StampRuntime/Helpers/miniperl || MetadataHelper/prepare-stamping.sh -nt .build/StampRuntime/Helpers/miniperl ]]; then
+    MetadataHelper/prepare-stamping.sh
+fi
 echo "=== Building DuckSort in Release mode ==="
 # Use the beta Xcode if it exists and DEVELOPER_DIR is not already set
 if [ -z "$DEVELOPER_DIR" ] && [ -d "/Users/oliver/Downloads/Xcode-beta.app/Contents/Developer" ]; then

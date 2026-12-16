@@ -84,11 +84,15 @@ Speed Culling advances focus in both the grid and the viewer. Rejecting a photo 
 **Requirements**: macOS 14.0+ (Sonoma), Xcode 16+, Swift 6
 
 ### Using Xcode
-Open `DuckSort.xcodeproj` and press Cmd+R.
+Run `DuckSort/MetadataHelper/prepare-stamping.sh` once from the checkout root,
+then open `DuckSort/DuckSort.xcodeproj` and press Cmd+R. The script verifies
+the downloaded Perl and ExifTool archives and builds for the current Mac.
+Repeat after removing the Swift package's `.build` directory.
 
 ### Using the command line
 ```bash
 cd DuckSort
+MetadataHelper/prepare-stamping.sh
 swift build    # Build the package
 swift run      # Run the app
 swift test     # Run the test suite

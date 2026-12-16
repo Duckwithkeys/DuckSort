@@ -64,6 +64,11 @@ DuckSort matches the flat, dark professional aesthetic of modern photo editors l
 
 ## 🚀 Getting Started
 
+Run `MetadataHelper/prepare-stamping.sh` from this directory before building
+or testing. It downloads pinned sources, verifies them and stages a native
+miniperl and ExifTool in `.build/StampRuntime`. The packaging script runs it
+automatically when needed.
+
 ### Open and Run in Xcode
 
 - Double-click **`DuckSort.xcodeproj`** to open the project directly in Xcode.
