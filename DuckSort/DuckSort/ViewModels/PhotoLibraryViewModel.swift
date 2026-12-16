@@ -2433,6 +2433,9 @@ final class PhotoLibraryViewModel: ObservableObject {
                     self.scanSourceDirectories(currentSources)
                 }
                 self.reportTransferFailures(sidecars: summary.sidecarFailures, cleanup: summary.cleanupFailures)
+                if let warning = summary.stampWarnings.first {
+                    self.errorMessage = "Copies exported with \(summary.stampWarnings.count) metadata warning(s).\n\(warning)"
+                }
             } catch is CancellationError {
                 self.statusMessage = "Operation cancelled."
             } catch {

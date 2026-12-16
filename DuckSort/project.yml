@@ -23,6 +23,15 @@ targets:
     deploymentTarget: "27.0"
     sources:
       - path: DuckSort
+      - path: .build/StampRuntime/Resources/Stamping
+        type: folder
+        buildPhase: resources
+      - path: .build/StampRuntime/Helpers/miniperl
+        type: file
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Helpers
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.oliver.DuckSort

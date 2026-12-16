@@ -32,7 +32,8 @@ struct PlannedFile: Sendable {
 struct CollisionResolver {
     private var occupied: [URL: Set<String>] = [:]
 
-    mutating func plan(_ photo: PhotoSet, in folder: URL, skipIdentical: Bool = true) throws -> [PlannedFile] {
+    mutating func plan(_ photo: PhotoSet, in folder: URL, skipIdentical: Bool = true,
+                       embedMetadata: Bool = false) throws -> [PlannedFile] {
         let sources = photo.allFiles
         guard let first = sources.first else { return [] }
         let directory = folder.standardizedFileURL.resolvingSymlinksInPath()
@@ -56,7 +57,8 @@ struct CollisionResolver {
         var stem = base
         var skip = sameLocation && skipIdentical
         if !sameLocation && conflicts(base) {
-            if skipIdentical {
+            // A byte-identical destination still lacks the requested edits.
+            if skipIdentical && !embedMetadata {
                 skip = try sources.allSatisfy { source in
                     try Self.identical(source, folder.appendingPathComponent(source.lastPathComponent))
                 }

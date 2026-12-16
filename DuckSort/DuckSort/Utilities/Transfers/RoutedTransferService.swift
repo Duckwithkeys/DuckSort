@@ -12,12 +12,18 @@ import Foundation
 actor RoutedTransferService {
 
     private let sidecarService = XMPTaggingService()
+    private let stampingRoot: URL?
+
+    init(stampingRoot: URL? = nil) {
+        self.stampingRoot = stampingRoot
+    }
 
     struct RoutedJob: Sendable {
         let sourceURL: URL
         let file: PlannedFile
         let tagNames: Set<String>
         let metadata: MetadataSnapshot
+        let isMedia: Bool
     }
 
     /// Per-file item produced by the routing pass. Used to drive both the
@@ -112,12 +118,13 @@ actor RoutedTransferService {
             let tagNames = Set(routed.tags.map(\.name))
 
             for folder in result.folders {
-                for file in try resolver.plan(routed.photoSet, in: folder) {
+                for file in try resolver.plan(routed.photoSet, in: folder, embedMetadata: plan.embedMetadata) {
                     jobs.append(RoutedJob(
                         sourceURL: file.source,
                         file: file,
                         tagNames: tagNames,
-                        metadata: routed.metadata
+                        metadata: routed.metadata,
+                        isMedia: routed.photoSet.mediaFiles.contains(file.source)
                     ))
                 }
             }
@@ -141,7 +148,11 @@ actor RoutedTransferService {
         try Self.verifyResolvedContainment(allRoutedFolders, under: plan.baseDestination)
 
         // 6. Execute jobs in bounded concurrent task group
-        let limit = min(8, ProcessInfo.processInfo.activeProcessorCount)
+        let limit = plan.embedMetadata ? 3 : min(8, ProcessInfo.processInfo.activeProcessorCount)
+        let stampers = plan.embedMetadata ? (0..<min(limit, jobs.count)).map { _ in
+            MetadataStamper(root: stampingRoot)
+        } : []
+        var stampWarnings: [String] = []
         let localSidecarService = self.sidecarService
         let iptc = XMPTaggingService.iptcFromPreferences()
         let startTime = Date()
@@ -152,23 +163,25 @@ actor RoutedTransferService {
         var sidecarFailedSources = Set<URL>()
         var filesLeftInPlace = 0
 
-        try await withThrowingTaskGroup(of: (Int64, Bool, URL, URL, Bool).self) { group in
+        try await withThrowingTaskGroup(of: (Int, JobResult).self) { group in
             var index = 0
-            var runningTasks = 0
-            while index < jobs.count && runningTasks < limit {
-                let job = jobs[index]
-                index += 1
-                runningTasks += 1
-                group.addTask {
-                    try await self.executeJob(
-                        job, operation: plan.operation, baseDestination: plan.baseDestination,
-                        iptc: iptc, sidecarService: localSidecarService
+            func run(_ job: RoutedJob, slot: Int) -> @Sendable () async throws -> (Int, JobResult) {
+                {
+                    let result = try await self.executeJob(
+                        job, stamper: stampers.isEmpty ? nil : stampers[slot],
+                        baseDestination: plan.baseDestination, iptc: iptc, sidecarService: localSidecarService
                     )
+                    return (slot, result)
                 }
             }
+            while index < jobs.count && index < limit {
+                group.addTask(operation: run(jobs[index], slot: index))
+                index += 1
+            }
 
-            while let (fileSize, sidecarFailed, sourceURL, dest, copied) = try await group.next() {
-                runningTasks -= 1
+            while let (slot, result) = try await group.next() {
+                let (fileSize, sidecarFailed, sourceURL, dest, copied, warnings) = result
+                stampWarnings += warnings
                 processed += 1
                 completedBytes += fileSize
                 if sidecarFailed {
@@ -194,15 +207,8 @@ actor RoutedTransferService {
                 ))
 
                 if index < jobs.count {
-                    let job = jobs[index]
+                    group.addTask(operation: run(jobs[index], slot: slot))
                     index += 1
-                    runningTasks += 1
-                    group.addTask {
-                        try await self.executeJob(
-                            job, operation: plan.operation, baseDestination: plan.baseDestination,
-                            iptc: iptc, sidecarService: localSidecarService
-                        )
-                    }
                 }
             }
         }
@@ -241,24 +247,34 @@ actor RoutedTransferService {
             foldersCreated: foldersCreated,
             sidecarFailures: sidecarFailures,
             filesLeftInPlace: filesLeftInPlace,
-            cleanupFailures: cleanupFailures
+            cleanupFailures: cleanupFailures,
+            stampWarnings: stampWarnings
         )
     }
 
     // MARK: - Sidecar writing
 
+    private typealias JobResult = (Int64, Bool, URL, URL, Bool, [String])
+
     nonisolated private func executeJob(
         _ job: RoutedJob,
-        operation: RoutedOperation,
+        stamper: MetadataStamper?,
         baseDestination: URL,
         iptc: IPTCMetadata,
         sidecarService: XMPTaggingService
-    ) async throws -> (Int64, Bool, URL, URL, Bool) {
+    ) async throws -> JobResult {
+        try Task.checkCancellation()
         let fm = FileManager.default
         let dest = job.file.destination
         let fileSize = (try? fm.attributesOfItem(atPath: job.sourceURL.path)[.size] as? Int64) ?? 0
         guard job.file.resolution != .skip else {
-            return (fileSize, false, job.sourceURL, dest, false)
+            return (fileSize, false, job.sourceURL, dest, false, [])
+        }
+        if let stamper, job.isMedia {
+            try Self.verifyResolvedContainment([dest.deletingLastPathComponent()], under: baseDestination)
+            let payload = SidecarPayload(tagNames: job.tagNames, capture: job.metadata, iptc: iptc)
+            let warnings = try await stamper.export(job.file, payload: payload)
+            return (fileSize, false, job.sourceURL, dest, true, warnings)
         }
         try fm.copyItem(at: job.sourceURL, to: dest)
         var sidecarFailed = false
@@ -289,7 +305,7 @@ actor RoutedTransferService {
             }
         }
 
-        return (fileSize, sidecarFailed, job.sourceURL, dest, true)
+        return (fileSize, sidecarFailed, job.sourceURL, dest, true, [])
     }
 
 

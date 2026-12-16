@@ -51,9 +51,9 @@ struct ContentView: View {
                 PreFlightVisualizerView(
                     plan: plan,
                     viewModel: viewModel,
-                    onConfirm: {
+                    onConfirm: { confirmedPlan in
                         viewModel.pendingRoutedPlan = nil
-                        viewModel.executeRoutedPlan(plan)
+                        viewModel.executeRoutedPlan(confirmedPlan)
                     },
                     onCancel: {
                         viewModel.pendingRoutedPlan = nil
