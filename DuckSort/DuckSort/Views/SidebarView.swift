@@ -102,9 +102,15 @@ struct SourcesSectionView: View {
 struct TagsSectionView: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
     @State private var hoveredTagID: UUID? = nil
-    @State private var expandedCategoryIDs: Set<UUID> = []
+    @State private var expandedCategoryIDs: Set<UUID>
     @State private var hoveredCategoryID: UUID? = nil
     @State private var isStatusExpanded: Bool = true
+
+    init(viewModel: PhotoLibraryViewModel) {
+        self.viewModel = viewModel
+        // Expanding categories on appear reenters AppKit's initial row layout.
+        _expandedCategoryIDs = State(initialValue: Set(viewModel.tagStore.categories.map(\.id)))
+    }
 
     var body: some View {
         Section("Tags") {
@@ -196,11 +202,6 @@ struct TagsSectionView: View {
                         )
                     }
                 }
-            }
-        }
-        .onAppear {
-            if expandedCategoryIDs.isEmpty {
-                expandedCategoryIDs = Set(viewModel.tagStore.categories.map(\.id))
             }
         }
     }
