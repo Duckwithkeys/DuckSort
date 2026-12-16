@@ -1,4 +1,23 @@
-# Metadata helper packaging experiment
+# Metadata stamping
+
+Run `./prepare-stamping.sh` to prepare the native runtime used by Copy
+Originals. Xcode packages it under Contents/Helpers and Contents/Resources.
+The Swift package runs from the staged layout. The app uses up to three
+persistent ExifTool processes per stamped batch. Each request copies only
+the supported fields from a private export packet. Absent properties leave
+embedded values alone. Explicitly empty properties request removal.
+
+To exercise the release bundle after packaging, use a flat directory of
+local test images with distinct stems and matching file extensions.
+The optional test needs an independent ExifTool on PATH. Run from DuckSort,
+the directory containing Package.swift.
+
+```sh
+DUCKSORT_STAMP_CONTENTS="$PWD/DuckSort.app/Contents" \
+DUCKSORT_STAMP_CORPUS=/path/to/images swift test --filter StampedCopyTests
+```
+
+## Node and Bun packaging experiment
 
 This isolated Apple Silicon test measures the cost of bundling PhotoStructure's
 TypeScript API with standalone Node or Bun and a relocatable Perl. DuckSort's build

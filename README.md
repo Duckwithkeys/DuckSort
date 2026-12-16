@@ -15,6 +15,12 @@ Drag a folder of photos onto DuckSort, review them at full resolution, tag or ra
 5. **Choose a destination** — click "Destination…" in the toolbar and pick where your organized files should go.
 6. **Export** — select "Copy" or "Move" to apply your routing rule and transfer all selected photo sets to the destination folder.
 
+For import into Photomator, choose **Copy** and check **Embed metadata in
+copies** in the preview. DuckSort writes ratings, flags, keywords and captions
+from the export XMP into the copied images and keeps the sidecars. The option
+starts unchecked on each copy. Originals stay untouched. A stamping error
+stops the batch and leaves earlier completed exports in place.
+
 ---
 
 ## Core Features

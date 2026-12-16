@@ -72,19 +72,29 @@ actor MetadataStamper {
     /// Absent properties leave embedded values alone. An explicitly empty
     /// property in the overlay removes the corresponding embedded value.
     static func fields(in document: XMPDocument) -> [String] {
-        let properties = [
-            ("xmp:Rating", "-XMP:Rating", document.rating != nil),
-            ("xmpDM:pick", "-XMP:Pick", document.pick != nil),
-            ("dc:subject", "-XMP:Subject", !document.keywords.isEmpty),
-            ("dc:description", "-XMP:Description", !(document.caption ?? "").isEmpty)
+        let properties: [(String, String, String?)] = [
+            ("xmp:Rating", "-XMP:Rating", nil),
+            ("xmpDM:pick", "-XMP:Pick", nil),
+            ("dc:subject", "-XMP:Subject", "rdf:Bag"),
+            ("dc:description", "-XMP:Description", "rdf:Alt")
         ]
         var copy: [String] = []
         var clear: [String] = []
-        for (name, flag, populated) in properties {
-            guard document.descriptions.contains(where: { $0.attributes[name] != nil }) ||
-                    !document.elements(name).isEmpty else { continue }
-            if populated { copy.append(flag) }
-            else { clear.append(flag + "=") }
+        for (name, flag, container) in properties {
+            let attributes = document.descriptions.compactMap { $0.attributes[name] }
+            let elements = document.elements(name)
+            guard !attributes.isEmpty || !elements.isEmpty else { continue }
+            // An unfamiliar representation may still be readable by ExifTool.
+            // Only a structurally empty property authorizes a deletion.
+            let empty = attributes.allSatisfy { $0.value.isEmpty } && elements.allSatisfy { element in
+                guard element.attributes.isEmpty, element.value.isEmpty else { return false }
+                if element.children.isEmpty { return true }
+                guard element.children.count == 1, let child = element.children.first else { return false }
+                return child.name == container && child.children.isEmpty &&
+                    child.attributes.isEmpty && child.value.isEmpty
+            }
+            if empty { clear.append(flag + "=") }
+            else { copy.append(flag) }
         }
         return clear + copy
     }

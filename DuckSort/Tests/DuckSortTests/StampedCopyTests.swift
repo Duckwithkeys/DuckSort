@@ -132,6 +132,58 @@ struct StampedCopyTests {
         #expect(MetadataStamper.fields(in: packet) == ["-XMP:Subject=", "-XMP:Pick"])
     }
 
+    @Test
+    func emptyBagClearsKeywordsWhileMissingRatingIsPreserved() async throws {
+        let folder = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("first")
+        let second = folder.appendingPathComponent("second")
+        for dst in [first, second] {
+            try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: false)
+        }
+        let service = RoutedTransferService(stampingRoot: runtime)
+        let item = try photo(in: folder, name: "Photo")
+        let initial = RoutedPlan(operation: .copyOriginals, baseDestination: first, rule: [],
+                                 photos: [item], embedMetadata: true)
+        _ = try await service.execute(initial, categoryNameProvider: { _ in nil })
+        let xml = """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/" xmpDM:pick="-1">
+            <dc:subject><rdf:Bag/></dc:subject>
+          </rdf:Description>
+        </rdf:RDF>
+        """
+        try Data(xml.utf8).write(to: first.appendingPathComponent("Photo.xmp"))
+        let source = first.appendingPathComponent("Photo.jpg")
+        let set = PhotoSet(baseName: "Photo", mediaFiles: [source], editPath: nil)
+        let update = RoutedPhoto(photoSet: set, metadata: MetadataSnapshot(), tags: [])
+        let plan = RoutedPlan(operation: .copyOriginals, baseDestination: second, rule: [],
+                              photos: [update], embedMetadata: true)
+        _ = try await service.execute(plan, categoryNameProvider: { _ in nil })
+        let target = second.appendingPathComponent("Photo.jpg")
+        let metadata = MetadataReader().metadata(for: target)
+        #expect(metadata.rating == 4)
+        #expect(metadata.pick == -1)
+        #expect(try Data(contentsOf: target).range(of: Data("Travel".utf8)) == nil)
+        #expect(try Data(contentsOf: source).range(of: Data("Travel".utf8)) != nil)
+    }
+
+    @Test
+    func unfamiliarValuesNeverBecomeDeleteRequests() throws {
+        let xml = """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3.5">
+            <dc:subject rdf:resource="urn:tag:one"/>
+          </rdf:Description>
+        </rdf:RDF>
+        """
+        let fields = MetadataStamper.fields(in: try #require(XMPDocument(xml)))
+        #expect(!fields.contains("-XMP:Rating="))
+        #expect(!fields.contains("-XMP:Subject="))
+    }
+
     // Supply a flat directory of local images with distinct stems and correct
     // extensions. The external reader checks the actual Swift transfer output.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_STAMP_CORPUS"] != nil))
