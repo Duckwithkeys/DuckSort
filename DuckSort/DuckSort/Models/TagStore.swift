@@ -158,24 +158,42 @@ final class TagStore: ObservableObject {
 
     // MARK: - Tag management
 
+    static let tagColorPalette: [String] = [
+        "#FF6B6B", // Coral Red
+        "#FFA94D", // Pastel Orange
+        "#FFD43B", // Yellow Gold
+        "#4ECDC4", // Mint Teal
+        "#4D96FF", // Royal Blue
+        "#A78BFA", // Lavender Purple
+        "#F472B6", // Warm Rose
+        "#6BCB77", // Soft Green
+        "#38BDF8", // Sky Blue
+        "#FB923C", // Tangerine
+        "#34D399", // Emerald Green
+        "#C084FC", // Orchid Purple
+        "#F87171", // Soft Crimson
+        "#FBBF24", // Amber Gold
+        "#2DD4BF", // Bright Turquoise
+        "#818CF8"  // Periwinkle Indigo
+    ]
+
+    /// Picks a randomized color from the least-used colors in `tagColorPalette`
+    /// so newly added or auto-discovered tags get varied, well-distributed colors.
+    private func nextRandomDistinctColor() -> String {
+        var counts: [String: Int] = Dictionary(uniqueKeysWithValues: Self.tagColorPalette.map { ($0, 0) })
+        for tag in tags {
+            if let existing = counts[tag.colorHex] {
+                counts[tag.colorHex] = existing + 1
+            }
+        }
+        let minCount = counts.values.min() ?? 0
+        let candidates = Self.tagColorPalette.filter { (counts[$0] ?? 0) == minCount }
+        return candidates.randomElement() ?? Self.tagColorPalette[tags.count % Self.tagColorPalette.count]
+    }
+
     @discardableResult
     func addTag(name: String, categoryID: UUID, hotkey: String? = nil, colorHex: String? = nil) -> CustomTag {
-        let palette = [
-            "#FF6B6B", // Coral Red
-            "#FFA94D", // Pastel Orange
-            "#FFD43B", // Yellow Gold
-            "#4ECDC4", // Mint Teal
-            "#4D96FF", // Royal Blue
-            "#A78BFA", // Lavender Purple
-            "#F472B6", // Warm Rose
-            "#6BCB77", // Soft Green
-            "#38BDF8", // Sky Blue
-            "#FB923C", // Tangerine
-            "#A7F3D0", // Emerald Green
-            "#C084FC"  // Orchid Purple
-        ]
-        
-        let selectedColor = colorHex ?? palette[tags.count % palette.count]
+        let selectedColor = colorHex ?? nextRandomDistinctColor()
         let tag = CustomTag(name: name, categoryID: categoryID, hotkey: sanitizedHotkey(hotkey), colorHex: selectedColor)
         tags.append(tag)
         updateIndexes()
@@ -212,7 +230,7 @@ final class TagStore: ObservableObject {
         var didMutate = false
         var defaultCategoryID = categories.first?.id
 
-        for name in names {
+        for name in names.sorted() {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let lower = trimmed.lowercased()
@@ -229,7 +247,7 @@ final class TagStore: ObservableObject {
                 name: trimmed,
                 categoryID: defaultCategoryID!,
                 hotkey: nil,
-                colorHex: "#007AFF"
+                colorHex: nextRandomDistinctColor()
             )
             tags.append(newTag)
             existingByLower[lower] = newTag

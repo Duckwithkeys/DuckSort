@@ -225,6 +225,16 @@ Built-in GitHub Releases updater release — check for updates, read release not
 
 ---
 
+## [v1.5.1] — 2026-12-16
+
+Tag color polish release — newly scanned/discovered people and tags now get randomized, well-distributed colors instead of all defaulting to blue.
+
+### 🎨 Randomized Colors for Discovered Tags
+
+- **Balanced Random Tag Colors:** Replaced the hardcoded `#007AFF` blue in `TagStore.ensureTags(named:)` with `nextRandomDistinctColor()`, which picks randomly from the least-used colors in a 16-color palette (`TagStore.tagColorPalette`) for both scanned/discovered tags and newly added tags.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
