@@ -12,6 +12,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             AppLogger.ui.fault("CRASH: Uncaught exception: \(exception.name.rawValue) - \(exception.reason ?? "")\nStack trace: \(exception.callStackSymbols.joined(separator: "\n"))")
         }
         AppIconManager.shared.startObserving()
+        AppUpdateService.shared.checkOnLaunchIfEnabled()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -27,6 +28,7 @@ struct DuckSortApp: App {
     // enable/disable as the active library appears.
     @ObservedObject private var windowManager = FloatingWindowManager.shared
     @ObservedObject private var preferences = UserPreferences.shared
+    @ObservedObject private var updater = AppUpdateService.shared
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -93,6 +95,17 @@ struct DuckSortApp: App {
             // sets an optional activation hotkey per pack through the
             // ellipsis (•••) menu in Settings → Tags. By default, packs
             // have no hotkey, so the menu bar stays uncluttered.
+
+            CommandGroup(after: .appInfo) {
+                Button(updater.availableUpdateVersion.map { "Update Available (\($0))…" } ?? "Check for Updates…") {
+                    if let vm = FloatingWindowManager.shared.activeViewModel {
+                        FloatingWindowManager.shared.showSettings(viewModel: vm, initialTab: .updates)
+                    }
+                    Task {
+                        await AppUpdateService.shared.checkForUpdates(userInitiated: true)
+                    }
+                }
+            }
 
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {

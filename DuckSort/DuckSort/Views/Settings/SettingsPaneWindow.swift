@@ -17,6 +17,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case shortcuts   = "Shortcuts"
     case autoTagging = "Mode Switching"
     case appearance  = "Appearance"
+    case updates     = "Updates"
 
     var id: String { rawValue }
 
@@ -28,6 +29,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .shortcuts:   return "keyboard"
         case .autoTagging: return "slider.horizontal.3"
         case .appearance:  return "paintpalette"
+        case .updates:     return "arrow.down.circle"
         }
     }
 
@@ -87,6 +89,8 @@ struct SettingsPaneView: View {
                 )
             case .appearance:
                 SettingsAppearancePaneView(preferences: UserPreferences.shared)
+            case .updates:
+                SettingsUpdatesPaneView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

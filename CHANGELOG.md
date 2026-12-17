@@ -213,7 +213,19 @@ Pre-Flight Visualizer polish release — showing `.xmp` sidecars directly in the
 
 ---
 
+## [v1.5.0] — 2026-12-16
+
+Built-in GitHub Releases updater release — check for updates, read release notes, and download/open the latest `DuckSort.dmg` right from DuckSort.
+
+### 🔄 Built-In Software Updates
+
+- **Settings → Updates Tab:** Displays your installed version/build, live update status, a **Check for Updates** button, release notes preview, **Download & Open DMG** / **View on GitHub** actions, and an **Automatically check for updates on launch** toggle (enabled by default).
+- **Menu Bar Integration:** Added **DuckSort → Check for Updates…** (automatically updates to **Update Available (vX.Y.Z)…** when a startup check finds a newer release).
+- **Zero External Dependencies:** Uses GitHub's Releases REST API directly over `URLSession` with semantic version comparison (`AppUpdateService`, `AppUpdateServiceTests` — **169 tests across 30 suites**).
+
+---
+
 ### How to Upgrade
 
-1. Open DuckSort → Preferences → check for updates (or download from GitHub Releases).
+1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
 2. No migration needed — your existing tag packs, rules, and settings carry over seamlessly.
