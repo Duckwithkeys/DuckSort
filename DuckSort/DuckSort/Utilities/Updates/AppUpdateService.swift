@@ -110,7 +110,7 @@ final class AppUpdateService: ObservableObject {
     }
 
     var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.2"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.3"
     }
 
     var currentBuildString: String {
