@@ -458,20 +458,18 @@ final class TagStore: ObservableObject {
     private func sanitizedHotkey(_ hotkey: String?, excluding tagID: UUID? = nil) -> String? {
         guard let hotkey, !hotkey.isEmpty else { return nil }
         guard TagHotkeyRules.reservedReason(for: hotkey) == nil else { return nil }
-        let duplicate = tags.contains { other in
-            other.id != tagID && other.hotkey == hotkey
-        }
-        return duplicate ? nil : hotkey
+        let shortcut = KeyboardShortcutInfo.parse(hotkey)
+        if let owner = tagsByShortcut[shortcut], owner.id != tagID { return nil }
+        return hotkey
     }
 
     private func sanitizeAllHotkeys() {
-        var seen = Set<String>()
+        var seen = Set<KeyboardShortcutInfo>()
         for index in tags.indices {
             guard let hotkey = tags[index].hotkey, !hotkey.isEmpty else { continue }
-            if TagHotkeyRules.reservedReason(for: hotkey) != nil || seen.contains(hotkey) {
+            if TagHotkeyRules.reservedReason(for: hotkey) != nil ||
+                !seen.insert(KeyboardShortcutInfo.parse(hotkey)).inserted {
                 tags[index].hotkey = nil
-            } else {
-                seen.insert(hotkey)
             }
         }
     }

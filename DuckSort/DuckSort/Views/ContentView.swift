@@ -70,8 +70,10 @@ struct ContentView: View {
             }
             .onAppear {
                 FloatingWindowManager.shared.activeViewModel = viewModel
-                viewModel.registerKeyboardMonitor { event in
-                    handleGlobalKeyPress(event)
+                viewModel.registerKeyboardMonitor { [weak model = viewModel] event in
+                    guard let model else { return false }
+                    return PhotoKeyboardShortcuts(viewModel: model, autoAdvance: model.speedCullingEnabled)
+                        .handleGlobalKeyPress(event)
                 }
                 // Show the first-launch wizard unless the user has already
                 // completed it (or dismissed it) in a previous session.
@@ -295,11 +297,14 @@ struct ContentView: View {
             }
         }
     }
+}
 
+@MainActor
+struct PhotoKeyboardShortcuts {
+    let viewModel: PhotoLibraryViewModel
+    let autoAdvance: Bool
 
-
-    private func isFirstResponderTextField(in window: NSWindow?) -> Bool {
-        guard let firstResponder = window?.firstResponder else { return false }
+    private func isEditingText(_ firstResponder: NSResponder?) -> Bool {
         if let textView = firstResponder as? NSTextView {
             return textView.isEditable
         }
@@ -311,23 +316,19 @@ struct ContentView: View {
 
     // MARK: - Global Key Handling
 
-    private func eventMatchesShortcut(_ event: NSEvent, shortcut: KeyboardShortcutInfo) -> Bool {
-        guard let chars = event.charactersIgnoringModifiers?.lowercased(),
-              chars.count == 1,
-              let char = chars.first else { return false }
-
-        if String(char) != shortcut.key.lowercased() { return false }
-
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        return flags.contains(.shift)    == shortcut.shift &&
-               flags.contains(.control)  == shortcut.control &&
-               flags.contains(.option)   == shortcut.option &&
-               flags.contains(.command)  == shortcut.command
+    private func shortcut(for event: NSEvent) -> KeyboardShortcutInfo? {
+        guard let key = event.charactersIgnoringModifiers?.lowercased(), key.count == 1 else { return nil }
+        let flags = event.modifierFlags
+        return KeyboardShortcutInfo(
+            key: key,
+            shift: flags.contains(.shift),
+            control: flags.contains(.control),
+            option: flags.contains(.option),
+            command: flags.contains(.command)
+        )
     }
 
-
-
-    private func handleGlobalKeyPress(_ event: NSEvent) -> Bool {
+    func handleGlobalKeyPress(_ event: NSEvent) -> Bool {
         guard let keyWindow = NSApp.keyWindow else { return false }
         // Ignore key events when a floating panel, secondary window (Settings / Console),
         // or modal sheet (Pre-Flight / Insights / Onboarding) is active.
@@ -337,12 +338,18 @@ struct ContentView: View {
             || keyWindow != NSApp.mainWindow {
             return false
         }
-        if isFirstResponderTextField(in: keyWindow) {
-            return false
-        }
+        return handle(event, firstResponder: keyWindow.firstResponder,
+                      toggleShortcut: UserPreferences.shared.autoAdvanceToggleHotkey,
+                      editorShortcut: UserPreferences.shared.photomatorHotkey)
+    }
 
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "z", flags.contains(.command) {
+    func handle(_ event: NSEvent, firstResponder: NSResponder?,
+                toggleShortcut: String? = nil, editorShortcut: String? = nil) -> Bool {
+        guard !isEditingText(firstResponder) else { return false }
+
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.charactersIgnoringModifiers?.lowercased() == "z",
+           flags == .command || flags == [.command, .shift] {
             if flags.contains(.shift) {
                 viewModel.redo()
             } else {
@@ -351,66 +358,31 @@ struct ContentView: View {
             return true
         }
 
-        if let chars = event.charactersIgnoringModifiers?.lowercased(),
-           chars == "a",
-           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+        if event.charactersIgnoringModifiers?.lowercased() == "a", flags == .command {
             viewModel.selectVisiblePhotoSets()
             return true
         }
 
-        // Pack hotkey activation runs before any other keypress handling
-        // so a user-assigned pack swap works from the grid, the large
-        // viewer, or anywhere else the global monitor is active. If no
-        // pack claims this combo we fall through to the normal handler.
-        if let autoAdvanceHotkeyStr = UserPreferences.shared.autoAdvanceToggleHotkey,
-           !autoAdvanceHotkeyStr.isEmpty {
-            let autoAdvanceShortcut = KeyboardShortcutInfo.parse(autoAdvanceHotkeyStr)
-            if !autoAdvanceShortcut.key.isEmpty && eventMatchesShortcut(event, shortcut: autoAdvanceShortcut) {
+        if let pressed = shortcut(for: event) {
+            if let toggleShortcut, pressed == KeyboardShortcutInfo.parse(toggleShortcut) {
                 UserPreferences.shared.speedCullingEnabled.toggle()
                 viewModel.triggerHapticFeedback()
                 viewModel.setStatusMessage("Speed Culling (Auto-Advance): \(UserPreferences.shared.speedCullingEnabled ? "Enabled" : "Disabled")")
                 return true
             }
-        }
-
-        if let photomatorHotkeyStr = UserPreferences.shared.photomatorHotkey,
-           !photomatorHotkeyStr.isEmpty {
-            let photomatorShortcut = KeyboardShortcutInfo.parse(photomatorHotkeyStr)
-            if !photomatorShortcut.key.isEmpty && eventMatchesShortcut(event, shortcut: photomatorShortcut) {
+            if let editorShortcut, pressed == KeyboardShortcutInfo.parse(editorShortcut) {
                 viewModel.openFocusedPhotoInPhotomator()
                 return true
             }
-        }
-
-        if handlePackHotkey(event) {
-            return true
+            if let packID = viewModel.packLibrary.packID(for: pressed) {
+                viewModel.switchTagPack(id: packID)
+                return true
+            }
         }
 
         return viewModel.isLargeImageViewerOpen
             ? handleViewerKeyPress(event)
             : handleGridKeyPress(event)
-    }
-
-    /// Look up the user's pressed combo in the pack library's hotkey
-    /// index. If a pack claims this combo, activate it and return true.
-    /// Returns false (so the caller falls through) when no pack matches.
-    private func handlePackHotkey(_ event: NSEvent) -> Bool {
-        guard let chars = event.charactersIgnoringModifiers, chars.count == 1,
-              let char = chars.first else { return false }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let info = KeyboardShortcutInfo(
-            key: String(char).lowercased(),
-            shift: flags.contains(.shift),
-            control: flags.contains(.control),
-            option: flags.contains(.option),
-            command: flags.contains(.command)
-        )
-        guard info.key.count == 1 else { return false }
-        if let packID = viewModel.packLibrary.packID(for: info) {
-            viewModel.switchTagPack(id: packID)
-            return true
-        }
-        return false
     }
 
     private func handleViewerKeyPress(_ event: NSEvent) -> Bool {
@@ -440,93 +412,8 @@ struct ContentView: View {
             guard let chars = event.charactersIgnoringModifiers, chars.count == 1 else {
                 return false
             }
-            return handlePlainViewerKey(char: chars.first!, event: event)
+            return handlePhotoKey(char: chars.first!, event: event)
         }
-    }
-
-    private func handlePlainViewerKey(char: Character, event: NSEvent) -> Bool {
-        let isPlainKey = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
-
-        if isPlainKey, char == "s" || char == "S" {
-            if let photo = viewModel.currentFocusedPhotoSet {
-                viewModel.toggleSelection(for: photo.id)
-            }
-            return true
-        }
-
-        if isPlainKey, char == "i" || char == "I" {
-            viewModel.isInspectorOpen.toggle()
-            return true
-        }
-
-        if isPlainKey, let rating = Int(String(char)), (0...5).contains(rating) {
-            let ids = viewModel.batchTargetPhotoSets.map(\.id)
-            if !ids.isEmpty {
-                if rating == 0 {
-                    viewModel.clearTags(forIDs: ids)
-                    viewModel.setRating(nil, forIDs: ids)
-                    viewModel.setPick(0, forIDs: ids)
-                    viewModel.showCullingToast(icon: "arrow.uturn.backward.circle.fill", text: "Cleared")
-                } else {
-                    viewModel.setRating(rating, forIDs: ids)
-                    let stars = String(repeating: "★", count: rating)
-                    viewModel.showCullingToast(icon: "star.fill", text: stars, isPositive: true)
-                }
-                if viewModel.speedCullingEnabled {
-                    viewModel.triggerHapticFeedback()
-                    viewModel.advanceToNext()
-                }
-            }
-            return true
-        }
-
-        if isPlainKey {
-            switch char.lowercased() {
-            case "z":
-                // Pick-flag is a culling workflow; stays single-photo.
-                if let photo = viewModel.currentFocusedPhotoSet {
-                    viewModel.setPick(1, for: photo.id)
-                    viewModel.showCullingToast(icon: "flag.fill", text: "Picked", isPositive: true)
-                    if viewModel.speedCullingEnabled {
-                        viewModel.triggerHapticFeedback()
-                        viewModel.advanceToNext()
-                    }
-                }
-                return true
-            case "x":
-                if let photo = viewModel.currentFocusedPhotoSet {
-                    viewModel.rejectAndAdvance(for: photo.id)
-                    viewModel.showCullingToast(icon: "flag.slash.fill", text: "Rejected", isWarning: true)
-                }
-                return true
-            case "u":
-                let hasTargets = !viewModel.batchTargetPhotoSets.isEmpty
-                viewModel.clearPickFlagOnSelection()
-                if hasTargets {
-                    viewModel.showCullingToast(icon: "flag", text: "Unflagged")
-                }
-                if hasTargets && viewModel.speedCullingEnabled {
-                    viewModel.triggerHapticFeedback()
-                    viewModel.advanceToNext()
-                }
-                return true
-            default:
-                break
-            }
-        }
-
-        for tag in viewModel.tagStore.tags {
-            if let shortcut = tag.shortcutInfo, eventMatchesShortcut(event, shortcut: shortcut) {
-                let hasTargets = !viewModel.batchTargetPhotoSets.isEmpty
-                viewModel.applyTagToSelection(tag)
-                if hasTargets && viewModel.speedCullingEnabled {
-                    viewModel.triggerHapticFeedback()
-                    viewModel.advanceToNext()
-                }
-                return true
-            }
-        }
-        return false
     }
 
     private func handleGridKeyPress(_ event: NSEvent) -> Bool {
@@ -571,74 +458,68 @@ struct ContentView: View {
             guard let chars = event.charactersIgnoringModifiers, chars.count == 1 else {
                 return false
             }
-            return handlePlainGridKey(char: chars.first!, event: event)
+            return handlePhotoKey(char: chars.first!, event: event)
         }
     }
 
-    private func handlePlainGridKey(char: Character, event: NSEvent) -> Bool {
-        let count = viewModel.filteredPhotoSets.count
-        let isPlainKey = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+    private func handlePhotoKey(char: Character, event: NSEvent) -> Bool {
+        let viewer = viewModel.isLargeImageViewerOpen
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let tag = shortcut(for: event).flatMap { viewModel.tagStore.tag(for: $0) }
 
-        if isPlainKey, char == "s" || char == "S" {
-            if viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < count {
-                let photo = viewModel.filteredPhotoSets[viewModel.focusedPhotoIndex]
-                viewModel.toggleSelection(for: photo.id)
-            }
-            return true
-        }
-
-        if isPlainKey, char == "i" || char == "I" {
-            // Open the large image viewer for the focused photo. Matches the
-            // double-click / Return / Space behavior so the user has one
-            // muscle-memory key for "inspect the photo at full size".
-            viewModel.openLargeImageViewer()
-            return true
-        }
-
-        if isPlainKey, let rating = Int(String(char)), (0...5).contains(rating) {
-            let targets = viewModel.batchTargetPhotoSets
-            guard !targets.isEmpty else { return true }
-            let ids = targets.map(\.id)
-            if rating == 0 {
-                viewModel.clearTags(forIDs: ids)
-                viewModel.setRating(nil, forIDs: ids)
-                viewModel.setPick(0, forIDs: ids)
-            } else {
-                viewModel.setRating(rating, forIDs: ids)
-            }
-            return true
-        }
-
-        if isPlainKey {
+        if let tag {
+            guard !viewModel.batchTargetPhotoSets.isEmpty else { return false }
+            viewModel.applyTagToSelection(tag)
+        } else {
+            guard modifiers.subtracting(.shift).isEmpty else { return false }
             switch char.lowercased() {
-            case "z":
-                // Pick-flag is culling workflow: always on focused photo only,
-                // even if a multi-selection exists. Rejecting N photos at once
-                // would surprise users mid-cull.
-                if viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < count {
-                    viewModel.setPick(1, for: viewModel.filteredPhotoSets[viewModel.focusedPhotoIndex].id)
+            case "s":
+                if let photo = viewModel.currentFocusedPhotoSet {
+                    viewModel.toggleSelection(for: photo.id)
                 }
                 return true
-            case "x":
-                if viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < count {
-                    viewModel.rejectAndAdvance(for: viewModel.filteredPhotoSets[viewModel.focusedPhotoIndex].id)
+            case "i":
+                if viewer {
+                    viewModel.isInspectorOpen.toggle()
+                } else {
+                    viewModel.openLargeImageViewer()
                 }
+                return true
+            case "z":
+                guard let photo = viewModel.currentFocusedPhotoSet else { return false }
+                viewModel.setPick(1, for: photo.id)
+                if viewer { viewModel.showCullingToast(icon: "flag.fill", text: "Picked", isPositive: true) }
+            case "x":
+                guard let photo = viewModel.currentFocusedPhotoSet else { return false }
+                viewModel.rejectAndAdvance(for: photo.id)
+                if viewer { viewModel.showCullingToast(icon: "flag.slash.fill", text: "Rejected", isWarning: true) }
                 return true
             case "u":
+                guard !viewModel.batchTargetPhotoSets.isEmpty else { return false }
                 viewModel.clearPickFlagOnSelection()
-                return true
+                if viewer { viewModel.showCullingToast(icon: "flag", text: "Unflagged") }
             default:
-                break
+                guard let rating = Int(String(char)), (0...5).contains(rating) else { return false }
+                let ids = viewModel.batchTargetPhotoSets.map(\.id)
+                guard !ids.isEmpty else { return false }
+                if rating == 0 {
+                    viewModel.clearCullingEdits(forIDs: ids)
+                    if viewer { viewModel.showCullingToast(icon: "arrow.uturn.backward.circle.fill", text: "Cleared") }
+                } else {
+                    viewModel.setRating(rating, forIDs: ids)
+                    if viewer {
+                        let stars = String(repeating: "★", count: rating)
+                        viewModel.showCullingToast(icon: "star.fill", text: stars, isPositive: true)
+                    }
+                }
             }
         }
 
-        for tag in viewModel.tagStore.tags {
-            if let shortcut = tag.shortcutInfo, eventMatchesShortcut(event, shortcut: shortcut) {
-                viewModel.applyTagToSelection(tag)
-                return true
-            }
+        if autoAdvance {
+            viewModel.triggerHapticFeedback()
+            viewModel.advanceToNext()
         }
-        return false
+        return true
     }
 }
 
@@ -677,7 +558,7 @@ struct ShortcutsPopoverView: View {
                     sectionHeader("CULLING CONTROL")
 
                     shortcutRow(label: "Toggle Selection", shortcut: "S")
-                    shortcutRow(label: "Clear All Tags", shortcut: "0")
+                    shortcutRow(label: "Clear Rating, Pick & Tags", shortcut: "0")
                     shortcutRow(label: "Close Large Viewer", shortcut: "Esc")
                     shortcutRow(label: "Navigate Photos", shortcut: "← / → / ↑ / ↓")
                     shortcutRow(label: "Next/Prev Category", shortcut: "[ / ]")

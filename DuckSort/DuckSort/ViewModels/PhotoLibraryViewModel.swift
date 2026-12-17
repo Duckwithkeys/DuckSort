@@ -1500,6 +1500,14 @@ final class PhotoLibraryViewModel: ObservableObject {
         undoManager.registerUndo(beforeStates: beforeStates)
     }
 
+    func clearCullingEdits(forIDs ids: [PhotoSet.ID]) {
+        let before = captureState(for: ids)
+        registerUndo(beforeStates: before, actionName: "Clear Rating, Pick and Tags")
+        restoreState(before.map {
+            CullingState(photoSetID: $0.photoSetID, rating: nil, pick: 0, tagIDs: [])
+        })
+    }
+
     private func restoreState(_ states: [CullingState]) {
         var updated = photoSets
         for state in states {
