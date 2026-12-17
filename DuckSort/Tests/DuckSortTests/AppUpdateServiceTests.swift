@@ -49,4 +49,18 @@ struct AppUpdateServiceTests {
         #expect(dmg.name == "DuckSort.dmg")
         #expect(dmg.size == 22020096)
     }
+
+    @Test
+    func canInstallInPlace_requiresWritableAppBundle() throws {
+        let temp = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        let appBundle = temp.appendingPathComponent("DuckSort.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: appBundle, withIntermediateDirectories: true)
+        #expect(AppUpdateService.canInstallInPlace(bundleURL: appBundle))
+
+        let nonApp = temp.appendingPathComponent("DuckSort")
+        try Data().write(to: nonApp)
+        #expect(!AppUpdateService.canInstallInPlace(bundleURL: nonApp))
+    }
 }

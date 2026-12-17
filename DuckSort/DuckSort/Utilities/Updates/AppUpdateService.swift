@@ -87,6 +87,7 @@ final class AppUpdateService: ObservableObject {
         case upToDate(checkedAt: Date)
         case available(release: GitHubRelease, latestVersion: String)
         case downloading(release: GitHubRelease)
+        case installing(release: GitHubRelease)
         case downloaded(release: GitHubRelease, dmgURL: URL)
         case failed(message: String)
     }
@@ -109,7 +110,7 @@ final class AppUpdateService: ObservableObject {
     }
 
     var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.1"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.2"
     }
 
     var currentBuildString: String {
@@ -119,9 +120,22 @@ final class AppUpdateService: ObservableObject {
     var availableUpdateVersion: String? {
         switch state {
         case .available(_, let version): return version
-        case .downloading(let release), .downloaded(let release, _): return release.tagName
+        case .downloading(let release), .installing(let release), .downloaded(let release, _): return release.tagName
         default: return nil
         }
+    }
+
+    /// True when DuckSort is running from a writable `.app` bundle (e.g. `/Applications/DuckSort.app`)
+    /// so we can replace it in place and relaunch automatically without manual DMG dragging.
+    var canInstallInPlace: Bool {
+        Self.canInstallInPlace(bundleURL: Bundle.main.bundleURL)
+    }
+
+    nonisolated static func canInstallInPlace(bundleURL: URL) -> Bool {
+        guard bundleURL.pathExtension.lowercased() == "app" else { return false }
+        let fm = FileManager.default
+        let parent = bundleURL.deletingLastPathComponent()
+        return fm.isWritableFile(atPath: parent.path) && fm.isWritableFile(atPath: bundleURL.path)
     }
 
     func checkOnLaunchIfEnabled() {
@@ -140,6 +154,7 @@ final class AppUpdateService: ObservableObject {
     func checkForUpdates(userInitiated: Bool = true) async {
         if case .checking = state { return }
         if case .downloading = state { return }
+        if case .installing = state { return }
 
         if userInitiated {
             state = .checking
@@ -173,6 +188,120 @@ final class AppUpdateService: ObservableObject {
             if userInitiated {
                 state = .failed(message: "Could not check GitHub for updates. Check your internet connection and try again.")
             }
+        }
+    }
+
+    /// Downloads the release DMG, extracts & verifies the new `DuckSort.app`, swaps it
+    /// in place over the running bundle, and relaunches automatically (like Sparkle / Antigravity).
+    /// Falls back to opening the DMG in Finder if not running from a writable `.app` bundle.
+    func installAndRelaunch(for release: GitHubRelease) async {
+        guard canInstallInPlace else {
+            await downloadAndOpenDMG(for: release)
+            return
+        }
+        guard let asset = release.dmgAsset else {
+            NSWorkspace.shared.open(release.htmlURL)
+            return
+        }
+
+        state = .downloading(release: release)
+        AppLogger.ui.info("Downloading update \(release.tagName) for automatic install…")
+
+        let targetAppURL = Bundle.main.bundleURL
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DuckSortUpdate-\(UUID().uuidString)", isDirectory: true)
+        let dmgPath = workDir.appendingPathComponent("DuckSort.dmg")
+        let mountDir = workDir.appendingPathComponent("mount", isDirectory: true)
+        let stagedAppURL = workDir.appendingPathComponent("DuckSort.app", isDirectory: true)
+
+        do {
+            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+            var request = URLRequest(url: asset.browserDownloadURL)
+            request.setValue("DuckSort/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
+            let (tempURL, response) = try await URLSession.shared.download(for: request)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw URLError(.badServerResponse)
+            }
+            try FileManager.default.moveItem(at: tempURL, to: dmgPath)
+
+            state = .installing(release: release)
+            AppLogger.ui.info("Extracting and verifying \(release.tagName)…")
+
+            // Mount, extract, and verify off the main actor so UI stays smooth.
+            try await Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                try fm.createDirectory(at: mountDir, withIntermediateDirectories: true)
+
+                try Self.runTool("/usr/bin/hdiutil", arguments: [
+                    "attach", dmgPath.path, "-nobrowse", "-readonly", "-quiet", "-mountpoint", mountDir.path
+                ])
+                defer {
+                    _ = try? Self.runTool("/usr/bin/hdiutil", arguments: ["detach", mountDir.path, "-quiet", "-force"])
+                }
+
+                let mountedApp = mountDir.appendingPathComponent("DuckSort.app")
+                guard fm.fileExists(atPath: mountedApp.path) else {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                try Self.runTool("/usr/bin/ditto", arguments: [mountedApp.path, stagedAppURL.path])
+                _ = try? Self.runTool("/usr/bin/xattr", arguments: ["-cr", stagedAppURL.path])
+                try Self.runTool("/usr/bin/codesign", arguments: ["--verify", "--deep", "--strict", stagedAppURL.path])
+            }.value
+
+            // Launch a detached helper that waits for this PID to exit, swaps the bundle, and relaunches.
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let script = """
+            PID="$1"
+            STAGED="$2"
+            TARGET="$3"
+            WORKDIR="$4"
+            BACKUP="${TARGET}.previous.$$"
+
+            while kill -0 "$PID" 2>/dev/null; do
+                sleep 0.2
+            done
+
+            if mv "$TARGET" "$BACKUP"; then
+                if mv "$STAGED" "$TARGET"; then
+                    rm -rf "$BACKUP" "$WORKDIR"
+                    open -n "$TARGET"
+                    exit 0
+                else
+                    mv "$BACKUP" "$TARGET"
+                fi
+            fi
+            rm -rf "$WORKDIR"
+            exit 1
+            """
+
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+            helper.arguments = ["-c", script, "ducksort-updater", "\(pid)", stagedAppURL.path, targetAppURL.path, workDir.path]
+            helper.standardOutput = FileHandle.nullDevice
+            helper.standardError = FileHandle.nullDevice
+            try helper.run()
+
+            AppLogger.ui.info("Relaunching into DuckSort \(release.tagName)…")
+            NSApp.terminate(nil)
+        } catch {
+            try? FileManager.default.removeItem(at: workDir)
+            AppLogger.ui.error("Automatic update install failed: \(error.localizedDescription)")
+            state = .failed(message: "Could not install \(release.tagName) automatically. Use Download DMG or GitHub Releases instead.")
+        }
+    }
+
+    nonisolated private static func runTool(_ path: String, arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "AppUpdateService", code: Int(process.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: "\(URL(fileURLWithPath: path).lastPathComponent) exited with status \(process.terminationStatus)"
+            ])
         }
     }
 

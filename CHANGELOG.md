@@ -235,6 +235,17 @@ Tag color polish release — newly scanned/discovered people and tags now get ra
 
 ---
 
+## [v1.5.2] — 2026-12-16
+
+1-click **Install & Relaunch** self-update release — no manual DMG dragging required.
+
+### 🔄 Automatic In-Place Updates
+
+- **1-Click Install & Relaunch:** Clicking **Install & Relaunch** in **Settings → Updates** now downloads the release DMG in the background, silently extracts and strictly verifies `DuckSort.app`, swaps it in place with automatic rollback protection, and relaunches the new version automatically (keeping a secondary **Download DMG** option as well).
+- **Strict Packaging Verification:** Updated `package_app.sh` to run `touch` before `xattr -cr` and verify `codesign --verify --deep --strict` automatically on every build (**170 tests across 30 suites**).
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).

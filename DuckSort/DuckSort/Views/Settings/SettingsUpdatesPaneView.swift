@@ -48,7 +48,7 @@ struct SettingsUpdatesPaneView: View {
             } header: {
                 Text("Software Update")
             } footer: {
-                Text("Checks GitHub Releases for newer versions of DuckSort. Downloaded updates open as a DMG so you can drag DuckSort into Applications.")
+                Text("Checks GitHub Releases for newer versions of DuckSort and installs updates directly in place with automatic relaunch.")
             }
 
             if let release = activeRelease {
@@ -89,20 +89,36 @@ struct SettingsUpdatesPaneView: View {
                             }
                         } else {
                             Button {
-                                Task { await updater.downloadAndOpenDMG(for: release) }
+                                Task { await updater.installAndRelaunch(for: release) }
                             } label: {
                                 if case .downloading = updater.state {
                                     HStack(spacing: 6) {
                                         ProgressView()
                                             .controlSize(.small)
-                                        Text("Downloading DMG…")
+                                        Text("Downloading Update…")
+                                    }
+                                } else if case .installing = updater.state {
+                                    HStack(spacing: 6) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text("Installing & Relaunching…")
                                     }
                                 } else {
-                                    Label("Download & Open DMG", systemImage: "arrow.down.circle.fill")
+                                    Label(
+                                        updater.canInstallInPlace ? "Install & Relaunch" : "Download & Open DMG",
+                                        systemImage: "arrow.down.circle.fill"
+                                    )
                                 }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(isBusy)
+
+                            if updater.canInstallInPlace {
+                                Button("Download DMG") {
+                                    Task { await updater.downloadAndOpenDMG(for: release) }
+                                }
+                                .disabled(isBusy)
+                            }
                         }
 
                         Button("View on GitHub") {
@@ -127,14 +143,14 @@ struct SettingsUpdatesPaneView: View {
 
     private var isBusy: Bool {
         switch updater.state {
-        case .checking, .downloading: return true
+        case .checking, .downloading, .installing: return true
         default: return false
         }
     }
 
     private var activeRelease: GitHubRelease? {
         switch updater.state {
-        case .available(let release, _), .downloading(let release), .downloaded(let release, _):
+        case .available(let release, _), .downloading(let release), .installing(let release), .downloaded(let release, _):
             return release
         default:
             return nil
@@ -173,6 +189,13 @@ struct SettingsUpdatesPaneView: View {
                 ProgressView()
                     .controlSize(.small)
                 Text("Downloading \(release.tagName)…")
+                    .foregroundStyle(.secondary)
+            }
+        case .installing(let release):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Installing \(release.tagName) & relaunching…")
                     .foregroundStyle(.secondary)
             }
         case .downloaded(_, let dmgURL):

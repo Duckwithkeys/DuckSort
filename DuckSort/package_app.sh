@@ -30,10 +30,11 @@ cp DuckSort/Resources/AppIcons/*.png "$APP_DIR/Contents/Resources/"
 echo "=== Codesigning App Bundle ==="
 find build/Release -name "._*" -exec rm -f {} + || true
 find "$APP_DIR" -name "._*" -exec rm -f {} + || true
+touch "$APP_DIR"
 xattr -cr build/Release || true
 xattr -cr "$APP_DIR"
 codesign --force --deep --sign - "$APP_DIR"
-touch "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
 
 echo "=== Package Complete: DuckSort.app ==="
 
