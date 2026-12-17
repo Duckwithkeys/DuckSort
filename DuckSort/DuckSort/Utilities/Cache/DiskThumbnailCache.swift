@@ -8,7 +8,7 @@
 //  ────────────
 //  • DiskThumbnailCache  — Thread-safe actor. Stores decoded NSImage data as
 //                          JPEG on disk under ~/Library/Caches/com.ducksort/thumbnails/.
-//                          Keyed by SHA-256 of "url.path + WxH". Tracks total
+//                          Keyed by SHA-256 of source version and dimensions. Tracks total
 //                          disk usage and evicts LRU entries when budget exceeded.
 //
 //  Performance notes
@@ -26,7 +26,29 @@ import AppKit
 import ImageIO
 import CryptoKit
 import Foundation
-import ImageIO
+
+/// Capture before decoding so delayed writes stay associated with the file that was read.
+struct ThumbnailSource: Sendable, Equatable {
+    let url: URL
+    private let version: String
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard url.withUnsafeFileSystemRepresentation({ path in
+            guard let path else { return false }
+            return stat(path, &info) == 0
+        }) else { return nil }
+        self.url = url
+        let modified = info.st_mtimespec
+        let changed = info.st_ctimespec
+        version = "\(info.st_dev):\(info.st_ino):\(info.st_size):"
+            + "\(modified.tv_sec):\(modified.tv_nsec):\(changed.tv_sec):\(changed.tv_nsec)"
+    }
+
+    func key(size: CGSize) -> String {
+        "\(url.path)_\(version)_\(Int(size.width))x\(Int(size.height))"
+    }
+}
 
 actor DiskThumbnailCache {
 
@@ -47,9 +69,9 @@ actor DiskThumbnailCache {
 
     // MARK: - Init
 
-    private init() {
+    init(directory: URL? = nil) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-        cacheDirectory = caches.appendingPathComponent("com.ducksort/thumbnails", isDirectory: true)
+        cacheDirectory = directory ?? caches.appendingPathComponent("com.ducksort/thumbnails", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheDirectory,
                                                  withIntermediateDirectories: true)
     }
@@ -58,13 +80,13 @@ actor DiskThumbnailCache {
 
     /// Reads and pre-decompresses a cached thumbnail directly from disk off the
     /// main thread (no actor serialization, no lazy main-thread JPEG decompression).
-    nonisolated func image(for url: URL, size: CGSize) -> NSImage? {
-        let fileURL = cacheFileURL(for: url, size: size)
-        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, [
+    nonisolated func image(for source: ThumbnailSource, size: CGSize) -> NSImage? {
+        let fileURL = cacheFileURL(for: source, size: size)
+        guard let jpeg = CGImageSourceCreateWithURL(fileURL as CFURL, [
             kCGImageSourceTypeIdentifierHint: "public.jpeg" as CFString,
             kCGImageSourceShouldCache: false
         ] as CFDictionary),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, [
+              let cgImage = CGImageSourceCreateImageAtIndex(jpeg, 0, [
                   kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else {
             return nil
@@ -75,9 +97,9 @@ actor DiskThumbnailCache {
     /// Writes an NSImage to disk as JPEG. Evicts LRU entries if the budget
     /// is exceeded. This is fire-and-forget: callers must not `await` on
     /// the result for correctness — it's best-effort.
-    func insert(_ image: NSImage, for url: URL, size: CGSize) {
+    func insert(_ image: NSImage, for source: ThumbnailSource, size: CGSize) {
         scanDiskIfNeeded()
-        let fileURL = cacheFileURL(for: url, size: size)
+        let fileURL = cacheFileURL(for: source, size: size)
         guard let jpeg = jpegData(from: image) else { return }
         let byteCount = jpeg.count
         let existingSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
@@ -107,8 +129,8 @@ actor DiskThumbnailCache {
     }
 
     /// Removes the cached entry for a specific URL + size, if present.
-    func remove(for url: URL, size: CGSize) {
-        let fileURL = cacheFileURL(for: url, size: size)
+    func remove(for source: ThumbnailSource, size: CGSize) {
+        let fileURL = cacheFileURL(for: source, size: size)
         if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
            let size = attrs[.size] as? Int {
             currentDiskBytes = max(0, currentDiskBytes - size)
@@ -118,10 +140,10 @@ actor DiskThumbnailCache {
 
     // MARK: - Private helpers
 
-    /// Derives a stable filename from the source URL path + requested size
+    /// Derives a stable filename from the source version + requested size
     /// using SHA-256 so the name is always safe for the filesystem.
-    nonisolated private func cacheFileURL(for url: URL, size: CGSize) -> URL {
-        let key = "\(url.path)_\(Int(size.width))x\(Int(size.height))"
+    nonisolated private func cacheFileURL(for source: ThumbnailSource, size: CGSize) -> URL {
+        let key = source.key(size: size)
         let hash = SHA256.hash(data: Data(key.utf8))
             .compactMap { String(format: "%02x", $0) }
             .joined()

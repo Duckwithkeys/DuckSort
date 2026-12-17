@@ -15,6 +15,7 @@ struct PreFlightVisualizerView: View {
     let onCancel: () -> Void
 
     @State private var rootNode = SimulatedFolderTree.Node(name: "", url: URL(fileURLWithPath: "/"))
+    @State private var simulationError: String?
     @State private var isSimulating = true
     @State private var summaryStats = SummaryStats()
     @State private var collapsedFolders: Set<URL> = []
@@ -24,7 +25,6 @@ struct PreFlightVisualizerView: View {
         var foldersCreated = 0
         var newFilesCount = 0
         var skipsCount = 0
-        var overwritesCount = 0
         var renamesCount = 0
     }
 
@@ -39,7 +39,9 @@ struct PreFlightVisualizerView: View {
             Divider()
                 .background(Theme.Color.separator)
 
-            if isSimulating {
+            if let simulationError {
+                Text(simulationError)
+            } else if isSimulating {
                 simulatingView
             } else {
                 splitPaneView
@@ -74,12 +76,11 @@ struct PreFlightVisualizerView: View {
                     .foregroundStyle(Theme.Color.textSecondary)
             }
             Spacer()
-            
+
             if !isSimulating {
                 HStack(spacing: Theme.Space.s12) {
                     statBadge(label: "New", count: summaryStats.newFilesCount, color: Theme.Color.success)
                     statBadge(label: "Rename", count: summaryStats.renamesCount, color: Theme.Color.accent)
-                    statBadge(label: "Overwrite", count: summaryStats.overwritesCount, color: Theme.Color.warning)
                     statBadge(label: "Skip", count: summaryStats.skipsCount, color: Theme.Color.textTertiary)
                 }
             }
@@ -177,9 +178,9 @@ struct PreFlightVisualizerView: View {
                     .padding(.vertical, 6)
             }
             .buttonStyle(.bordered)
-            
+
             Spacer()
-            
+
             Button(action: onConfirm) {
                 HStack(spacing: Theme.Space.s6) {
                     Image(systemName: plan.operation.systemImage)
@@ -189,6 +190,7 @@ struct PreFlightVisualizerView: View {
                 .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
+            .disabled(isSimulating || simulationError != nil)
             .tint(Theme.Color.accent)
         }
     }
@@ -202,12 +204,13 @@ struct PreFlightVisualizerView: View {
         let planCopy = plan
 
         // Run disk stat + collision resolution off @MainActor so the UI stays responsive.
-        let results: (SimulatedFolderTree.Node, SummaryStats) = await Task.detached(priority: .userInitiated) {
+        let simulation = Task.detached(priority: .userInitiated) {
             let categoryNameProvider: (UUID) -> String? = { id in
                 categoryNames[id]
             }
             let tree = SimulatedFolderTree(baseDestination: planCopy.baseDestination)
             var stats = SummaryStats()
+            var resolver = CollisionResolver()
 
             for routed in planCopy.photos {
                 let folders = ExportPathRouter.destinationFolders(
@@ -217,37 +220,24 @@ struct PreFlightVisualizerView: View {
                     assignedTags: routed.tags,
                     categoryNameProvider: categoryNameProvider
                 )
-                
+
                 for folder in folders {
-                    for fileURL in routed.photoSet.allFiles {
-                        let resolution = CollisionResolver.resolve(
-                            source: fileURL,
-                            destinationDir: folder,
-                            fileManager: .default
-                        )
-                        
-                        let destURL: URL
-                        switch resolution {
+                    for item in try resolver.plan(routed.photoSet, in: folder) {
+                        switch item.resolution {
                         case .skip:
-                            destURL = folder.appendingPathComponent(fileURL.lastPathComponent)
                             stats.skipsCount += 1
-                        case .overwrite:
-                            destURL = folder.appendingPathComponent(fileURL.lastPathComponent)
-                            stats.overwritesCount += 1
-                        case .rename(let uniqueURL):
-                            destURL = uniqueURL
+                        case .rename:
                             stats.renamesCount += 1
-                        case .normal(let destURLVal):
-                            destURL = destURLVal
+                        case .normal:
                             stats.newFilesCount += 1
                         }
-                        
+
                         stats.totalFiles += 1
-                        
+
                         let file = SimulatedFile(
-                            sourceURL: fileURL,
-                            destinationURL: destURL,
-                            resolution: resolution
+                            sourceURL: item.source,
+                            destinationURL: item.destination,
+                            resolution: item.resolution
                         )
                         tree.insert(file: file, relativeTo: planCopy.baseDestination)
                     }
@@ -257,10 +247,13 @@ struct PreFlightVisualizerView: View {
             tree.sortTree()
             stats.foldersCreated = tree.countFolders()
             return (tree.root, stats)
-        }.value
+        }
 
-        self.rootNode = results.0
-        self.summaryStats = results.1
+        do {
+            (rootNode, summaryStats) = try await simulation.value
+        } catch {
+            simulationError = error.localizedDescription
+        }
         self.isSimulating = false
     }
 }
@@ -300,13 +293,13 @@ struct SimulatedFolderNodeView: View {
                         Image(systemName: "doc")
                             .font(Theme.Font.caption)
                             .foregroundStyle(Theme.Color.textSecondary)
-                        
+
                         Text(file.sourceURL.lastPathComponent)
                             .font(Theme.Font.monoCaption)
                             .foregroundStyle(Theme.Color.textPrimary)
-                        
+
                         Spacer()
-                        
+
                         if case .rename(let uniqueURL) = file.resolution {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.right")
@@ -335,13 +328,13 @@ struct SimulatedFolderNodeView: View {
                 Image(systemName: "folder")
                     .foregroundStyle(Theme.Color.accent)
                     .font(.system(size: 11))
-                
+
                 Text(node.name)
                     .font(Theme.Font.bodyBold)
                     .foregroundStyle(Theme.Color.textPrimary)
-                
+
                 Spacer()
-                
+
                 Text("\(node.totalFilesCount) files")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .foregroundStyle(Theme.Color.textSecondary)
@@ -376,7 +369,6 @@ struct SimulatedFolderNodeView: View {
         switch resolution {
         case .normal:    color = Theme.Color.success
         case .rename:    color = Theme.Color.accent
-        case .overwrite: color = Theme.Color.warning
         case .skip:      color = Theme.Color.textTertiary
         }
 
@@ -398,23 +390,23 @@ class SimulatedFolderTree {
         let url: URL
         var childFolders: [Node] = []
         var files: [SimulatedFile] = []
-        
+
         init(name: String, url: URL) {
             self.name = name
             self.url = url
         }
-        
+
         var totalFilesCount: Int {
             return files.count + childFolders.reduce(0) { $0 + $1.totalFilesCount }
         }
     }
-    
+
     let root: Node
-    
+
     init(baseDestination: URL) {
         self.root = Node(name: baseDestination.lastPathComponent, url: baseDestination.standardizedFileURL)
     }
-    
+
     func insert(file: SimulatedFile, relativeTo base: URL) {
         let basePath = base.standardizedFileURL.path
         let destPath = file.destinationURL.deletingLastPathComponent().standardizedFileURL.path
@@ -431,13 +423,13 @@ class SimulatedFolderTree {
             root.files.append(escaped)
             return
         }
-        
+
         let relativeString = String(destPath.dropFirst(basePath.count))
         let components = relativeString.components(separatedBy: "/").filter { !$0.isEmpty }
-        
+
         var current = root
         var currentURL = base.standardizedFileURL
-        
+
         for comp in components {
             currentURL = currentURL.appendingPathComponent(comp)
             if let existing = current.childFolders.first(where: { $0.name == comp }) {
@@ -448,10 +440,10 @@ class SimulatedFolderTree {
                 current = newNode
             }
         }
-        
+
         current.files.append(file)
     }
-    
+
     func sortTree() {
         func sortNode(_ node: Node) {
             node.childFolders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -462,7 +454,7 @@ class SimulatedFolderTree {
         }
         sortNode(root)
     }
-    
+
     func countFolders() -> Int {
         func count(node: Node) -> Int {
             return node.childFolders.count + node.childFolders.reduce(0) { $0 + count(node: $1) }

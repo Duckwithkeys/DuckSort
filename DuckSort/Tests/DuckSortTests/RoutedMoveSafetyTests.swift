@@ -259,10 +259,8 @@ struct RoutedMoveSafetyTests {
         #expect(summary.fileCount == 2)
     }
 
-    // MARK: - Finding 3: orphan sidecar survives a failed sidecar write
-
-    @Test
-    func moveOriginals_destinationSidecarWriteFails_keepsSourceOrphanSidecar() async throws {
+    @Test(arguments: [true, false])
+    func moveOriginals_preservesMetadataOnCollisionOrReadFailure(collision: Bool) async throws {
         let src = try TempDir.make(); let dst = try TempDir.make()
         defer {
             try? FileManager.default.removeItem(at: src)
@@ -282,13 +280,12 @@ struct RoutedMoveSafetyTests {
         let srcOrphan = src.appendingPathComponent("IMG_0007.xmp")
         let originalOrphanBytes = try Data(contentsOf: srcOrphan)
 
-        // Force the destination sidecar write to fail without touching the
-        // media copy: pre-create the destination's ".xmp" path as a
-        // directory, so `writeExportSidecar`'s `String.write(to:...)` can't
-        // replace it with a file. The JPEG copy uses a different path
-        // (".jpg") and is unaffected.
         let destSidecarAsDirectory = dst.appendingPathComponent("IMG_0007.xmp")
-        try FileManager.default.createDirectory(at: destSidecarAsDirectory, withIntermediateDirectories: true)
+        if collision {
+            try FileManager.default.createDirectory(at: destSidecarAsDirectory, withIntermediateDirectories: true)
+        } else {
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: srcOrphan.path)
+        }
 
         let set = PhotoSet(baseName: "IMG_0007", mediaFiles: [media], editPath: nil)
         let routed = RoutedPhoto(
@@ -305,6 +302,17 @@ struct RoutedMoveSafetyTests {
 
         let summary = try await RoutedTransferService().execute(plan, categoryNameProvider: { _ in nil })
 
+        if collision {
+            #expect(summary.sidecarFailures == 0)
+            #expect(FileManager.default.isDirectory(atPath: destSidecarAsDirectory.path))
+            #expect(FileManager.default.fileExists(atPath: dst.appendingPathComponent("IMG_0007-1.jpg").path))
+            let contents = try String(contentsOf: dst.appendingPathComponent("IMG_0007-1.xmp"), encoding: .utf8)
+            #expect(contents.contains("Family"))
+            #expect(!FileManager.default.fileExists(atPath: srcOrphan.path))
+            return
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: srcOrphan.path)
         #expect(summary.sidecarFailures == 1)
 
         // The media file still moves — sidecar failure doesn't block that.

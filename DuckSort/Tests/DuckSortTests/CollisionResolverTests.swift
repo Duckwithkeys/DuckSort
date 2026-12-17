@@ -2,11 +2,12 @@ import Testing
 import Foundation
 @testable import DuckSort
 
-// Finding 3: `CollisionResolver.resolve` must never return `.overwrite` for
-// the source file itself — that result drives a `removeItem(at: dest)` in
-// `RoutedTransferService`, which would delete the source when `dest` and
-// `source` are the same file.
 struct CollisionResolverTests {
+    private func resolve(source: URL, destinationDir: URL) throws -> CollisionResolution {
+        let set = PhotoSet(baseName: "file", mediaFiles: [source], editPath: nil)
+        var resolver = CollisionResolver()
+        return try #require(resolver.plan(set, in: destinationDir).first).resolution
+    }
 
     @Test
     func resolve_destinationIsSourceFile_neverReturnsOverwrite() throws {
@@ -16,14 +17,14 @@ struct CollisionResolverTests {
         try Data("source bytes".utf8).write(to: file)
 
         // Same-directory form: destinationDir *is* the file's own directory.
-        let sameDirResult = CollisionResolver.resolve(source: file, destinationDir: base)
+        let sameDirResult = try resolve(source: file, destinationDir: base)
         #expect(sameDirResult == .skip)
 
         // `dir/../file` form: destinationDir lexically resolves back onto
         // the source's own directory once standardized, without "Sub"
         // needing to exist on disk.
         let dotDotDir = base.appendingPathComponent("Sub").appendingPathComponent("..")
-        let dotDotResult = CollisionResolver.resolve(source: file, destinationDir: dotDotDir)
+        let dotDotResult = try resolve(source: file, destinationDir: dotDotDir)
         #expect(dotDotResult == .skip)
     }
 
@@ -37,7 +38,7 @@ struct CollisionResolverTests {
         let file = sourceDir.appendingPathComponent("file.jpg")
         try Data("source bytes".utf8).write(to: file)
 
-        let result = CollisionResolver.resolve(source: file, destinationDir: destDir)
+        let result = try resolve(source: file, destinationDir: destDir)
         #expect(result == .normal(destDir.appendingPathComponent("file.jpg")))
     }
 
@@ -53,12 +54,12 @@ struct CollisionResolverTests {
         try Data("identical bytes".utf8).write(to: source)
         try Data("identical bytes".utf8).write(to: dest)
 
-        let result = CollisionResolver.resolve(source: source, destinationDir: destDir)
+        let result = try resolve(source: source, destinationDir: destDir)
         #expect(result == .skip)
     }
 
     @Test
-    func resolve_sameSizeAndCreationDateDifferentContent_returnsOverwrite() throws {
+    func resolve_sameSizeAndCreationDateDifferentContent_returnsRename() throws {
         let sourceDir = try TempDir.make(); let destDir = try TempDir.make()
         defer {
             try? FileManager.default.removeItem(at: sourceDir)
@@ -73,8 +74,8 @@ struct CollisionResolverTests {
         try FileManager.default.setAttributes([.creationDate: fixedDate], ofItemAtPath: source.path)
         try FileManager.default.setAttributes([.creationDate: fixedDate], ofItemAtPath: dest.path)
 
-        let result = CollisionResolver.resolve(source: source, destinationDir: destDir)
-        #expect(result == .overwrite)
+        let result = try resolve(source: source, destinationDir: destDir)
+        #expect(result == .rename(destDir.appendingPathComponent("file-1.jpg")))
     }
 
     @Test
@@ -89,7 +90,7 @@ struct CollisionResolverTests {
         try Data("short".utf8).write(to: source)
         try Data("a much longer set of different bytes entirely".utf8).write(to: dest)
 
-        let result = CollisionResolver.resolve(source: source, destinationDir: destDir)
+        let result = try resolve(source: source, destinationDir: destDir)
         #expect(result == .rename(destDir.appendingPathComponent("file-1.jpg")))
     }
 }

@@ -21,8 +21,6 @@
 //    `Array(Set(...))` round-trip.
 //  - `escape` and `unescape` are single-pass character scanners
 //    (were 4–5 chained `replacingOccurrences` calls each).
-//  - `fileExists(atPath:)` followed immediately by `String(contentsOf:)`
-//    is collapsed into a single `try? String(contentsOf:)` call.
 //
 
 import CryptoKit
@@ -85,13 +83,8 @@ struct XMPTaggingService: Sendable {
     /// Remove tag keywords (<dc:subject>) from the XMP sidecars without unlinking sidecars containing other metadata.
     func clear(for photoSet: PhotoSet) throws {
         let urls = Self.xmpSidecarURLs(for: photoSet)
-        let fm = FileManager.default
-        for url in urls where fm.fileExists(atPath: url.path) {
-            try Self.requireRegularSidecar(url)
-            let content = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            guard Self.looksLikeXMP(content) else {
-                throw SidecarError.notXMP(url)
-            }
+        for url in urls {
+            guard let content = try Self.readExistingSidecar(url) else { continue }
             if let updated = Self.tryRemoveSubject(from: content) {
                 try updated.write(to: url, atomically: true, encoding: .utf8)
             }
@@ -171,14 +164,7 @@ struct XMPTaggingService: Sendable {
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        var existingContent: String?
-        if fm.fileExists(atPath: url.path) {
-            try Self.requireRegularSidecar(url)
-            existingContent = try? String(contentsOf: url, encoding: .utf8)
-            if let existingContent, !Self.looksLikeXMP(existingContent) {
-                throw SidecarError.notXMP(url)
-            }
-        }
+        let existingContent = try Self.readExistingSidecar(url)
 
         if sortedNames.isEmpty {
             if let existingContent, let updated = Self.tryRemoveSubject(from: existingContent) {
@@ -255,7 +241,7 @@ struct XMPTaggingService: Sendable {
         metadata: MetadataSnapshot?
     ) throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else {
+        guard let content = try Self.readExistingSidecar(url) else {
             guard rating != nil || pick != nil else { return }
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             var capture = metadata ?? MetadataSnapshot()
@@ -271,31 +257,26 @@ struct XMPTaggingService: Sendable {
             try xmp.write(to: url, atomically: true, encoding: .utf8)
             return
         }
-        try Self.requireRegularSidecar(url)
-
-        let content = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        guard Self.looksLikeXMP(content) else {
-            // Not our XMP; don't echo an arbitrary regular file's bytes
-            // back out under a fresh rating/pick attribute.
-            throw SidecarError.notXMP(url)
-        }
-        let range = NSRange(content.startIndex..., in: content)
-        guard Regex.descriptionTag.firstMatch(in: content, options: [], range: range) != nil else {
-            // looksLikeXMP passes on a lone <x:xmpmeta> marker with no
-            // <rdf:Description> tag to attach an attribute to.
-            // mergeAttributes below would silently hand the content back
-            // unchanged in that case, which must not look like a
-            // successful write.
-            throw SidecarError.notXMP(url)
-        }
 
         var attrs: [String: String] = [:]
         if let rating { attrs["xmp:Rating"] = String(rating) }
         if let pick { attrs["xmpDM:pick"] = String(pick) }
-        // mergeAttributes is the single point that declares xmp:/xmpDM:
-        // namespaces before writing their attributes; this used to
-        // hand-roll the same upsert without declaring them.
-        let updated = Self.mergeAttributes(attrs, into: content)
+        // The caller supplies both current values. Remove both representations
+        // first so a cleared value cannot reappear from a duplicate field.
+        func removing(_ patterns: [NSRegularExpression], from xml: String) -> String {
+            patterns.reduce(xml) { text, pattern in
+                let range = NSRange(text.startIndex..., in: text)
+                return pattern.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+            }
+        }
+        var packet = removing([Regex.ratingTag, Regex.pickTag], from: content)
+        let range = NSRange(packet.startIndex..., in: packet)
+        for match in Regex.descriptionTag.matches(in: packet, range: range).reversed() {
+            guard let tagRange = Range(match.range, in: packet) else { continue }
+            let tag = removing([Regex.ratingAttr, Regex.pickAttr], from: String(packet[tagRange]))
+            packet.replaceSubrange(tagRange, with: tag)
+        }
+        let updated = Self.mergeAttributes(attrs, into: packet)
         try updated.write(to: url, atomically: true, encoding: .utf8)
     }
 
@@ -306,7 +287,7 @@ struct XMPTaggingService: Sendable {
         metadata: MetadataSnapshot?
     ) throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else {
+        guard let content = try Self.readExistingSidecar(url) else {
             let trimmed = caption?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else { return }
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -322,21 +303,24 @@ struct XMPTaggingService: Sendable {
             try xmp.write(to: url, atomically: true, encoding: .utf8)
             return
         }
-        try Self.requireRegularSidecar(url)
-
-        let content = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        guard Self.looksLikeXMP(content) else {
-            throw SidecarError.notXMP(url)
-        }
         let updated = Self.mergeDescription(caption, into: content)
         try updated.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// True only for content that already looks like an XMP packet. Guards
-    /// `updateSidecarRatingPick`/`updateSidecarCaption` against echoing an
-    /// unrelated regular file's bytes back out with an attribute appended.
-    nonisolated private static func looksLikeXMP(_ content: String) -> Bool {
-        content.contains("<x:xmpmeta") || content.contains("<rdf:Description")
+    /// Only a missing file permits creating fresh metadata. Existing packets need
+    /// a description element for the merge to preserve their other fields.
+    nonisolated private static func readExistingSidecar(_ url: URL) throws -> String? {
+        do {
+            try requireRegularSidecar(url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
+        let content = try String(contentsOf: url, encoding: .utf8)
+        let range = NSRange(content.startIndex..., in: content)
+        guard Regex.descriptionTag.firstMatch(in: content, range: range) != nil else {
+            throw SidecarError.notXMP(url)
+        }
+        return content
     }
 
     // MARK: - Read
@@ -476,21 +460,19 @@ struct XMPTaggingService: Sendable {
     /// Write an export sidecar beside a destination media file, recording both
     /// custom tag keywords and capture metadata. If a source sidecar exists, we
     /// load it and merge the new metadata, preserving all other existing tags (like ratings).
-    func writeExportSidecar(_ payload: SidecarPayload, besideDestinationFile fileURL: URL, mergingSourceSidecar sourceSidecarURL: URL? = nil) throws {
+    func writeExportSidecar(
+        _ payload: SidecarPayload,
+        besideDestinationFile fileURL: URL,
+        mergingSourceSidecar sourceSidecarURL: URL? = nil,
+        exclusive: Bool = false
+    ) throws {
         let url = Self.exportSidecarURL(for: fileURL)
         let fm = FileManager.default
         try fm.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true
         )
 
-        var originalXMP: String?
-        if let sourceSidecarURL, fm.fileExists(atPath: sourceSidecarURL.path) {
-            // The source sidecar belongs to the photo being exported and may
-            // be a symlink planted beside attacker-controlled media; refuse
-            // to read through it into the export.
-            try Self.requireRegularSidecar(sourceSidecarURL)
-            originalXMP = try? String(contentsOf: sourceSidecarURL, encoding: .utf8)
-        }
+        let originalXMP = try sourceSidecarURL.flatMap(Self.readExistingSidecar)
 
         if fm.fileExists(atPath: url.path) {
             // The destination sidecar path could itself already be a
@@ -506,7 +488,7 @@ struct XMPTaggingService: Sendable {
             finalXMP = Self.exportXMP(payload)
         }
 
-        try finalXMP.write(to: url, atomically: true, encoding: .utf8)
+        try Data(finalXMP.utf8).write(to: url, options: exclusive ? .withoutOverwriting : .atomic)
     }
 
     /// Merge custom tag keywords into a CGImage properties dictionary as IPTC
@@ -1020,7 +1002,7 @@ private enum XMPSchema {
         // Rating and pick — attribute form (xmp:Rating="5") and tag form
         // (<xmp:Rating>5</xmp:Rating>).
         static let ratingAttr = try! NSRegularExpression(
-            pattern: #"\b(?:xmp:)?Rating\s*=\s*["']([0-5])["']"#,
+            pattern: #"(?:^|\s)(?:xmp:)?Rating\s*=\s*["']([0-5])["']"#,
             options: []
         )
         static let ratingTag = try! NSRegularExpression(
@@ -1028,7 +1010,7 @@ private enum XMPSchema {
             options: []
         )
         static let pickAttr = try! NSRegularExpression(
-            pattern: #"\bxmpDM:pick\s*=\s*["'](-?[0-1])["']"#,
+            pattern: #"(?:^|\s)xmpDM:pick\s*=\s*["'](-?[0-1])["']"#,
             options: []
         )
         static let pickTag = try! NSRegularExpression(

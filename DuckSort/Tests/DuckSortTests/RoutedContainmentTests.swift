@@ -10,6 +10,35 @@ import Foundation
 // against a real symlink to confirm the post-creation resolved check closes
 // that gap.
 struct RoutedContainmentTests {
+    @Test
+    func previewAndCopyAgreeForNewFolderUnderPrivateTmp() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("DuckSortTests-\(UUID().uuidString)", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let base = root.appendingPathComponent("Export", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: false)
+        let media = root.appendingPathComponent("Eagle.jpg")
+        try ImageFixture.writeJPEG(to: media, cameraModel: "X-T5", lensModel: "XF35mm", iso: 400)
+        let plan = try makeRoutedPlan(operation: .copyOriginals, base: base, media: media)
+        let folders = ExportPathRouter.destinationFolders(
+            base: plan.baseDestination, rule: plan.rule, metadata: plan.photos[0].metadata,
+            assignedTags: [], categoryNameProvider: { _ in nil }
+        )
+        let destination = try #require(folders.first).appendingPathComponent("Eagle.jpg")
+        let tree = SimulatedFolderTree(baseDestination: plan.baseDestination)
+        tree.insert(file: SimulatedFile(sourceURL: media, destinationURL: destination, resolution: .normal(destination)),
+                    relativeTo: plan.baseDestination)
+        #expect(tree.root.files.isEmpty)
+        #expect(tree.root.childFolders.first?.name == "X-T5")
+
+        let summary = try await RoutedTransferService().execute(plan, categoryNameProvider: { _ in nil })
+        #expect(summary.sidecarFailures == 0)
+        #expect(try Data(contentsOf: base.appendingPathComponent("X-T5/Eagle.jpg")) == Data(contentsOf: media))
+        #expect(fm.fileExists(atPath: base.appendingPathComponent("X-T5/Eagle.xmp").path))
+    }
+
     private func makeRoutedPlan(
         operation: RoutedOperation,
         base: URL,
