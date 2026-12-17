@@ -154,6 +154,36 @@ Visual polish and ergonomics release — refining the grid badges, status pill, 
 
 ---
 
+## [v1.4.0] — 2026-12-16
+
+Major data-safety, keyboard workflow, and XMP/Photomator interoperability release — incorporating PRs #7, #8, #9, and #10 by Gavin Carothers (`gcarothers`).
+
+### 🏷️ XMP Interoperability & Embedded Metadata (#9)
+
+- **Opt-In Embedded Metadata for Photomator:** Added an **Embed metadata in copies** checkbox (unchecked by default) in the Copy Originals preview. When enabled, DuckSort stamps ratings, picks, keywords, and captions from the exported XMP packet into copied images using a bundled `miniperl` 5.42.0 + vendored `ExifTool` 13.65 runtime, while keeping XMP sidecars and leaving source originals untouched.
+- **Namespace-Aware XMP Preservation:** Replaced string-based XMP editing with namespace-aware XML parsing and patching (`XMPDocument`, `XMPEditor`) so unrelated XMP metadata is preserved and sidecar writes remain atomic.
+- **Conflicting Sidecar Protection:** Matches both basename and full-filename sidecars, warns once per scan on conflicts, and blocks edits/transfers for photos with conflicting sidecars.
+- **Staged Publishing:** Stages each stamped copy before publishing; a stamping error stops the batch while leaving earlier completed copies intact.
+
+### 🛡️ Export Safety & Cache Freshness (#7)
+
+- **Collision-Safe Destination Naming:** Preflight and execution now share a single destination planner that reserves basenames across RAW, JPEG, `.photo-edit`, and `.xmp` sets with a shared suffix on collisions. Routed transfers skip verified identical sets, stop on hash read errors, and remove the unsafe overwrite option.
+- **Normalized Destination Paths:** Normalizes symlinked destination bases (e.g. `/tmp` vs `/private/tmp`) before building preview and transfer paths so valid destinations no longer trigger false "Outside Destination" blocks.
+- **Safer Move & Current Edits:** Preserves source sidecars when XMP reads fail, retains shared sidecars if sibling files remain, surfaces failed cleanup removals in the UI, waits for pending sidecar writes before transferring, and strips both attribute and element representations when clearing ratings/picks.
+- **Fresh Thumbnails:** Memory and disk thumbnail cache keys now include file identity, size, and timestamps so replaced photos at the same path invalidate stale thumbnails.
+
+### ⌨️ Unified Keyboard Culling Workflows (#8)
+
+- **Grid & Viewer Speed Culling:** Speed Culling now advances focus in both the grid and viewer; rejecting a photo keeps focus on the next visible photo without skipping.
+- **Single-Step Undo on Clear (`0`):** Pressing `0` clears ratings, picks, and tags in one undoable edit restored together by `⌘Z`.
+- **Stricter Shortcut Matching:** Modifier-specific custom tag bindings (e.g. `Shift+Z`) take precedence over plain `Z`, undo/redo require exact modifiers (`⌥⌘Z` no longer triggers undo), and equivalent modifier spellings cannot claim duplicate tags.
+
+### 🐛 Sidebar Launch Fix (#10)
+
+- **No Reentrant Table Layout at Launch:** Initialized `expandedCategoryIDs` in `TagsSectionView.init` instead of `.onAppear`, eliminating AppKit's reentrant `NSTableView` layout warning on startup.
+
+---
+
 ### How to Upgrade
 
 1. Open DuckSort → Preferences → check for updates (or download from GitHub Releases).

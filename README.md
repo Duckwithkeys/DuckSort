@@ -1,6 +1,6 @@
 # DuckSort
 
-A macOS app for fast photo culling, tagging, and bulk file routing — built entirely in Swift with zero third-party dependencies.
+A native macOS app for fast photo culling, tagging, and bulk file routing — built in Swift with zero Swift package dependencies, plus bundled Perl and ExifTool for optional embedded metadata on copy.
 
 Drag a folder of photos onto DuckSort, review them at full resolution, tag or rate what you keep, and export with one click using configurable routing rules that organize everything into folders by camera model, lens, date, tag category, EXIF data, or custom text.
 
@@ -31,8 +31,8 @@ stops the batch and leaves earlier completed exports in place.
 - Full-screen image viewer with zoom and pan support, filmstrip navigation, and metadata inspector (`I`)
 - Drag-and-drop source folders directly onto the grid
 
-### Smart Photo Grouping
-Automatically groups RAW + HEIF + JPEG variants and sidecar files (`.photo-edit`, XMP) into unified sets so you're always reviewing a complete family — not individual files.
+### Smart Photo Grouping & Safe Exports
+Automatically groups RAW + HEIF + JPEG variants and sidecar files (`.photo-edit`, XMP) into unified sets so you're always reviewing a complete family — not individual files. Namespace-aware XMP patching preserves unrelated sidecar metadata, detects conflicting sidecars before editing or exporting, and uses collision-safe destination naming so exports never silently overwrite existing photos.
 
 ### Tag Packs & Routing Rules
 - **Tag Packs**: Pre-built category/tag presets (Wedding, Portraits, Cars, Apparel, etc.) plus full support for custom packs with colored chips, icons, and per-tag keyboard shortcuts. Switch packs on the fly with a global hotkey.
@@ -45,7 +45,7 @@ On-device image classification and face detection run directly on the Apple Neur
 Camera & lens pairing stats, focal-length / aperture / ISO distributions, and shutter-speed histograms — all drawn with SwiftUI Canvas (no Charts framework). See which gear combinations produce the most picks.
 
 ### Photomator Integration
-Open the active photo directly into Photomator from the viewer with `E` or a click — seamless handoff for fine editing.
+Open the active photo directly into Photomator from the viewer with `E` or a click — seamless handoff for fine editing. When exporting via **Copy**, enable **Embed metadata in copies** in the preview to stamp ratings, picks, keywords, and captions into copied images so Photomator imports them alongside your XMP sidecars, while keeping originals untouched.
 
 ---
 
@@ -121,8 +121,8 @@ swift test     # Run the test suite
 | **Views** | SwiftUI: grid, sidebar, viewer, insights, pre-flight visualizer, and Settings panes |
 | **Utilities / AI** | Vision-based auto-tagging, face clustering, Neural Engine optimization |
 | **Utilities / Cache** | Two-tier thumbnail cache (memory LRU + direct ImageIO disk JPEG, 500 MB budget) |
-| **Utilities / Transfers** | Routed copy/move with EXIF-aware path templating, symlink containment, and sidecar writing |
-| **Utilities / Metadata** | EXIF reading, XMP sidecar import/export, EXIF privacy sanitization, VCard IPTC profiles |
+| **Utilities / Transfers** | Collision-safe routed copy/move with EXIF-aware path templating, symlink containment, sidecar writing, and optional embedded metadata stamping (`MetadataStamper`) |
+| **Utilities / Metadata** | EXIF reading, namespace-aware XML XMP sidecar import/patching/export, EXIF privacy sanitization, VCard IPTC profiles |
 | **Tests** | Swift Testing suites covering keyboard workflows, scanning, caching, routing, destination containment, and XMP sidecars |
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history, or download the latest build from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
@@ -132,3 +132,7 @@ See [CHANGELOG.md](CHANGELOG.md) for full release history, or download the lates
 ## License
 
 Private project. All rights reserved.
+
+### Third-Party Notices
+
+The packaged app bundles `miniperl` 5.42.0 (Artistic License / GPL) and vendored `ExifTool` 13.65 (Artistic License / GPL) for optional metadata embedding during Copy exports. Their license files are included inside the application bundle.
