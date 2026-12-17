@@ -3,6 +3,18 @@ import Foundation
 @testable import DuckSort
 
 struct CollisionResolverTests {
+    @Test
+    func unrelatedDottedBasenameDoesNotReserveDestination() throws {
+        let src = try TempDir.make()
+        let dst = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: src); try? FileManager.default.removeItem(at: dst) }
+        let file = src.appendingPathComponent("file.jpg")
+        try Data([1]).write(to: file)
+        try Data([2]).write(to: dst.appendingPathComponent("file.edit.xmp"))
+        let result = try resolve(source: file, destinationDir: dst)
+        #expect(result == .normal(dst.appendingPathComponent("file.jpg")))
+    }
+
     private func resolve(source: URL, destinationDir: URL) throws -> CollisionResolution {
         let set = PhotoSet(baseName: "file", mediaFiles: [source], editPath: nil)
         var resolver = CollisionResolver()

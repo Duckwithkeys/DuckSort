@@ -11,12 +11,18 @@ import SwiftUI
 struct PreFlightVisualizerView: View {
     let plan: RoutedPlan
     @ObservedObject var viewModel: PhotoLibraryViewModel
-    let onConfirm: () -> Void
+    let onConfirm: (RoutedPlan) -> Void
     let onCancel: () -> Void
 
     @State private var rootNode = SimulatedFolderTree.Node(name: "", url: URL(fileURLWithPath: "/"))
     @State private var simulationError: String?
     @State private var isSimulating = true
+    @State private var embedMetadata = false
+
+    private var confirmedPlan: RoutedPlan {
+        RoutedPlan(operation: plan.operation, baseDestination: plan.baseDestination,
+                   rule: plan.rule, photos: plan.photos, embedMetadata: embedMetadata)
+    }
     @State private var summaryStats = SummaryStats()
     @State private var collapsedFolders: Set<URL> = []
 
@@ -58,7 +64,7 @@ struct PreFlightVisualizerView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.Color.background)
-        .task {
+        .task(id: embedMetadata) {
             await runSimulation()
         }
     }
@@ -181,7 +187,14 @@ struct PreFlightVisualizerView: View {
 
             Spacer()
 
-            Button(action: onConfirm) {
+            if plan.operation == .copyOriginals {
+                Toggle("Embed metadata in copies", isOn: $embedMetadata)
+                    .toggleStyle(.checkbox)
+                    .disabled(isSimulating)
+                    .help("Embed ratings, flags, keywords and captions for import. Keep XMP sidecars and leave originals unchanged.")
+            }
+
+            Button(action: { onConfirm(confirmedPlan) }) {
                 HStack(spacing: Theme.Space.s6) {
                     Image(systemName: plan.operation.systemImage)
                     Text(plan.operation.displayName)
@@ -201,7 +214,9 @@ struct PreFlightVisualizerView: View {
         let categoryNames = Dictionary(
             uniqueKeysWithValues: viewModel.tagStore.categories.map { ($0.id, $0.name) }
         )
-        let planCopy = plan
+        let planCopy = confirmedPlan
+        isSimulating = true
+        simulationError = nil
 
         // Run disk stat + collision resolution off @MainActor so the UI stays responsive.
         let simulation = Task.detached(priority: .userInitiated) {
@@ -222,7 +237,7 @@ struct PreFlightVisualizerView: View {
                 )
 
                 for folder in folders {
-                    for item in try resolver.plan(routed.photoSet, in: folder) {
+                    for item in try resolver.plan(routed.photoSet, in: folder, embedMetadata: planCopy.embedMetadata) {
                         switch item.resolution {
                         case .skip:
                             stats.skipsCount += 1

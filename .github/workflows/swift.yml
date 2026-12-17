@@ -16,6 +16,9 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+    - name: Prepare embedded metadata tools
+      working-directory: DuckSort
+      run: MetadataHelper/prepare-stamping.sh
     - name: Build
       working-directory: DuckSort
       run: swift build -v

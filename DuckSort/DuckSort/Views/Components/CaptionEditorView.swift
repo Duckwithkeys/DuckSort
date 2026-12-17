@@ -120,6 +120,7 @@ struct CaptionEditorView: View {
         .onAppear {
             loadCaptionIfNeeded()
         }
+        .disabled(!photoSet.sidecarConflicts.isEmpty)
     }
 
     private func loadCaptionIfNeeded() {

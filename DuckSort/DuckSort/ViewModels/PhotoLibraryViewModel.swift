@@ -313,6 +313,12 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published private(set) var operationProgress: FileOperationProgress?
     @Published private(set) var statusMessage = "Choose a photoshoot folder to begin."
     @Published var errorMessage: String?
+    @Published var sidecarWarning: [URL] = []
+
+    private func canEdit(_ id: UUID) -> Bool {
+        guard let index = photoSetIndex[id] else { return false }
+        return photoSets[index].sidecarConflicts.isEmpty
+    }
     
     /// Dismissed auto-tag suggestions: (photoSetID, tagName) pairs.
     /// Ephemeral — cleared when the photo changes.
@@ -607,6 +613,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Write a caption (description) to the photo set's XMP sidecars and update
     /// the in-memory cache. Pass an empty/whitespace-only string to clear it.
     func setCaption(_ caption: String?, for photoSetID: UUID) {
+        guard canEdit(photoSetID) else { return }
         guard let idx = photoSetIndex[photoSetID] else { return }
         let photo = photoSets[idx]
         let trimmed = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -731,6 +738,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func clearSourceDirectories() {
+        sidecarWarning = []
         scanTask?.cancel()
         metadataTask?.cancel()
         tagTask?.cancel()
@@ -761,6 +769,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     // MARK: - Scan
     
     func scanSourceDirectories(_ urls: [URL]) {
+        sidecarWarning = []
         scanTask?.cancel()
         metadataTask?.cancel()
         undoManager.clear()
@@ -813,6 +822,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
 
             self.photoSets = photoSets
+            self.sidecarWarning = photoSets.flatMap(\.sidecarConflicts)
             self.failedSources = failed
             let sourceLabel = urls.map(\.lastPathComponent).joined(separator: ", ")
             let scope = looseFiles.isEmpty ? sourceLabel
@@ -867,13 +877,12 @@ final class PhotoLibraryViewModel: ObservableObject {
         metadataTask = Task { @MainActor [weak self, metadataReader, xmpTagging] in
             // Pass 0 (Instant SQLite Cache — ~15–30 ms for 5,000+ photos):
             // Batch lookup every photo whose (mtime, fileSize, xmpMtime) matches disk.
-            let lookupItems: [(id: UUID, mediaURL: URL, xmpURL: URL?)] = sets.compactMap { photo in
-                guard let mediaURL = photo.preferredPreviewURL else { return nil }
-                let xmpURL = XMPTaggingService.xmpSidecarURLs(for: photo).first
-                return (photo.id, mediaURL, xmpURL)
-            }
             let cachedHits = await Task.detached(priority: .userInitiated) {
-                SQLiteMetadataCache.shared.batchLookup(items: lookupItems)
+                let lookupItems: [(id: UUID, mediaURL: URL, xmpURL: URL?)] = sets.compactMap { photo in
+                    guard let mediaURL = photo.preferredPreviewURL else { return nil }
+                    return (photo.id, mediaURL, XMPTaggingService.xmpSidecarURLs(for: photo).first)
+                }
+                return SQLiteMetadataCache.shared.batchLookup(items: lookupItems)
             }.value
             guard !Task.isCancelled, let self else { return }
 
@@ -943,10 +952,8 @@ final class PhotoLibraryViewModel: ObservableObject {
 
                 // Persist batch to SQLite asynchronously so next launch is 100x faster.
                 let batchByID = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0) })
-                let toStore: [(mediaURL: URL, xmpURL: URL?, entry: CachedPhotoMetadataEntry)] = results.compactMap { info in
-                    guard let photo = batchByID[info.id],
-                          let mediaURL = photo.preferredPreviewURL else { return nil }
-                    let xmpURL = XMPTaggingService.xmpSidecarURLs(for: photo).first
+                let toStore: [(photo: PhotoSet, entry: CachedPhotoMetadataEntry)] = results.compactMap { info in
+                    guard let photo = batchByID[info.id] else { return nil }
                     let entry = CachedPhotoMetadataEntry(
                         metadata: info.metadata,
                         sidecarTags: Array(info.sidecarTags),
@@ -954,10 +961,13 @@ final class PhotoLibraryViewModel: ObservableObject {
                         sidecarPick: info.sidecarPick,
                         sidecarDescription: info.sidecarDescription
                     )
-                    return (mediaURL, xmpURL, entry)
+                    return (photo, entry)
                 }
                 Task.detached(priority: .background) {
-                    SQLiteMetadataCache.shared.batchStore(toStore)
+                    SQLiteMetadataCache.shared.batchStore(toStore.compactMap { photo, entry in
+                        guard let mediaURL = photo.preferredPreviewURL else { return nil }
+                        return (mediaURL, XMPTaggingService.xmpSidecarURLs(for: photo).first, entry)
+                    })
                 }
 
                 let completed = cachedHits.count + range.upperBound
@@ -1379,6 +1389,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Apply the same rating to every photo in ``ids``. Pass an empty array
     /// to no-op (used when no photo is in scope).
     func setRating(_ rating: Int?, forIDs ids: [PhotoSet.ID]) {
+        let ids = ids.filter { canEdit($0) }
         guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
         var updated = photoSets
@@ -1435,6 +1446,7 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     /// Apply the same pick flag to every photo in ``ids``.
     func setPick(_ pick: Int?, forIDs ids: [PhotoSet.ID]) {
+        let ids = ids.filter { canEdit($0) }
         guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
         var updated = photoSets
@@ -1501,6 +1513,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func clearCullingEdits(forIDs ids: [PhotoSet.ID]) {
+        let ids = ids.filter { canEdit($0) }
+        guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
         registerUndo(beforeStates: before, actionName: "Clear Rating, Pick and Tags")
         restoreState(before.map {
@@ -1618,6 +1632,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// default view (see ``updateDerivedState``) and only reappear when
     /// the user selects the "Rejected" filter in the sidebar.
     func rejectAndAdvance(for id: PhotoSet.ID) {
+        guard canEdit(id) else { return }
         // Snapshot the visible position *before* mutating pick, because
         // setPick triggers updateDerivedState, which removes rejected
         // photos from filteredPhotoSets.
@@ -1985,6 +2000,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// every photo that lacks it; if all photos already have the tag, it is
     /// removed from every photo.
     func applyTag(_ tag: CustomTag, toPhotoSets photos: [PhotoSet]) {
+        let photos = photos.filter { canEdit($0.id) }
         guard !photos.isEmpty else { return }
         let ids = photos.map(\.id)
         let before = captureState(for: ids)
@@ -2036,6 +2052,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     
     @discardableResult
     func createAndApplyTag(named name: String, categoryID: UUID? = nil, to photoSetID: UUID) -> CustomTag? {
+        guard canEdit(photoSetID) else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let tag: CustomTag
@@ -2057,6 +2074,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func applyTag(_ tag: CustomTag, to photoSetID: UUID) {
+        guard canEdit(photoSetID) else { return }
         guard let idx = photoSetIndex[photoSetID] else { return }
         let before = captureState(for: [photoSetID])
         let photo = photoSets[idx]
@@ -2068,6 +2086,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
     
     func removeTag(_ tag: CustomTag, from photoSetID: UUID) {
+        guard canEdit(photoSetID) else { return }
         guard let idx = photoSetIndex[photoSetID] else { return }
         let before = captureState(for: [photoSetID])
         let photo = photoSets[idx]
@@ -2123,7 +2142,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Accepts a suggestion: applies the tag to the photo (or creates it
     /// if it doesn't exist) and writes to the XMP sidecar.
     func acceptSuggestion(_ suggestion: AutoTagSuggestion) {
-        guard let photo = currentFocusedPhotoSet else { return }
+        guard let photo = currentFocusedPhotoSet, canEdit(photo.id) else { return }
         let tagName = suggestion.tagName
         
         // 1. Check if a tag with that name already exists (case-insensitive).
@@ -2171,6 +2190,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Clear custom tags for every photo in ``ids``. Used by the "0" hotkey
     /// so users can reset all tags on the selection in a single action.
     func clearTags(forIDs ids: [PhotoSet.ID]) {
+        let ids = ids.filter { canEdit($0) }
         guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
         let targets: [PhotoSet] = ids.compactMap { photoSetIndex[$0].map { photoSets[$0] } }
@@ -2206,7 +2226,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func clearTagsForSelection() {
-        let selected = selectedPhotoSets
+        let selected = selectedPhotoSets.filter { canEdit($0.id) }
         guard !selected.isEmpty else {
             errorMessage = "Select at least one photo set before clearing tags."
             return
@@ -2257,7 +2277,11 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func transferSelectedPhotoSets(operation: TransferOperation, to destinationDirectory: URL) {
-        let selected = selectedPhotoSets
+        let selected = selectedPhotoSets.filter { $0.sidecarConflicts.isEmpty }
+        if selected.isEmpty, let file = selectedPhotoSets.flatMap(\.sidecarConflicts).first {
+            statusMessage = SidecarError.conflict(file).localizedDescription
+            return
+        }
         guard !selected.isEmpty else {
             errorMessage = TransferError.noSelection.localizedDescription
             return
@@ -2345,7 +2369,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         to destinationDirectory: URL,
         rule: ExportPathRule
     ) {
-        let routedPhotos: [RoutedPhoto] = selected.map { photo in
+        let routedPhotos: [RoutedPhoto] = selected.filter { $0.sidecarConflicts.isEmpty }.map { photo in
             RoutedPhoto(
                 photoSet: photo,
                 metadata: metadata(for: photo),
@@ -2353,6 +2377,11 @@ final class PhotoLibraryViewModel: ObservableObject {
             )
         }
         
+        if routedPhotos.isEmpty, let file = selected.flatMap(\.sidecarConflicts).first {
+            pendingRoutedPlan = nil
+            statusMessage = SidecarError.conflict(file).localizedDescription
+            return
+        }
         let plan = RoutedPlan(
             operation: operation,
             baseDestination: destinationDirectory,
@@ -2404,6 +2433,9 @@ final class PhotoLibraryViewModel: ObservableObject {
                     self.scanSourceDirectories(currentSources)
                 }
                 self.reportTransferFailures(sidecars: summary.sidecarFailures, cleanup: summary.cleanupFailures)
+                if let warning = summary.stampWarnings.first {
+                    self.errorMessage = "Copies exported with \(summary.stampWarnings.count) metadata warning(s).\n\(warning)"
+                }
             } catch is CancellationError {
                 self.statusMessage = "Operation cancelled."
             } catch {

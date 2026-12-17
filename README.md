@@ -15,6 +15,12 @@ Drag a folder of photos onto DuckSort, review them at full resolution, tag or ra
 5. **Choose a destination** — click "Destination…" in the toolbar and pick where your organized files should go.
 6. **Export** — select "Copy" or "Move" to apply your routing rule and transfer all selected photo sets to the destination folder.
 
+For import into Photomator, choose **Copy** and check **Embed metadata in
+copies** in the preview. DuckSort writes ratings, flags, keywords and captions
+from the export XMP into the copied images and keeps the sidecars. The option
+starts unchecked on each copy. Originals stay untouched. A stamping error
+stops the batch and leaves earlier completed exports in place.
+
 ---
 
 ## Core Features
@@ -84,11 +90,15 @@ Speed Culling advances focus in both the grid and the viewer. Rejecting a photo 
 **Requirements**: macOS 14.0+ (Sonoma), Xcode 16+, Swift 6
 
 ### Using Xcode
-Open `DuckSort.xcodeproj` and press Cmd+R.
+Run `DuckSort/MetadataHelper/prepare-stamping.sh` once from the checkout root,
+then open `DuckSort/DuckSort.xcodeproj` and press Cmd+R. The script verifies
+the downloaded Perl and ExifTool archives and builds for the current Mac.
+Repeat after removing the Swift package's `.build` directory.
 
 ### Using the command line
 ```bash
 cd DuckSort
+MetadataHelper/prepare-stamping.sh
 swift build    # Build the package
 swift run      # Run the app
 swift test     # Run the test suite

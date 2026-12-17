@@ -3,6 +3,40 @@ import Foundation
 @testable import DuckSort
 
 struct FileTransferSidecarTests {
+    @Test(arguments: [false, true])
+    func movePreservesSeparateSidecarsThroughRename(routed: Bool) async throws {
+        let src = try TempDir.make()
+        let dst = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: src); try? FileManager.default.removeItem(at: dst) }
+        let media = ["IMG.jpg", "IMG.raf"].map { src.appendingPathComponent($0) }
+        for file in media {
+            try Data([1]).write(to: file)
+            let packet = #"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:other="urn:other" other:Value="\#(file.pathExtension)"/>"#
+            try packet.write(to: file.appendingPathExtension("xmp"), atomically: true, encoding: .utf8)
+        }
+        let occupied = dst.appendingPathComponent("IMG.jpg.xmp")
+        try Data([2]).write(to: occupied)
+        let photo = PhotoSet(baseName: "IMG", mediaFiles: media, editPath: nil)
+        if routed {
+            let item = RoutedPhoto(photoSet: photo, metadata: MetadataSnapshot(), tags: [])
+            let plan = RoutedPlan(operation: .moveOriginals, baseDestination: dst, rule: [], photos: [item])
+            let summary = try await RoutedTransferService().execute(plan, categoryNameProvider: { _ in nil })
+            #expect(summary.sidecarFailures == 0)
+        } else {
+            let plan = TransferPlan(operation: .move, destinationDirectory: dst, photoSets: [photo],
+                                    tagNames: [:], metadata: [:])
+            let summary = try await FileTransferService().execute(plan)
+            #expect(summary.sidecarFailures == 0)
+        }
+        #expect(try Data(contentsOf: occupied) == Data([2]))
+        for file in media {
+            #expect(!FileManager.default.fileExists(atPath: file.appendingPathExtension("xmp").path))
+            let dest = dst.appendingPathComponent("IMG-1.\(file.pathExtension).xmp")
+            let xml = try String(contentsOf: dest, encoding: .utf8)
+            #expect(xml.contains(#"other:Value="\#(file.pathExtension)""#))
+        }
+    }
+
     @Test
     func copy_writesSidecarBesideDestinationMedia() async throws {
         let src = try TempDir.make()
