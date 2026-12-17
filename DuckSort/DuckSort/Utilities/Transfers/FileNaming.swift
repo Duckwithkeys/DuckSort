@@ -25,6 +25,12 @@ struct PlannedFile: Sendable {
     var usesFullFilename: Bool {
         sourceSidecar == source.appendingPathExtension("xmp")
     }
+
+    var destinationSidecarURL: URL {
+        usesFullFilename
+            ? destination.appendingPathExtension("xmp")
+            : XMPTaggingService.exportSidecarURL(for: destination)
+    }
 }
 
 /// Reserve one stem per photo set before concurrent transfers begin.

@@ -142,7 +142,7 @@ struct PreFlightVisualizerView: View {
                             .font(Theme.Font.bodyBold)
                             .foregroundStyle(Theme.Color.textPrimary)
                         Spacer()
-                        Text("\(photo.photoSet.allFiles.count) files")
+                        Text("\(photo.photoSet.allFiles.count) \(photo.photoSet.allFiles.count == 1 ? "file" : "files")")
                             .font(Theme.Font.caption)
                             .foregroundStyle(Theme.Color.textTertiary)
                     }
@@ -255,6 +255,29 @@ struct PreFlightVisualizerView: View {
                             resolution: item.resolution
                         )
                         tree.insert(file: file, relativeTo: planCopy.baseDestination)
+
+                        if item.writesSidecar {
+                            let sidecarDest = item.destinationSidecarURL
+                            let hasExistingSource = item.sourceSidecar.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+                            let sidecarResolution: CollisionResolution
+                            if case .rename = item.resolution {
+                                sidecarResolution = .rename(sidecarDest)
+                                stats.renamesCount += 1
+                            } else {
+                                sidecarResolution = .normal(sidecarDest)
+                                stats.newFilesCount += 1
+                            }
+                            stats.totalFiles += 1
+
+                            let sidecarFile = SimulatedFile(
+                                sourceURL: item.sourceSidecar ?? sidecarDest,
+                                destinationURL: sidecarDest,
+                                resolution: sidecarResolution,
+                                isSidecar: true,
+                                isGeneratedSidecar: !hasExistingSource
+                            )
+                            tree.insert(file: sidecarFile, relativeTo: planCopy.baseDestination)
+                        }
                     }
                 }
             }
@@ -305,9 +328,9 @@ struct SimulatedFolderNodeView: View {
                 // Subfiles next
                 ForEach(node.files) { file in
                     HStack(spacing: Theme.Space.s10) {
-                        Image(systemName: "doc")
+                        Image(systemName: file.isSidecar ? "doc.text" : "doc")
                             .font(Theme.Font.caption)
-                            .foregroundStyle(Theme.Color.textSecondary)
+                            .foregroundStyle(file.isSidecar ? Theme.Color.accent : Theme.Color.textSecondary)
 
                         Text(file.sourceURL.lastPathComponent)
                             .font(Theme.Font.monoCaption)
@@ -330,7 +353,7 @@ struct SimulatedFolderNodeView: View {
                             outsideDestinationBadge
                         }
 
-                        resolutionPill(for: file.resolution)
+                        resolutionPill(for: file)
                     }
                     .padding(.vertical, 3)
                     .padding(.leading, 6)
@@ -350,7 +373,7 @@ struct SimulatedFolderNodeView: View {
 
                 Spacer()
 
-                Text("\(node.totalFilesCount) files")
+                Text("\(node.totalFilesCount) \(node.totalFilesCount == 1 ? "file" : "files")")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .foregroundStyle(Theme.Color.textSecondary)
                     .padding(.horizontal, 6)
@@ -378,13 +401,28 @@ struct SimulatedFolderNodeView: View {
             .background(Theme.Color.danger, in: RoundedRectangle(cornerRadius: Theme.Radius.s))
     }
 
-    private func resolutionPill(for resolution: CollisionResolution) -> some View {
-        let text = resolution.label
+    private func resolutionPill(for file: SimulatedFile) -> some View {
+        let text: String
         let color: Color
-        switch resolution {
-        case .normal:    color = Theme.Color.success
-        case .rename:    color = Theme.Color.accent
-        case .skip:      color = Theme.Color.textTertiary
+        if file.isSidecar {
+            switch file.resolution {
+            case .normal:
+                text = file.isGeneratedSidecar ? "Generated XMP" : "XMP sidecar"
+                color = Theme.Color.success
+            case .rename:
+                text = file.isGeneratedSidecar ? "Generated XMP" : "Rename XMP"
+                color = Theme.Color.accent
+            case .skip:
+                text = file.resolution.label
+                color = Theme.Color.textTertiary
+            }
+        } else {
+            text = file.resolution.label
+            switch file.resolution {
+            case .normal:    color = Theme.Color.success
+            case .rename:    color = Theme.Color.accent
+            case .skip:      color = Theme.Color.textTertiary
+            }
         }
 
         return Text(text)
@@ -487,4 +525,6 @@ struct SimulatedFile: Identifiable {
     /// (Finding 1, Finding 2). Drives a visible warning badge instead of
     /// silently drawing the file as if it belonged under the root.
     var isOutsideDestination: Bool = false
+    var isSidecar: Bool = false
+    var isGeneratedSidecar: Bool = false
 }

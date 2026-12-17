@@ -201,6 +201,18 @@ Diagnostics and test coverage polish release — making strict XMP sidecar error
 
 ---
 
+## [v1.4.2] — 2026-12-16
+
+Pre-Flight Visualizer polish release — showing `.xmp` sidecars directly in the dry-run folder tree so file counts match what lands on disk.
+
+### 🧭 Pre-Flight Smart Routing Visualizer
+
+- **Preview `.xmp` Sidecars:** Generated and copied `.xmp` sidecars now appear in the simulated target folder tree with **`Generated XMP`**, **`XMP sidecar`**, or **`Rename XMP`** badges (matching `CollisionResolver`'s exact destination naming).
+- **Accurate File Counts:** Folder badges and top `New` / `Rename` totals now include `.xmp` sidecars so the preview count matches the exact number of files created in each destination folder.
+- **Singular/Plural Polish:** Fixed `"1 files"` → `"1 file"` in both the source and simulated target panes.
+
+---
+
 ### How to Upgrade
 
 1. Open DuckSort → Preferences → check for updates (or download from GitHub Releases).
