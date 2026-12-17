@@ -16,7 +16,7 @@ struct XMPEditor {
         let subjects = Set(document.descriptions.map { $0.attributes["rdf:about"]?.value ?? "" })
         guard subjects.count == 1, document.descriptions.allSatisfy({
             $0.attributes["rdf:nodeID"] == nil && $0.attributes["rdf:ID"] == nil
-        }) else { throw SidecarError.notXMP(url) }
+        }) else { throw SidecarError.unsupportedXMP(url, reason: "uses multiple or non-standard RDF descriptions") }
     }
 
     private var owner: Element { document.descriptions[0] }
@@ -44,7 +44,9 @@ struct XMPEditor {
         let names = name == "xmp:Rating" ? [name, "Rating"] : [name]
         let attrs = document.descriptions.flatMap { node in names.compactMap { node.attributes[$0] } }
         let nodes = names.flatMap { document.elements($0) }
-        guard attrs.count + nodes.count <= 1 else { throw SidecarError.notXMP(url) }
+        guard attrs.count + nodes.count <= 1 else {
+            throw SidecarError.unsupportedXMP(url, reason: "contains duplicate \(name) fields")
+        }
         return (attrs.first, nodes.first)
     }
 
@@ -59,11 +61,15 @@ struct XMPEditor {
             guard attribute.value != value else { return }
             patches.append((value == nil ? attribute.range : attribute.valueRange, value.map(Self.escape) ?? ""))
         } else if let element {
-            guard element.children.isEmpty else { throw SidecarError.notXMP(url) }
+            guard element.children.isEmpty else {
+                throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported \(name) structure")
+            }
             if let value {
                 try setText(value, in: element)
             } else {
-                guard element.attributes.isEmpty else { throw SidecarError.notXMP(url) }
+                guard element.attributes.isEmpty else {
+                    throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported \(name) structure")
+                }
                 patches.append((element.range, ""))
             }
         } else if let value {
@@ -73,7 +79,9 @@ struct XMPEditor {
     }
 
     private mutating func setText(_ text: String, in element: Element) throws {
-        guard element.children.isEmpty else { throw SidecarError.notXMP(url) }
+        guard element.children.isEmpty else {
+            throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported XMP structure")
+        }
         guard element.value != text else { return }
         try setBody(XMPTaggingService.escape(text), in: element)
     }
@@ -84,26 +92,34 @@ struct XMPEditor {
         } else {
             // A scalar containing comments or processing instructions cannot
             // safely be replaced with a single text span.
-            guard !document.bytes[element.body].contains(60) else { throw SidecarError.notXMP(url) }
+            guard !document.bytes[element.body].contains(60) else {
+                throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported XMP structure")
+            }
             patches.append((element.body, body))
         }
     }
 
     mutating func keywords(_ names: Set<String>) throws {
         let (attribute, field) = try field("dc:subject")
-        guard attribute == nil else { throw SidecarError.notXMP(url) }
+        guard attribute == nil else {
+            throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported dc:subject structure")
+        }
         if let field, let bag = field.children.first {
             guard field.children.count == 1, field.value.isEmpty, bag.name == "rdf:Bag", bag.value.isEmpty,
                   bag.children.allSatisfy({ $0.name == "rdf:li" && $0.children.isEmpty }) else {
-                throw SidecarError.notXMP(url)
+                throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported dc:subject structure")
             }
             guard Set(bag.children.map(\.value)) != names else { return }
             if names.isEmpty {
                 guard field.attributes.isEmpty, bag.attributes.isEmpty,
-                      bag.children.allSatisfy({ $0.attributes.isEmpty }) else { throw SidecarError.notXMP(url) }
+                      bag.children.allSatisfy({ $0.attributes.isEmpty }) else {
+                    throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported dc:subject structure")
+                }
             } else {
                 for item in bag.children where !names.contains(item.value) {
-                    guard item.attributes.isEmpty else { throw SidecarError.notXMP(url) }
+                    guard item.attributes.isEmpty else {
+                        throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported dc:subject structure")
+                    }
                     patches.append((item.range, ""))
                 }
                 let additions = names.subtracting(bag.children.map(\.value))
@@ -142,10 +158,12 @@ struct XMPEditor {
         if let element, let alt = element.children.first {
             guard element.children.count == 1, alt.name == "rdf:Alt",
                   alt.children.allSatisfy({ $0.name == "rdf:li" && $0.children.isEmpty }) else {
-                throw SidecarError.notXMP(url)
+                throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported dc:description structure")
             }
             let defaults = alt.children.filter { $0.attributes["xml:lang"]?.value == "x-default" }
-            guard defaults.count <= 1 else { throw SidecarError.notXMP(url) }
+            guard defaults.count <= 1 else {
+                throw SidecarError.unsupportedXMP(url, reason: "contains duplicate default dc:description entries")
+            }
             if let item = defaults.first {
                 if text.isEmpty {
                     patches.append((alt.children.count == 1 ? element.range : item.range, ""))
@@ -186,7 +204,9 @@ struct XMPEditor {
         }
         for node in source.children where node.name != "dc:subject" && node.name != "dc:description" {
             let (attribute, existing) = try field(node.name)
-            guard attribute == nil else { throw SidecarError.notXMP(url) }
+            guard attribute == nil else {
+                throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported \(node.name) structure")
+            }
             // Bind the template's prefixes locally so the source can use
             // different prefixes for the same vocabulary.
             let prefix = String(node.name.prefix { $0 != ":" })
@@ -219,7 +239,9 @@ struct XMPEditor {
         var bytes = document.bytes
         var limit = bytes.count
         for patch in patches.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
-            guard patch.range.upperBound <= limit else { throw SidecarError.notXMP(url) }
+            guard patch.range.upperBound <= limit else {
+                throw SidecarError.unsupportedXMP(url, reason: "uses an unsupported XMP structure")
+            }
             bytes.replaceSubrange(patch.range, with: patch.text.utf8)
             limit = patch.range.lowerBound
         }

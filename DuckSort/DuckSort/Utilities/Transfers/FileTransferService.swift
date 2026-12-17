@@ -64,6 +64,7 @@ struct TransferSummary: Sendable {
     let destinationDirectory: URL
     let sidecarFailures: Int
     let cleanupFailures: [URL]
+    var firstSidecarFailureReason: String? = nil
 }
 
 actor FileTransferService {
@@ -100,6 +101,7 @@ actor FileTransferService {
         let startTime = Date()
         var completedBytes: Int64 = 0
         var sidecarFailures = 0
+        var firstSidecarFailureReason: String? = nil
 
         var resolver = CollisionResolver()
         var jobs: [TransferJob] = []
@@ -128,7 +130,7 @@ actor FileTransferService {
         var movedSources: [URL] = []
         var sidecarFailedSources = Set<URL>()
 
-        try await withThrowingTaskGroup(of: (Int64, Bool, URL, Bool).self) { group in
+        try await withThrowingTaskGroup(of: (Int64, String?, URL, Bool).self) { group in
             var index = 0
             var runningTasks = 0
             while index < jobs.count && runningTasks < limit {
@@ -140,12 +142,13 @@ actor FileTransferService {
                 }
             }
 
-            while let (fileSize, sidecarFailed, sourceURL, didMove) = try await group.next() {
+            while let (fileSize, sidecarFailureReason, sourceURL, didMove) = try await group.next() {
                 runningTasks -= 1
                 transferred += 1
                 completedBytes += fileSize
-                if sidecarFailed {
+                if let sidecarFailureReason {
                     sidecarFailures += 1
+                    if firstSidecarFailureReason == nil { firstSidecarFailureReason = sidecarFailureReason }
                     sidecarFailedSources.insert(sourceURL.standardizedFileURL)
                 }
                 if didMove {
@@ -200,7 +203,8 @@ actor FileTransferService {
             fileCount: transferred,
             destinationDirectory: plan.destinationDirectory,
             sidecarFailures: sidecarFailures,
-            cleanupFailures: cleanupFailures
+            cleanupFailures: cleanupFailures,
+            firstSidecarFailureReason: firstSidecarFailureReason
         )
     }
 
@@ -209,7 +213,7 @@ actor FileTransferService {
         plan: TransferPlan,
         iptc: IPTCMetadata,
         sidecarService: XMPTaggingService
-    ) async throws -> (Int64, Bool, URL, Bool) {
+    ) async throws -> (Int64, String?, URL, Bool) {
         let fm = FileManager.default
         let destinationURL = job.file.destination
         // Reuse the size from the pre-pass; only stat the file if the
@@ -227,7 +231,7 @@ actor FileTransferService {
             }
         }
 
-        var sidecarFailed = false
+        var sidecarFailureReason: String? = nil
         let isMedia = job.mediaSet.contains(job.sourceURL.standardizedFileURL)
         if job.file.writesSidecar {
             let payload = SidecarPayload(
@@ -244,12 +248,13 @@ actor FileTransferService {
                     exclusive: !isSameLocation
                 )
             } catch {
-                sidecarFailed = true
+                sidecarFailureReason = error.localizedDescription
+                AppLogger.transfer.error("Sidecar export failed for \(job.sourceURL.lastPathComponent): \(error.localizedDescription) [\(job.file.sourceSidecar?.path ?? destinationURL.path)]")
             }
         }
 
         let didMoveMedia = plan.operation == .move && !isSameLocation && isMedia
-        return (fileSize, sidecarFailed, job.sourceURL, didMoveMedia)
+        return (fileSize, sidecarFailureReason, job.sourceURL, didMoveMedia)
     }
 
     /// Chunked stat() across every URL. Returns a `[URL: Int64]` map so the

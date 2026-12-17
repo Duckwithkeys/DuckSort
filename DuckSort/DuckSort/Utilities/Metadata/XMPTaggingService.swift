@@ -192,10 +192,15 @@ struct XMPTaggingService: Sendable {
     }
 
     private static func edit(_ document: XMPDocument, at url: URL, change: (inout XMPEditor) throws -> Void) throws {
-        var editor = try XMPEditor(document, at: url)
-        try change(&editor)
-        if let updated = try editor.result() {
-            try updated.write(to: url, atomically: true, encoding: .utf8)
+        do {
+            var editor = try XMPEditor(document, at: url)
+            try change(&editor)
+            if let updated = try editor.result() {
+                try updated.write(to: url, atomically: true, encoding: .utf8)
+            }
+        } catch {
+            AppLogger.metadata.error("\(error.localizedDescription) [\(url.path)]")
+            throw error
         }
     }
 
@@ -267,7 +272,11 @@ struct XMPTaggingService: Sendable {
         guard let content = String(validating: bytes, as: UTF8.self) else {
             throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [NSURLErrorKey: url])
         }
-        guard let document = XMPDocument(content) else { throw SidecarError.notXMP(url) }
+        guard let document = XMPDocument(content) else {
+            let error = SidecarError.notXMP(url)
+            AppLogger.metadata.error("\(error.localizedDescription) [\(url.path)]")
+            throw error
+        }
         return document
     }
 
@@ -507,9 +516,12 @@ enum SidecarError: LocalizedError {
     /// The path exists but is a symlink or other special file, not a
     /// regular file — refused rather than read/written through.
     case notRegularFile(URL)
-    /// The path is a regular file but its content doesn't look like XMP,
+    /// The path is a regular file but its content doesn't parse as XMP,
     /// so a rating/pick/caption update won't echo its bytes back out.
     case notXMP(URL)
+    /// The file parsed as XML/XMP, but contains duplicate or unsupported
+    /// structures that DuckSort refuses to modify safely.
+    case unsupportedXMP(URL, reason: String)
 
     var errorDescription: String? {
         switch self {
@@ -518,7 +530,9 @@ enum SidecarError: LocalizedError {
         case .notRegularFile(let url):
             return "\(url.lastPathComponent) is a symlink or special file, not a sidecar, and was not touched."
         case .notXMP(let url):
-            return "\(url.lastPathComponent) exists but isn't an XMP sidecar, and was not overwritten."
+            return "\(url.lastPathComponent) isn't a valid XMP sidecar and was left untouched."
+        case .unsupportedXMP(let url, let reason):
+            return "\(url.lastPathComponent) was left untouched because it \(reason)."
         }
     }
 }

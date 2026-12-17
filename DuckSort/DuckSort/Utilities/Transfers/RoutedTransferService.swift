@@ -58,6 +58,7 @@ actor RoutedTransferService {
         var totalFiles = 0
         var foldersCreated = 0
         var sidecarFailures = 0
+        var firstSidecarFailureReason: String? = nil
 
         // 0. Compute `destinationFolders` ONCE per photo. Used by phases
         //    1, 3, and 5 below — computing it three times was the dominant
@@ -180,12 +181,13 @@ actor RoutedTransferService {
             }
 
             while let (slot, result) = try await group.next() {
-                let (fileSize, sidecarFailed, sourceURL, dest, copied, warnings) = result
+                let (fileSize, sidecarFailureReason, sourceURL, dest, copied, warnings) = result
                 stampWarnings += warnings
                 processed += 1
                 completedBytes += fileSize
-                if sidecarFailed {
+                if let sidecarFailureReason {
                     sidecarFailures += 1
+                    if firstSidecarFailureReason == nil { firstSidecarFailureReason = sidecarFailureReason }
                     sidecarFailedSources.insert(sourceURL.standardizedFileURL)
                 }
                 if copied {
@@ -248,13 +250,14 @@ actor RoutedTransferService {
             sidecarFailures: sidecarFailures,
             filesLeftInPlace: filesLeftInPlace,
             cleanupFailures: cleanupFailures,
-            stampWarnings: stampWarnings
+            stampWarnings: stampWarnings,
+            firstSidecarFailureReason: firstSidecarFailureReason
         )
     }
 
     // MARK: - Sidecar writing
 
-    private typealias JobResult = (Int64, Bool, URL, URL, Bool, [String])
+    private typealias JobResult = (Int64, String?, URL, URL, Bool, [String])
 
     nonisolated private func executeJob(
         _ job: RoutedJob,
@@ -268,16 +271,16 @@ actor RoutedTransferService {
         let dest = job.file.destination
         let fileSize = (try? fm.attributesOfItem(atPath: job.sourceURL.path)[.size] as? Int64) ?? 0
         guard job.file.resolution != .skip else {
-            return (fileSize, false, job.sourceURL, dest, false, [])
+            return (fileSize, nil, job.sourceURL, dest, false, [])
         }
         if let stamper, job.isMedia {
             try Self.verifyResolvedContainment([dest.deletingLastPathComponent()], under: baseDestination)
             let payload = SidecarPayload(tagNames: job.tagNames, capture: job.metadata, iptc: iptc)
             let warnings = try await stamper.export(job.file, payload: payload)
-            return (fileSize, false, job.sourceURL, dest, true, warnings)
+            return (fileSize, nil, job.sourceURL, dest, true, warnings)
         }
         try fm.copyItem(at: job.sourceURL, to: dest)
-        var sidecarFailed = false
+        var sidecarFailureReason: String? = nil
         if job.file.writesSidecar {
             let payload = SidecarPayload(
                 tagNames: job.tagNames,
@@ -301,11 +304,12 @@ actor RoutedTransferService {
                     exclusive: true
                 )
             } catch {
-                sidecarFailed = true
+                sidecarFailureReason = error.localizedDescription
+                AppLogger.transfer.error("Sidecar export failed for \(job.sourceURL.lastPathComponent): \(error.localizedDescription) [\(job.file.sourceSidecar?.path ?? dest.path)]")
             }
         }
 
-        return (fileSize, sidecarFailed, job.sourceURL, dest, true, [])
+        return (fileSize, sidecarFailureReason, job.sourceURL, dest, true, [])
     }
 
 

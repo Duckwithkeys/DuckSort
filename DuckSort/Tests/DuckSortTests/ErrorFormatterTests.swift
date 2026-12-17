@@ -47,5 +47,9 @@ struct ErrorFormatterTests {
         // Write context
         let wr = ErrorFormatter.format("Destination disk full")
         #expect(wr.suggestion.contains("destination volume"))
+
+        // XMP sidecar context
+        let xmp = ErrorFormatter.format("Could not write 1 XMP sidecar(s): DSCF4544.xmp was left untouched because it contains duplicate xmp:Rating fields.")
+        #expect(xmp.suggestion.contains("duplicate, conflicting, or invalid XML"))
     }
 }

@@ -87,4 +87,5 @@ struct RoutedSummary: Sendable {
     let filesLeftInPlace: Int
     let cleanupFailures: [URL]
     var stampWarnings: [String] = []
+    var firstSidecarFailureReason: String? = nil
 }

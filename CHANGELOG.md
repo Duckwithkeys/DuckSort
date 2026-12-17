@@ -184,6 +184,23 @@ Major data-safety, keyboard workflow, and XMP/Photomator interoperability releas
 
 ---
 
+## [v1.4.1] — 2026-12-16
+
+Diagnostics and test coverage polish release — making strict XMP sidecar errors clear and actionable in both UI banners and the Activity Console.
+
+### 🔍 Clearer XMP Sidecar Errors & Activity Console Logging
+
+- **Specific XMP Validation Reasons:** Added `SidecarError.unsupportedXMP` so when DuckSort refuses to touch a sidecar with duplicate or unsupported XML structures, it explains why (e.g. `"DSCF4544.xmp was left untouched because it contains duplicate xmp:Rating fields."`) instead of reporting a generic `"isn't an XMP sidecar"` error.
+- **Export Failure Reasons:** Copy and Move summaries (`TransferSummary`, `RoutedSummary`) now surface the specific sidecar failure reason in the UI banner instead of only a failure count.
+- **Contextual Recovery Guidance:** Updated `ErrorFormatter` so XMP/sidecar banners point users to inspect the `.xmp` sidecar and check the Activity Console (`⇧⌘C`) instead of generic volume/permission suggestions.
+- **Activity Console Logging:** Logged XMP validation and export sidecar failures with full file paths to `AppLogger.metadata` and `AppLogger.transfer` so every affected sidecar appears in the Activity Console (`⇧⌘C`).
+
+### 🧪 Expanded Full-Family Test Coverage
+
+- Added 9 new test cases across `TransferSafetyTests` and `StampedCopyTests` covering full **RAW + JPEG + `.photo-edit` + `.xmp`** sets for routed/unrouted Copy and Move, Photomator XMP preservation, embedded metadata stamping, and duplicate-field XMP protection (**167 tests across 29 suites**).
+
+---
+
 ### How to Upgrade
 
 1. Open DuckSort → Preferences → check for updates (or download from GitHub Releases).

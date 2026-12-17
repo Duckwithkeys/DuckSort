@@ -2319,7 +2319,11 @@ final class PhotoLibraryViewModel: ObservableObject {
                 if operation == .move {
                     self.scanSourceDirectories(currentSources)
                 }
-                self.reportTransferFailures(sidecars: summary.sidecarFailures, cleanup: summary.cleanupFailures)
+                self.reportTransferFailures(
+                    sidecars: summary.sidecarFailures,
+                    reason: summary.firstSidecarFailureReason,
+                    cleanup: summary.cleanupFailures
+                )
             } catch is CancellationError {
                 self.statusMessage = "Transfer cancelled."
             } catch {
@@ -2331,15 +2335,20 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
     
-    private func reportTransferFailures(sidecars: Int, cleanup: [URL]) {
+    private func reportTransferFailures(sidecars: Int, reason: String?, cleanup: [URL]) {
         var warnings: [String] = []
         if sidecars > 0 {
-            warnings.append("Could not write \(sidecars) XMP sidecar(s). Check the original metadata before removing source files.")
+            if let reason, !reason.isEmpty {
+                warnings.append("Could not write \(sidecars) XMP sidecar(s): \(reason)")
+            } else {
+                warnings.append("Could not write \(sidecars) XMP sidecar(s). Check the original metadata before removing source files.")
+            }
         }
         if let first = cleanup.first {
             warnings.append("DuckSort could not remove \(cleanup.count) source item(s), including \(first.path).")
         }
         guard !warnings.isEmpty else { return }
+        AppLogger.transfer.warning(warnings.joined(separator: " | "))
         statusMessage = "Transfer partially completed."
         errorMessage = warnings.joined(separator: "\n")
     }
@@ -2432,7 +2441,11 @@ final class PhotoLibraryViewModel: ObservableObject {
                 if operation == .moveOriginals {
                     self.scanSourceDirectories(currentSources)
                 }
-                self.reportTransferFailures(sidecars: summary.sidecarFailures, cleanup: summary.cleanupFailures)
+                self.reportTransferFailures(
+                    sidecars: summary.sidecarFailures,
+                    reason: summary.firstSidecarFailureReason,
+                    cleanup: summary.cleanupFailures
+                )
                 if let warning = summary.stampWarnings.first {
                     self.errorMessage = "Copies exported with \(summary.stampWarnings.count) metadata warning(s).\n\(warning)"
                 }

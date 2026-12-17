@@ -236,4 +236,52 @@ struct StampedCopyTests {
             #expect(rows[1] == [rows[0][0], "4", "1", "Travel", "Stamp test", rows[0][5], "-"])
         }
     }
+
+    @Test
+    func stampedCopyWithPhotoEditStampsMediaAndCopiesEditUntouched() async throws {
+        let src = try TempDir.make()
+        let dst = try TempDir.make()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: src); try? fm.removeItem(at: dst) }
+
+        let jpg = src.appendingPathComponent("DSCF4544.jpg")
+        try ImageFixture.writeJPEG(to: jpg, cameraModel: "X-H2S", lensModel: "17-40mm", iso: 2500)
+        let originalJPG = try Data(contentsOf: jpg)
+        let edit = src.appendingPathComponent("DSCF4544.photo-edit")
+        let editBytes = Data("photomator-edit-payload".utf8)
+        try editBytes.write(to: edit)
+        let xmp = src.appendingPathComponent("DSCF4544.xmp")
+        let sourceXML = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+              <xmp:Rating>0</xmp:Rating>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>
+        """
+        try Data(sourceXML.utf8).write(to: xmp)
+
+        var metadata = MetadataSnapshot()
+        metadata.rating = 5
+        metadata.pick = 1
+        let set = PhotoSet(baseName: "DSCF4544", mediaFiles: [jpg], editPath: edit)
+        let item = RoutedPhoto(photoSet: set, metadata: metadata, tags: [CustomTag(name: "Portrait", categoryID: UUID())])
+        let plan = RoutedPlan(operation: .copyOriginals, baseDestination: dst, rule: [], photos: [item], embedMetadata: true)
+
+        let summary = try await RoutedTransferService(stampingRoot: runtime).execute(plan, categoryNameProvider: { _ in nil })
+        #expect(summary.sidecarFailures == 0)
+        #expect(summary.fileCount == 2)
+
+        let copiedJPG = dst.appendingPathComponent("DSCF4544.jpg")
+        let copiedEdit = dst.appendingPathComponent("DSCF4544.photo-edit")
+        let copiedXMP = dst.appendingPathComponent("DSCF4544.xmp")
+        #expect(MetadataReader().metadata(for: copiedJPG).rating == 5)
+        #expect(try Data(contentsOf: copiedEdit) == editBytes)
+        #expect(try String(contentsOf: copiedXMP, encoding: .utf8).contains("<xmp:Rating>5</xmp:Rating>"))
+        // Source files remain untouched.
+        #expect(try Data(contentsOf: jpg) == originalJPG)
+        #expect(try Data(contentsOf: edit) == editBytes)
+        #expect(try String(contentsOf: xmp, encoding: .utf8) == sourceXML)
+    }
 }

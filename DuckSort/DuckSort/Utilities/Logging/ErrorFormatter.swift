@@ -50,7 +50,9 @@ struct ErrorFormatter {
         let msgLower = clean.lowercased()
         let suggestion: String
 
-        if msgLower.contains("permission") || msgLower.contains("denied") || msgLower.contains("privilege") || msgLower.contains("access") {
+        if msgLower.contains("xmp") || msgLower.contains("sidecar") {
+            suggestion = "Inspect the .xmp sidecar for duplicate, conflicting, or invalid XML fields (see Activity Console ⇧⌘C), or remove it to let DuckSort create a fresh one."
+        } else if msgLower.contains("permission") || msgLower.contains("denied") || msgLower.contains("privilege") || msgLower.contains("access") {
             suggestion = "Verify folder read/write privileges in macOS System Settings → Privacy & Security → Files and Folders."
         } else if msgLower.contains("decode") || msgLower.contains("corrupt") || msgLower.contains("unsupported") || msgLower.contains("load") || msgLower.contains("format") {
             suggestion = "Ensure the image file is not corrupt, is in a supported format (.jpg, .heic, or RAW), and is readable."

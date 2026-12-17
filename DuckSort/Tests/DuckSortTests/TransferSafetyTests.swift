@@ -116,4 +116,165 @@ struct TransferSafetyTests {
         #expect(message.contains("image.jpg"))
         #expect(message.contains("could not remove"))
     }
+
+    @Test(arguments: [true, false], [false, true])
+    func fullFamilyWithPhotoEditAndPhotomatorXMP(routed: Bool, move: Bool) async throws {
+        let root = try TempDir.make()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let src = root.appendingPathComponent("src")
+        let dst = root.appendingPathComponent("dst")
+        try fm.createDirectory(at: src, withIntermediateDirectories: false)
+        try fm.createDirectory(at: dst, withIntermediateDirectories: false)
+
+        let jpg = src.appendingPathComponent("DSCF4544.jpg")
+        try ImageFixture.writeJPEG(to: jpg, cameraModel: "X-H2S", lensModel: "17-40mm", iso: 2500)
+        let raf = src.appendingPathComponent("DSCF4544.raf")
+        let rafBytes = Data("fujifilm-raw-bytes".utf8)
+        try rafBytes.write(to: raf)
+        let edit = src.appendingPathComponent("DSCF4544.photo-edit")
+        let editBytes = Data("photomator-edit-sidecar".utf8)
+        try editBytes.write(to: edit)
+        let xmp = src.appendingPathComponent("DSCF4544.xmp")
+        let sourceXML = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 6.0.0">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about=""
+              xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+              xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+              xmlns:aux="http://ns.adobe.com/exif/1.0/aux/">
+              <aux:Lens>17.0-40.0 mm f/1.8</aux:Lens>
+              <xmp:Rating>0</xmp:Rating>
+              <xmpDM:good>True</xmpDM:good>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>
+        """
+        try Data(sourceXML.utf8).write(to: xmp)
+
+        let set = PhotoSet(baseName: "DSCF4544", mediaFiles: [jpg, raf], editPath: edit)
+        var metadata = MetadataSnapshot()
+        metadata.rating = 5
+        metadata.pick = 1
+
+        if routed {
+            let item = RoutedPhoto(photoSet: set, metadata: metadata, tags: [CustomTag(name: "Keep", categoryID: UUID())])
+            let plan = RoutedPlan(
+                operation: move ? .moveOriginals : .copyOriginals,
+                baseDestination: dst,
+                rule: [],
+                photos: [item]
+            )
+            let summary = try await RoutedTransferService().execute(plan, categoryNameProvider: { _ in nil })
+            #expect(summary.sidecarFailures == 0)
+            #expect(summary.fileCount == 3)
+        } else {
+            let plan = TransferPlan(
+                operation: move ? .move : .copy,
+                destinationDirectory: dst,
+                photoSets: [set],
+                tagNames: [set.id: ["Keep"]],
+                metadata: [set.id: metadata]
+            )
+            let summary = try await FileTransferService().execute(plan)
+            #expect(summary.sidecarFailures == 0)
+            #expect(summary.fileCount == 3)
+        }
+
+        #expect(fm.fileExists(atPath: dst.appendingPathComponent("DSCF4544.jpg").path))
+        #expect(try Data(contentsOf: dst.appendingPathComponent("DSCF4544.raf")) == rafBytes)
+        #expect(try Data(contentsOf: dst.appendingPathComponent("DSCF4544.photo-edit")) == editBytes)
+        let exportedXMP = try String(contentsOf: dst.appendingPathComponent("DSCF4544.xmp"), encoding: .utf8)
+        #expect(exportedXMP.contains("<xmp:Rating>5</xmp:Rating>"))
+        #expect(exportedXMP.contains("<xmpDM:good>True</xmpDM:good>"))
+        #expect(exportedXMP.contains("<aux:Lens>17.0-40.0 mm f/1.8</aux:Lens>"))
+        #expect(exportedXMP.contains("<rdf:li>Keep</rdf:li>"))
+
+        if move {
+            #expect(!fm.fileExists(atPath: jpg.path))
+            #expect(!fm.fileExists(atPath: raf.path))
+            #expect(!fm.fileExists(atPath: edit.path))
+            #expect(!fm.fileExists(atPath: xmp.path))
+        } else {
+            #expect(fm.fileExists(atPath: jpg.path))
+            #expect(fm.fileExists(atPath: raf.path))
+            #expect(fm.fileExists(atPath: edit.path))
+            #expect(try String(contentsOf: xmp, encoding: .utf8) == sourceXML)
+        }
+    }
+
+    @Test(arguments: [true, false], [false, true])
+    func fullFamilyWithDuplicateXMPFieldsPreservesOriginalAndReportsReason(routed: Bool, move: Bool) async throws {
+        let root = try TempDir.make()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let src = root.appendingPathComponent("src")
+        let dst = root.appendingPathComponent("dst")
+        try fm.createDirectory(at: src, withIntermediateDirectories: false)
+        try fm.createDirectory(at: dst, withIntermediateDirectories: false)
+
+        let jpg = src.appendingPathComponent("DSCF4544.jpg")
+        try ImageFixture.writeJPEG(to: jpg, cameraModel: "X-H2S", lensModel: "17-40mm", iso: 2500)
+        let raf = src.appendingPathComponent("DSCF4544.raf")
+        try Data("raw".utf8).write(to: raf)
+        let edit = src.appendingPathComponent("DSCF4544.photo-edit")
+        try Data("edit".utf8).write(to: edit)
+        let xmp = src.appendingPathComponent("DSCF4544.xmp")
+        let duplicateXML = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="0">
+              <xmp:Rating>0</xmp:Rating>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>
+        """
+        try Data(duplicateXML.utf8).write(to: xmp)
+
+        let set = PhotoSet(baseName: "DSCF4544", mediaFiles: [jpg, raf], editPath: edit)
+
+        // Direct rating edit must refuse and report the duplicate field.
+        do {
+            try XMPTaggingService().updatePermanentTags(rating: 5, pick: 1, for: set)
+            Issue.record("Expected SidecarError.unsupportedXMP to be thrown")
+        } catch let error as SidecarError {
+            #expect(error.localizedDescription.contains("contains duplicate xmp:Rating fields"))
+        }
+        #expect(try String(contentsOf: xmp, encoding: .utf8) == duplicateXML)
+
+        var metadata = MetadataSnapshot()
+        metadata.rating = 5
+        let failureReason: String?
+        if routed {
+            let item = RoutedPhoto(photoSet: set, metadata: metadata, tags: [])
+            let plan = RoutedPlan(
+                operation: move ? .moveOriginals : .copyOriginals,
+                baseDestination: dst,
+                rule: [],
+                photos: [item]
+            )
+            let summary = try await RoutedTransferService().execute(plan, categoryNameProvider: { _ in nil })
+            #expect(summary.sidecarFailures == 1)
+            failureReason = summary.firstSidecarFailureReason
+        } else {
+            let plan = TransferPlan(
+                operation: move ? .move : .copy,
+                destinationDirectory: dst,
+                photoSets: [set],
+                tagNames: [:],
+                metadata: [set.id: metadata]
+            )
+            let summary = try await FileTransferService().execute(plan)
+            #expect(summary.sidecarFailures == 1)
+            failureReason = summary.firstSidecarFailureReason
+        }
+
+        let reason = try #require(failureReason)
+        #expect(reason.contains("contains duplicate"))
+        // Source XMP must remain untouched even on Move.
+        #expect(try String(contentsOf: xmp, encoding: .utf8) == duplicateXML)
+        #expect(fm.fileExists(atPath: dst.appendingPathComponent("DSCF4544.jpg").path))
+        #expect(fm.fileExists(atPath: dst.appendingPathComponent("DSCF4544.raf").path))
+        #expect(fm.fileExists(atPath: dst.appendingPathComponent("DSCF4544.photo-edit").path))
+    }
 }
