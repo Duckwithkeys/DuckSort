@@ -246,6 +246,27 @@ Tag color polish release — newly scanned/discovered people and tags now get ra
 
 ---
 
+## [v2.0.0] — 2026-12-19
+
+Major release introducing local on-device **People** face review, recognition, selective XMP tagging, and on-demand verified model downloads — plus sidebar and workflow polish.
+
+### 👤 Local People Workspace & Face Recognition (PR #11)
+
+- **On-Device Face Detection & Recognition:** Apple Vision scans first, then YuNet 1280 checks for additional faces; AuraFace generates local embeddings for recognition across shoots. All analysis runs locally on your Mac.
+- **Review & Grouping:** Review similar faces together in the resizable **Similar Faces** sheet, save unnamed groups, inspect close-ups, filter photos with unconfirmed faces, and rename or merge confirmed people independently of photo keywords.
+- **Selective XMP Tagging with Live Progress:** Apply confirmed names to checked photos from the **Apply Confirmed Tags** sheet with a live progress bar (`completed / total`), preview, and batch undo. Confirmed people tags always land in the **People** category (creating it if needed). Press `P` to apply suggestions to the focused photo.
+- **On-Demand Model Downloads:** Download `YuNet 1280` + `AuraFace` directly from the People window or Settings (`people-models-v1` release). DuckSort verifies SHA-256 hashes for both archives and extracted `.mlmodelc` bundles, stores models by content hash, and reuses them offline with automatic corruption repair.
+- **Shareable Face Examples:** Export and import confirmed face examples as compressed `.json.zst` files (kept separate from public releases).
+
+### ✨ Workflow & UI Polish
+
+- **Sidebar Tag Search & A–Z Sorting:** Added a quick search button right next to **Clear** in the sidebar tag bar (`Search tags…`) with auto-expanding matches, and sorted all tags alphabetically within each category.
+- **Thumbnail Loading Indicator:** Photo tiles now display a subtle spinning `ProgressView` while thumbnails are decoding, disappearing as soon as cached or EXIF previews arrive.
+- **Resizable Similar Faces Sheet:** Drag any edge or corner of **Similar Faces** to scale it larger (with a `740 × 520` minimum size constraint).
+- **Verified Test Suite:** All **239 tests across 34 suites** passing.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).

@@ -35,6 +35,8 @@ struct ConfirmedTags: View {
     @State private var preview: ConfirmedTagPreview
     @State private var photos: [PhotoSet]
     @State private var saving = false
+    @State private var progressCompleted = 0
+    @State private var progressTotal = 0
     @State private var result: PhotoLibraryViewModel.PeopleApplyResult?
     @Environment(\.dismiss) private var dismiss
 
@@ -181,12 +183,33 @@ struct ConfirmedTags: View {
             .keyboardShortcut(.cancelAction)
             .disabled(saving)
 
+            if saving {
+                HStack(spacing: Theme.Space.s8) {
+                    ProgressView(
+                        value: Double(progressCompleted),
+                        total: Double(max(progressTotal, 1))
+                    )
+                    .progressViewStyle(.linear)
+                    .frame(maxWidth: 200)
+
+                    Text("\(progressCompleted) / \(progressTotal)")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.Color.textSecondary)
+                        .monospacedDigit()
+                }
+            }
+
             Spacer()
 
             Button(saving ? "Applying…" : "Apply to \(selected.count) \(selected.count == 1 ? "Photo" : "Photos")") {
                 saving = true
+                progressCompleted = 0
+                progressTotal = selected.count
                 Task {
-                    result = await library.applyConfirmedTags(plan, selected: selected)
+                    result = await library.applyConfirmedTags(plan, selected: selected) { completed, total in
+                        progressCompleted = completed
+                        progressTotal = total
+                    }
                     saving = false
                 }
             }
@@ -340,7 +363,15 @@ struct SimilarFaces: View {
         } footer: {
             EmptyView()
         }
-        .frame(minWidth: 740, idealWidth: 840, minHeight: 520, idealHeight: 620)
+        .frame(
+            minWidth: 740,
+            idealWidth: 840,
+            maxWidth: .infinity,
+            minHeight: 520,
+            idealHeight: 620,
+            maxHeight: .infinity
+        )
+        .background(ResizableSheetWindowAccessor(minSize: NSSize(width: 740, height: 520)))
         .tint(preferences.customAccent.color)
         .task(id: refresh) {
             var lookup: [UUID: (ReviewFace, URL)] = [:]
@@ -1117,5 +1148,112 @@ private struct PeopleSheetScaffold<Header: View, Content: View, Footer: View>: V
             }
         }
         .background(Theme.Color.background)
+    }
+}
+
+private struct ResizableSheetWindowAccessor: NSViewRepresentable {
+    let minSize: NSSize
+
+    func makeNSView(context: Context) -> NSView {
+        let view = WindowObservingView()
+        view.minSize = minSize
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let view = nsView as? WindowObservingView {
+            view.minSize = minSize
+            view.configureWindow()
+        }
+    }
+
+    private final class WindowObservingView: NSView {
+        var minSize: NSSize = NSSize(width: 740, height: 520)
+        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+
+        deinit {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeObservers()
+            attachIfSheet()
+            DispatchQueue.main.async { [weak self] in
+                self?.attachIfSheet()
+            }
+        }
+
+        private func isSheetWindow(_ window: NSWindow) -> Bool {
+            window.isSheet || window.sheetParent != nil
+        }
+
+        private func attachIfSheet() {
+            guard let window, isSheetWindow(window) else { return }
+            configureWindow()
+            guard observers.isEmpty else { return }
+            let center = NotificationCenter.default
+            observers = [
+                center.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.configureWindow()
+                    }
+                },
+                center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.configureWindow()
+                    }
+                },
+                center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.enforceMinimumSize()
+                    }
+                }
+            ]
+        }
+
+        private func removeObservers() {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+        }
+
+        func configureWindow() {
+            guard let window, isSheetWindow(window) else { return }
+            if !window.styleMask.contains(.resizable) {
+                window.styleMask.insert(.resizable)
+            }
+            window.contentMinSize = minSize
+            window.minSize = minSize
+            window.maxSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            window.contentMaxSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+        }
+
+        private func enforceMinimumSize() {
+            guard let window, isSheetWindow(window) else { return }
+            configureWindow()
+            var frame = window.frame
+            var needsAdjust = false
+            if frame.size.width < minSize.width {
+                frame.size.width = minSize.width
+                needsAdjust = true
+            }
+            if frame.size.height < minSize.height {
+                frame.size.height = minSize.height
+                needsAdjust = true
+            }
+            if needsAdjust {
+                window.setFrame(frame, display: true)
+            }
+        }
     }
 }

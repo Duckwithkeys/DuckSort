@@ -37,6 +37,7 @@ struct ThumbnailView: View {
     var body: some View {
         let bucketed = ThumbnailService.bucketSize(for: size)
         let displayedImage = loader.url == url ? loader.image : nil
+        let showSpinner = displayedImage == nil && url != nil && (loader.url != url || loader.isLoading)
 
         Color.clear
             .overlay {
@@ -58,6 +59,10 @@ struct ThumbnailView: View {
                         Image(nsImage: image)
                             .resizable()
                             .aspectRatio(contentMode: contentMode)
+                    } else if showSpinner {
+                        ProgressView()
+                            .controlSize(.small)
+                            .opacity(0.75)
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
@@ -65,8 +70,17 @@ struct ThumbnailView: View {
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
             loader.image = nil
             loader.url = url
-            guard let url,
-                  let source = await ThumbnailService.shared.source(for: url),
+            guard let url else {
+                loader.isLoading = false
+                return
+            }
+            loader.isLoading = true
+            defer {
+                if loader.url == url {
+                    loader.isLoading = false
+                }
+            }
+            guard let source = await ThumbnailService.shared.source(for: url),
                   !Task.isCancelled else { return }
             if let hit = ThumbnailCache.global.image(for: source, size: bucketed) {
                 loader.image = hit
@@ -115,6 +129,7 @@ private struct ThumbnailTaskKey: Equatable {
 final class ThumbnailLoader: ObservableObject {
     var url: URL?
     @Published var image: NSImage?
+    @Published var isLoading: Bool = false
 }
 
 // MARK: - Service

@@ -10,6 +10,9 @@ struct SidebarView: View {
     @ObservedObject private var preferences = UserPreferences.shared
     @State private var expandedFolderPaths: Set<String> = []
     @State private var isTagsExpanded: Bool = false
+    @State private var isSearchingTags: Bool = false
+    @State private var tagSearchQuery: String = ""
+    @FocusState private var isTagSearchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,6 +23,19 @@ struct SidebarView: View {
                 count: viewModel.selectedTagFilters.count,
                 isEmpty: viewModel.selectedTagFilters.isEmpty,
                 isExpanded: $isTagsExpanded,
+                isSearching: isSearchingTags || !tagSearchQuery.isEmpty,
+                onToggleSearch: {
+                    withAnimation(.smooth(duration: 0.15)) {
+                        if isSearchingTags {
+                            tagSearchQuery = ""
+                            isSearchingTags = false
+                            isTagSearchFocused = false
+                        } else {
+                            isSearchingTags = true
+                            isTagSearchFocused = true
+                        }
+                    }
+                },
                 onClear: {
                     withAnimation(.smooth(duration: 0.15)) {
                         viewModel.selectedTagFilters.removeAll()
@@ -28,7 +44,47 @@ struct SidebarView: View {
             )
             .padding(.horizontal, 12)
             .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.bottom, isSearchingTags ? 4 : 6)
+
+            if isSearchingTags {
+                HStack(spacing: Theme.Space.s6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.Color.textTertiary)
+                    TextField("Search tags…", text: $tagSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(Theme.Font.caption)
+                        .focused($isTagSearchFocused)
+                        .onExitCommand {
+                            withAnimation(.smooth(duration: 0.15)) {
+                                tagSearchQuery = ""
+                                isSearchingTags = false
+                                isTagSearchFocused = false
+                            }
+                        }
+                    if !tagSearchQuery.isEmpty {
+                        Button {
+                            tagSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(Theme.Color.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear tag search")
+                    }
+                }
+                .padding(.horizontal, Theme.Space.s8)
+                .padding(.vertical, 5)
+                .background(Theme.Color.surfaceRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.m)
+                        .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
 
             List {
                 if isTagsExpanded {
@@ -36,7 +92,7 @@ struct SidebarView: View {
                 }
                 LibrarySectionView(viewModel: viewModel)
                 SourcesSectionView(viewModel: viewModel, expandedFolderPaths: $expandedFolderPaths)
-                TagsSectionView(viewModel: viewModel)
+                TagsSectionView(viewModel: viewModel, searchQuery: tagSearchQuery)
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
@@ -101,35 +157,60 @@ struct SourcesSectionView: View {
 
 struct TagsSectionView: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
+    var searchQuery: String = ""
     @State private var hoveredTagID: UUID? = nil
     @State private var expandedCategoryIDs: Set<UUID>
     @State private var hoveredCategoryID: UUID? = nil
     @State private var isStatusExpanded: Bool = true
 
-    init(viewModel: PhotoLibraryViewModel) {
+    init(viewModel: PhotoLibraryViewModel, searchQuery: String = "") {
         self.viewModel = viewModel
+        self.searchQuery = searchQuery
         // Expanding categories on appear reenters AppKit's initial row layout.
         _expandedCategoryIDs = State(initialValue: Set(viewModel.tagStore.categories.map(\.id)))
     }
 
+    private var trimmedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func filteredSortedTags(in categoryID: UUID) -> [CustomTag] {
+        let sorted = viewModel.tagStore.tags(in: categoryID).sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        guard !trimmedQuery.isEmpty else { return sorted }
+        return sorted.filter { $0.name.localizedCaseInsensitiveContains(trimmedQuery) }
+    }
+
     var body: some View {
+        let isSearching = !trimmedQuery.isEmpty
         Section("Tags") {
             // Permanent built-in status & ratings category
-            PermanentStatusCategoryView(
-                viewModel: viewModel,
-                isExpanded: $isStatusExpanded
-            )
+            if !isSearching {
+                PermanentStatusCategoryView(
+                    viewModel: viewModel,
+                    isExpanded: $isStatusExpanded
+                )
+            }
 
             if viewModel.tagStore.tags.isEmpty {
                 Text("No custom tags")
                     .font(Theme.Font.caption)
                     .foregroundStyle(Theme.Color.textTertiary)
             } else {
-                ForEach(viewModel.tagStore.categories) { category in
-                    let tagsInCategory = viewModel.tagStore.tags(in: category.id)
-                    if !tagsInCategory.isEmpty {
+                let categoriesWithMatches = viewModel.tagStore.categories.compactMap { category -> (TagCategory, [CustomTag])? in
+                    let matches = filteredSortedTags(in: category.id)
+                    return matches.isEmpty ? nil : (category, matches)
+                }
+
+                if isSearching && categoriesWithMatches.isEmpty {
+                    Text("No matching tags")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.Color.textTertiary)
+                } else {
+                    ForEach(categoriesWithMatches, id: \.0.id) { category, tagsInCategory in
                         let isExpandedBinding = Binding<Bool>(
-                            get: { expandedCategoryIDs.contains(category.id) },
+                            get: { isSearching || expandedCategoryIDs.contains(category.id) },
                             set: { isExpanded in
                                 if isExpanded {
                                     expandedCategoryIDs.insert(category.id)
@@ -945,8 +1026,11 @@ struct ActiveTagsBar: View {
     let count: Int
     let isEmpty: Bool
     @Binding var isExpanded: Bool
+    var isSearching: Bool = false
+    var onToggleSearch: () -> Void = {}
     let onClear: () -> Void
     @State private var isHovered = false
+    @State private var isSearchHovered = false
 
     var body: some View {
         HStack(spacing: Theme.Space.s6) {
@@ -976,6 +1060,23 @@ struct ActiveTagsBar: View {
             }
 
             Spacer(minLength: Theme.Space.s4)
+
+            Button(action: onToggleSearch) {
+                Image(systemName: "magnifyingglass")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(isSearching ? Theme.Color.accent : Theme.Color.textSecondary)
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.vertical, Theme.Space.s2)
+                    .background(
+                        (isSearchHovered || isSearching)
+                            ? Theme.Color.rowSelectedFill
+                            : Color.clear,
+                        in: RoundedRectangle(cornerRadius: Theme.Radius.s)
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { isSearchHovered = $0 }
+            .help(isSearching ? "Close tag search" : "Search tags")
 
             Button(action: onClear) {
                 Text("Clear")

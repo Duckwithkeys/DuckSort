@@ -2128,23 +2128,26 @@ final class PhotoLibraryViewModel: ObservableObject {
         Set((peopleReview.faces[id] ?? []).compactMap { peopleReview.confirmed[$0.id] })
     }
 
-    func applyConfirmedTags(_ plan: [UUID: Set<String>], selected: Set<UUID>) async -> PeopleApplyResult {
-        await applyPeopleKeywords(plan, selected: selected, requireConfirmation: true)
+    func applyConfirmedTags(_ plan: [UUID: Set<String>], selected: Set<UUID>,
+                            onProgress: (@MainActor (Int, Int) -> Void)? = nil) async -> PeopleApplyResult {
+        await applyPeopleKeywords(plan, selected: selected, requireConfirmation: true, onProgress: onProgress)
     }
 
     /// Never expand the caller's explicit targets to the current grid selection.
     func applyPeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>,
-                             requireConfirmation: Bool = false) async -> PeopleApplyResult {
+                             requireConfirmation: Bool = false,
+                             onProgress: (@MainActor (Int, Int) -> Void)? = nil) async -> PeopleApplyResult {
         guard !isApplyingPeople else {
             return PeopleApplyResult(failures: Dictionary(uniqueKeysWithValues: selected.map {
                 ($0, "People tags are already being saved. Try again when the save finishes.")
             }))
         }
-        return await enqueuePeopleKeywords(names, selected: selected, requireConfirmation: requireConfirmation).value
+        return await enqueuePeopleKeywords(names, selected: selected, requireConfirmation: requireConfirmation, onProgress: onProgress).value
     }
 
     private func enqueuePeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>,
-                                       requireConfirmation: Bool) -> Task<PeopleApplyResult, Never> {
+                                       requireConfirmation: Bool,
+                                       onProgress: (@MainActor (Int, Int) -> Void)? = nil) -> Task<PeopleApplyResult, Never> {
         // Ordinary edits snapshot keywords immediately. Keep them out until the
         // sidecars, in-memory tags and undo entry all describe the same change.
         isApplyingPeople = true
@@ -2154,7 +2157,14 @@ final class PhotoLibraryViewModel: ObservableObject {
             await previous?.value
             var result = PeopleApplyResult()
             var before: [CullingState] = []
+            let total = selected.count
+            var processed = 0
+            onProgress?(0, total)
             for id in selected {
+                defer {
+                    processed += 1
+                    onProgress?(processed, total)
+                }
                 guard let requested = names[id], !requested.isEmpty else { continue }
                 if requireConfirmation && !requested.isSubset(of: confirmedNames(for: id)) {
                     result.failures[id] = "Face confirmations changed. Review this photo again."
@@ -2190,12 +2200,15 @@ final class PhotoLibraryViewModel: ObservableObject {
                 }
                 before += captureState(for: [id])
                 var tags = tagStore.assignedTagIDs(for: id)
+                let people = tagStore.categories.first { $0.name.lowercased() == "people" }
+                    ?? tagStore.addCategory(name: "People")
                 for name in additions {
-                    if let tag = tagStore.tags.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                    if let tag = tagStore.tags.first(where: {
+                        $0.categoryID == people.id
+                            && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+                    }) {
                         tags.insert(tag.id)
                     } else {
-                        let people = tagStore.categories.first { $0.name.lowercased() == "people" }
-                            ?? tagStore.addCategory(name: "People")
                         tags.insert(tagStore.addTag(name: name, categoryID: people.id).id)
                     }
                 }
