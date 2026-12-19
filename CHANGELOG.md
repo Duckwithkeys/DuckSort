@@ -267,6 +267,17 @@ Major release introducing local on-device **People** face review, recognition, s
 
 ---
 
+## [v2.0.1] — 2026-12-19
+
+Quick follow-up release adding sidebar tag reorganization and refreshed onboarding.
+
+### ✨ Improvements
+
+- **Move Tags Between Categories:** Right-click any tag in the sidebar and choose **Move to Category** to move it between categories (or create a new **People** category on the fly if one doesn't exist yet).
+- **Updated Welcome Guide:** Highlights local on-device **People** face recognition (`⇧P`) and reflects the updated `P` shortcut for applying People tags.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
