@@ -61,6 +61,8 @@ final class FloatingWindowManager: ObservableObject {
     private var settingsNavigationModel: SettingsNavigationModel?
     private var settingsToolbarDelegate: SettingsToolbarDelegate?
     private var logConsoleController: NSWindowController?
+    static let peopleWindowID = NSUserInterfaceItemIdentifier("DuckSort.People")
+    private var peopleWindows: [ObjectIdentifier: NSWindowController] = [:]
 
     private init() {}
 
@@ -131,6 +133,29 @@ final class FloatingWindowManager: ObservableObject {
         NSApp.activate()
     }
 
+    func showPeople(viewModel: PhotoLibraryViewModel, photoID: UUID? = nil) {
+        if let photoID { viewModel.peopleReview.inspect(photoID) }
+        let key = ObjectIdentifier(viewModel)
+        if let existing = peopleWindows[key] {
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let content = PeopleWorkspace(library: viewModel, review: viewModel.peopleReview, tags: viewModel.tagStore)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: content))
+        window.identifier = Self.peopleWindowID
+        window.title = "People"
+        window.styleMask.insert([.resizable, .miniaturizable])
+        window.setContentSize(NSSize(width: 1120, height: 740))
+        window.center()
+        let delegate = PanelDelegate { [weak self] in self?.peopleWindows[key] = nil }
+        window.delegate = delegate
+        window.setAssociatedDelegate(delegate)
+        let controller = NSWindowController(window: window)
+        peopleWindows[key] = controller
+        controller.showWindow(nil)
+    }
+
     func showLogConsole() {
         if let controller = logConsoleController {
             controller.showWindow(nil)
@@ -168,6 +193,7 @@ final class FloatingWindowManager: ObservableObject {
     }
 
     func closeAll() {
+        for controller in Array(peopleWindows.values) { controller.close() }
         settingsController?.close()
         logConsoleController?.close()
     }

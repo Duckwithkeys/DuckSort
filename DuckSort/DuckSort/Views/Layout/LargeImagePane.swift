@@ -120,6 +120,8 @@ struct LargeImagePane: View {
                             }
                         }
                         .contextMenu {
+                            PhotoPeopleActions(photoID: photoSet.id)
+                            Divider()
                             Button("Reveal in Finder") {
                                 if let url = photoSet.preferredPreviewURL {
                                     NSWorkspace.shared.activateFileViewerSelecting([url])

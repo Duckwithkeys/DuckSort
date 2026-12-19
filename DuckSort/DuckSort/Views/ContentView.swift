@@ -7,7 +7,21 @@ import SwiftUI
 import AppKit
 
 struct ContentView: View {
-    @StateObject private var viewModel = PhotoLibraryViewModel()
+    @StateObject private var viewModel = ContentView.makeLibrary()
+
+    private static func makeLibrary() -> PhotoLibraryViewModel {
+        #if DEBUG
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        if let path = ProcessInfo.processInfo.environment["DUCKSORT_PREVIEW_LIBRARY"]
+            ?? (arguments["DUCKSORT_PREVIEW_LIBRARY"] as? String) {
+            let root = URL(fileURLWithPath: path, isDirectory: true)
+            return PhotoLibraryViewModel(
+                tagStore: TagStore(storeURL: root.appendingPathComponent("tags.json")),
+                packLibrary: TagPackLibrary(storeURL: root.appendingPathComponent("tag-packs.json")))
+        }
+        #endif
+        return PhotoLibraryViewModel()
+    }
     @ObservedObject private var preferences = UserPreferences.shared
     @AppStorage("gridThumbnailWidth") private var gridItemWidth: Double = 180
     @State private var showOnboarding: Bool = false
@@ -26,6 +40,8 @@ struct ContentView: View {
         }
         .tint(preferences.customAccent.color)
         .background(WindowConfigurator())
+        .background(PeopleAnalysis(library: viewModel))
+        .focusedSceneObject(viewModel)
         .frame(minWidth: 920, minHeight: 640)
         .navigationTitle("")
         .toolbar { mainToolbar }
@@ -45,6 +61,7 @@ struct ContentView: View {
                 .zIndex(100)
             }
         }
+        .environmentObject(viewModel)
         .animation(.spring(response: 0.25, dampingFraction: 1.0), value: showOnboarding)
         .animation(.smooth, value: viewModel.isLargeImageViewerOpen)
         .sheet(item: $viewModel.pendingRoutedPlan) { plan in
@@ -228,6 +245,13 @@ struct ContentView: View {
 
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
+                    FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+                } label: {
+                    Label("People", systemImage: "person.2")
+                }
+                .help("Review faces and apply names to checked photos")
+
+                Button {
                     showInsights = true
                 } label: {
                     Label("Insights", systemImage: "chart.bar.xaxis")
@@ -332,7 +356,8 @@ struct PhotoKeyboardShortcuts {
         guard let keyWindow = NSApp.keyWindow else { return false }
         // Ignore key events when a floating panel, secondary window (Settings / Console),
         // or modal sheet (Pre-Flight / Insights / Onboarding) is active.
-        if keyWindow.isFloatingPanel
+        if keyWindow.identifier == FloatingWindowManager.peopleWindowID
+            || keyWindow.isFloatingPanel
             || keyWindow.sheetParent != nil
             || keyWindow.attachedSheet != nil
             || keyWindow != NSApp.mainWindow {
@@ -474,6 +499,15 @@ struct PhotoKeyboardShortcuts {
         } else {
             guard modifiers.subtracting(.shift).isEmpty else { return false }
             switch char.lowercased() {
+            case "p":
+                guard let photo = viewModel.currentFocusedPhotoSet else { return false }
+                if event.isARepeat { return true }
+                if modifiers.contains(.shift) {
+                    FloatingWindowManager.shared.showPeople(viewModel: viewModel, photoID: photo.id)
+                } else {
+                    viewModel.applyPeople(to: photo.id, advance: autoAdvance)
+                }
+                return true
             case "s":
                 if let photo = viewModel.currentFocusedPhotoSet {
                     viewModel.toggleSelection(for: photo.id)

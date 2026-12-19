@@ -89,3 +89,25 @@ order. A nearest reference can be unrelated, especially for spectators.
 No Team keyword is used as an identity. To run just the cross-session test
 without group photos, use the filter PeopleBenchmark.crossSession.
 Use PeopleBenchmark.crossSessionAuraFace for AuraFace alone.
+
+### Local People preview
+
+Use a benchmark manifest containing only person keywords and optional Team labels. From the DuckSort package directory, prepare a fresh private folder and launch a separate debug preview build with its own bundle identifier.
+
+```sh
+python3 -B scripts/prepare_people_preview.py .build/sports-test.tsv .build/PeopleSoccer
+cp DuckSort/Info.plist .build/SoccerPreview.plist
+plutil -replace CFBundleIdentifier -string com.oliver.DuckSort.SoccerPreview .build/SoccerPreview.plist
+xcodebuild -scheme DuckSort -destination 'platform=macOS,arch=arm64' -configuration Debug \
+  -derivedDataPath .build/SoccerDerivedData PRODUCT_BUNDLE_IDENTIFIER=com.oliver.DuckSort.SoccerPreview \
+  INFOPLIST_FILE=.build/SoccerPreview.plist CODE_SIGN_IDENTITY=- build
+open -n --env "DUCKSORT_PREVIEW_LIBRARY=$PWD/.build/PeopleSoccer" .build/SoccerDerivedData/Build/Products/Debug/DuckSort.app \
+  --args -hasCompletedOnboarding YES -people.recognizer AuraFace -autoCheckForUpdates NO \
+  -people.modelDirectory "$PWD/.build/PeopleModels" -lastSourceDirectories "(\"$PWD/.build/PeopleSoccer/Photos\")"
+```
+
+The script samples up to 20 JPEG copies per session by default. Use `--per-session` to change the limit. It creates XMP sidecars and a People category in tags.json. Team stays a photo keyword. No faces are confirmed automatically. The debug environment variable isolates tags and tag packs. Keep the manifest, copies and tag files private.
+
+Run `python3 -B scripts/test_people_preview.py` after downloading the NASA fixture above.
+
+For a Fish `rma` restart, pass `-DUCKSORT_PREVIEW_LIBRARY "$PWD/.build/PeopleSoccer"` after `--` along with the other launch arguments. Restarting clears face confirmations.

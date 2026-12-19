@@ -29,6 +29,7 @@ struct DuckSortApp: App {
     @ObservedObject private var windowManager = FloatingWindowManager.shared
     @ObservedObject private var preferences = UserPreferences.shared
     @ObservedObject private var updater = AppUpdateService.shared
+    @FocusedObject private var library: PhotoLibraryViewModel?
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -43,6 +44,23 @@ struct DuckSortApp: App {
         .commands {
             SidebarCommands()
             TextEditingCommands()
+
+            CommandMenu("People") {
+                Button("Open People") {
+                    if let library { windowManager.showPeople(viewModel: library) }
+                }.disabled(library == nil)
+                Divider()
+                Button("Apply People Tags") {
+                    if let library, let photo = library.currentFocusedPhotoSet {
+                        library.applyPeople(to: photo.id, advance: library.speedCullingEnabled)
+                    }
+                }.disabled(library?.currentFocusedPhotoSet == nil)
+                Button("Review Faces in People") {
+                    if let library, let photo = library.currentFocusedPhotoSet {
+                        windowManager.showPeople(viewModel: library, photoID: photo.id)
+                    }
+                }.disabled(library?.currentFocusedPhotoSet == nil)
+            }
 
             CommandMenu("Sort") {
                 ForEach(PhotoLibraryViewModel.SortOption.allCases) { option in

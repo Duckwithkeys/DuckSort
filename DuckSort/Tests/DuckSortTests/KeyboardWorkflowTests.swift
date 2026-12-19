@@ -4,6 +4,43 @@ import Testing
 
 @MainActor
 struct KeyboardWorkflowTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil), arguments: [false, true])
+    func peopleShortcutTargetsFocusOnly(viewer: Bool) async throws {
+        try await withLibrary(viewer: viewer, autoAdvance: true) { keys, photos in
+            let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+            let model = keys.viewModel
+            let url = try #require(photos[0].preferredPreviewURL)
+            let png = try Data(contentsOf: root.appendingPathComponent("astronaut.png"))
+            let bitmap = try #require(NSBitmapImageRep(data: png))
+            let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+            try jpeg.write(to: url)
+            model.setPhotoMetadata(for: photos[0].id, metadata: MetadataSnapshot())
+            model.replaceSelection(with: [photos[1].id])
+            model.focusedPhotoIndex = 0
+            await model.peopleReview.scan([photos[0]], selection: .init(), directory: root.appendingPathComponent("PeopleModels"))
+            let face = try #require(model.peopleReview.faces[photos[0].id]?.first)
+            model.peopleReview.confirm("Alex", for: face)
+            #expect(model.proposedPeople(for: photos[0].id) == ["Alex"])
+            #expect(model.proposedPeople(for: photos[1].id).isEmpty)
+            try keys.press("p", responder: NSTextView(), handled: false)
+            #expect(!model.canUndo)
+            try keys.press("p")
+            await model.peopleApplyTask?.value
+            #expect(model.currentFocusedPhotoSet?.id == photos[1].id)
+            #expect(XMPTaggingService().readSidecarData(from: photos[0]).tags == ["Alex"])
+            #expect(model.proposedPeople(for: photos[0].id).isEmpty)
+            #expect(XMPTaggingService().readSidecarData(from: photos[1]).tags.isEmpty)
+            try keys.press("p")
+            #expect(model.currentFocusedPhotoSet?.id == photos[1].id)
+            model.peopleReview.confirm("Sam", for: face)
+            model.applyPeople(to: photos[0].id)
+            await model.peopleApplyTask?.value
+            #expect(model.currentFocusedPhotoSet?.id == photos[1].id)
+            #expect(Set(XMPTaggingService().readSidecarData(from: photos[0]).tags) == ["Alex", "Sam"])
+            #expect(XMPTaggingService().readSidecarData(from: photos[1]).tags.isEmpty)
+        }
+    }
+
     private func withLibrary(
         viewer: Bool = false, autoAdvance: Bool = false,
         _ check: (PhotoKeyboardShortcuts, [PhotoSet]) async throws -> Void
@@ -252,7 +289,7 @@ private extension PhotoKeyboardShortcuts {
                responder: NSResponder? = nil, handled: Bool = true) throws {
         let codes: [String: UInt16] = [" ": 49, "\r": 36, "escape": 53, "delete": 51, "[": 33, "]": 30,
             "left": 123, "right": 124, "down": 125, "up": 126, "z": 6, "x": 7, "u": 32,
-            "i": 34, "s": 1, "a": 0, "k": 40, "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23]
+            "i": 34, "p": 35, "s": 1, "a": 0, "k": 40, "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23]
         let code = try #require(codes[key.lowercased()])
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
             modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,

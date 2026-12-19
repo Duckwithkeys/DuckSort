@@ -19,6 +19,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     // MARK: - Stores
     
     let tagStore: TagStore
+    lazy var peopleReview = PeopleReview()
     let ruleStore: ExportRuleStore
     let packLibrary: TagPackLibrary
     
@@ -2055,8 +2056,33 @@ final class PhotoLibraryViewModel: ObservableObject {
         var failures: [UUID: String] = [:]
     }
 
-    /// People owns its selection. Library focus, filters and culling selection
-    /// must never expand the set of photos authorized for this operation.
+    private(set) var peopleApplyTask: Task<Void, Never>?
+
+    func proposedPeople(for id: UUID) -> Set<String> {
+        let assigned = Set(tagStore.assignedTags(for: id).map { $0.name.lowercased() })
+        return peopleReview.names(for: id).filter { !assigned.contains($0.lowercased()) }
+    }
+
+    func applyPeople(to id: UUID, advance: Bool = false) {
+        guard peopleApplyTask == nil else { return }
+        let names = proposedPeople(for: id)
+        guard !names.isEmpty else {
+            setStatusMessage("No new People tags. Review faces in People.")
+            return
+        }
+        peopleApplyTask = Task { [self] in
+            defer { peopleApplyTask = nil }
+            let result = await applyPeopleKeywords([id: names], selected: [id])
+            if let failure = result.failures[id] {
+                errorMessage = failure
+            } else if result.changed.contains(id) {
+                setStatusMessage("Added " + names.sorted().joined(separator: ", "))
+                if advance && currentFocusedPhotoSet?.id == id { advanceToNext() }
+            }
+        }
+    }
+
+    /// Never expand the caller's explicit targets to the current grid selection.
     func applyPeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>) async -> PeopleApplyResult {
         let previous = tagTask
         let operation = Task { @MainActor [self] in

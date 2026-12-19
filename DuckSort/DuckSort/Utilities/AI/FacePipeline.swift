@@ -65,8 +65,20 @@ struct FaceEmbedding {
     }
 }
 
+struct FaceDetection {
+    let box: CGRect
+    let points: [CGPoint]
+}
+
+struct ReviewFace: Identifiable, Sendable {
+    let id = UUID()
+    let box: CGRect
+    let aspect: CGFloat
+    let embedding: FaceEmbedding
+}
+
 protocol FaceDetector {
-    func landmarks(in image: CGImage) throws -> [[CGPoint]]
+    func landmarks(in image: CGImage) throws -> [FaceDetection]
 }
 
 protocol FaceRecognizer {
@@ -101,6 +113,10 @@ struct FacePipeline {
     }
 
     func embeddings(at url: URL, requireSingle: Bool = false) throws -> [FaceEmbedding] {
+        try reviewFaces(at: url, requireSingle: requireSingle).map(\.embedding)
+    }
+
+    func reviewFaces(at url: URL, requireSingle: Bool = false) throws -> [ReviewFace] {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -116,9 +132,13 @@ struct FacePipeline {
         else { throw FaceModelError.unreadable }
         let faces = try detector.landmarks(in: image)
         if requireSingle && faces.count > 1 { throw FaceModelError.multipleFaces }
-        return try faces.map { points in
-            let features = try recognizer.features(in: image, landmarks: points)
-            return try FaceEmbedding(selection: selection, values: features)
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        return try faces.map { face in
+            let features = try recognizer.features(in: image, landmarks: face.points)
+            let rect = face.box.intersection(bounds)
+            let box = rect.applying(.init(scaleX: 1 / bounds.width, y: 1 / bounds.height))
+            return ReviewFace(box: box, aspect: bounds.width / bounds.height,
+                              embedding: try FaceEmbedding(selection: selection, values: features))
         }
     }
 }
@@ -213,7 +233,7 @@ private struct YuNet: FaceDetector {
     let side: Int
     private typealias Candidate = (score: Float, box: CGRect, points: [CGPoint])
 
-    func landmarks(in image: CGImage) throws -> [[CGPoint]] {
+    func landmarks(in image: CGImage) throws -> [FaceDetection] {
         let longest = max(image.width, image.height)
         // Keep the reference 640-pixel framing for small photos. Further enlargement
         // can move the landmark predictions without adding any source detail.
@@ -231,7 +251,8 @@ private struct YuNet: FaceDetector {
                 }
             }
         }
-        return suppressDuplicates(candidates)
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        return suppressDuplicates(candidates.filter { bounds.intersects($0.box) })
     }
 
     private func detect(_ image: CGImage, scale: CGFloat, origin: CGPoint) throws -> [Candidate] {
@@ -269,9 +290,9 @@ private struct YuNet: FaceDetector {
         return candidates
     }
 
-    private func suppressDuplicates(_ candidates: [Candidate]) -> [[CGPoint]] {
+    private func suppressDuplicates(_ candidates: [Candidate]) -> [FaceDetection] {
         // Merge all scales and overlapping tiles in oriented source coordinates.
-        var kept: [(box: CGRect, points: [CGPoint])] = []
+        var kept: [FaceDetection] = []
         for candidate in candidates.sorted(by: { $0.score > $1.score }) {
             let duplicate = kept.contains { other in
                 let intersection = other.box.intersection(candidate.box)
@@ -279,8 +300,8 @@ private struct YuNet: FaceDetector {
                 let union = other.box.width * other.box.height + candidate.box.width * candidate.box.height - overlap
                 return overlap >= 0.3 * union
             }
-            if !duplicate { kept.append((candidate.box, candidate.points)) }
+            if !duplicate { kept.append(FaceDetection(box: candidate.box, points: candidate.points)) }
         }
-        return kept.map(\.points)
+        return kept
     }
 }
