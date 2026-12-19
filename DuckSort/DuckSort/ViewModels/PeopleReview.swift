@@ -201,7 +201,7 @@ enum FaceExampleCompression {
     }
 }
 
-struct FaceExamples: Codable, Sendable, Identifiable {
+struct FaceExamples: Codable, Sendable {
     struct Example: Codable, Sendable, Equatable {
         let id: UUID
         let name: String
@@ -225,7 +225,6 @@ struct FaceExamples: Codable, Sendable, Identifiable {
     let format: Int
     let model: String
     let examples: [Example]
-    var id: String { model }
     var counts: [String: Int] { Dictionary(grouping: examples, by: \.name).mapValues(\.count) }
 
     static func read(_ url: URL) throws -> Self {

@@ -81,6 +81,58 @@ struct PeopleWorkspaceTests {
         #expect(try Data(contentsOf: file) == bytes)
     }
 
+    @Test func faceTransferKeepsDirectionWithTheSelectedFile() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("examples.json.zst")
+        let row = FaceExamples.Example(id: UUID(), name: "Alex", values: [1] + Array(repeating: 0, count: 127))
+        let pack = FaceExamples(format: 1, model: FaceModelSelection().indexKey, examples: [row])
+        let export = FaceTransferRequest(exporting: pack)
+        #expect(export.title == "Export Confirmed Faces")
+        #expect(export.actionTitle == "Save As…")
+        try export.pack.write(to: url)
+        let original = try Data(contentsOf: url)
+        let request = try FaceTransferRequest(importing: url)
+        #expect(request.id != export.id)
+        #expect(request.title == "Import Face Examples")
+        #expect(request.actionTitle == "Import")
+        let recipient = PeopleReview(store: root)
+        await recipient.scan([], selection: .init(), directory: root, paused: true)
+        #expect(try request.perform(in: recipient) == "Added 1 new example. Skipped 0 already present.")
+        #expect(try Data(contentsOf: url) == original)
+        let again = try FaceTransferRequest(importing: url)
+        #expect(again.id != request.id)
+        #expect(try again.perform(in: recipient) == "Added 0 new examples. Skipped 1 already present.")
+        #expect(recipient.exportExamples() == nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_EXAMPLES"] != nil))
+    func importExistingFaceExportIntoFreshLibrary() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_EXAMPLES"])
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let request = try FaceTransferRequest(importing: URL(fileURLWithPath: path))
+        let model = try #require(FaceModelSelection.all.first { $0.indexKey == request.pack.model })
+        let count = request.pack.examples.count
+        let url = root.appendingPathComponent("sample.jpg")
+        try ImageFixture.writeJPEG(to: url, cameraModel: "Test", lensModel: "Lens", iso: 100)
+        let photo = PhotoSet(baseName: "sample", mediaFiles: [url], editPath: nil)
+        let store = root.appendingPathComponent("People")
+        let recipient = PeopleReview(store: store)
+        await recipient.scan([photo], selection: model, directory: root, paused: true)
+        let receipt = try request.perform(in: recipient)
+        #expect(receipt?.hasPrefix("Added \(count) new ") == true)
+        let reopened = PeopleReview(store: store)
+        await reopened.scan([photo], selection: model, directory: root, paused: true)
+        let example = try #require(request.pack.examples.first)
+        let query = ReviewFace(box: .zero, aspect: 1,
+                               embedding: try FaceEmbedding(selection: model, values: example.values))
+        let recognized = reopened.suggestion(for: query)?.name == example.name
+        #expect(recognized)
+        #expect(try reopened.importExamples(request.pack) == 0)
+        #expect(reopened.confirmed.isEmpty)
+    }
+
     @Test func faceTransferRequiresACompleteZstandardFrame() throws {
         let root = try TempDir.make()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -10,9 +10,8 @@ struct PeopleWorkspace: View {
     @State private var zoomedFace: ReviewFace?
     @State private var showingSets = false
     @State private var showingGroups = false
-    @State private var transferPack: FaceExamples?
+    @State private var transferRequest: FaceTransferRequest?
     @State private var renameRequest: PersonRenameRequest?
-    @State private var importingExamples = false
     @State private var importError: String?
     @State private var hoveredFilter: PeoplePhotoFilter?
     @State private var prefetchTask: Task<Void, Never>?
@@ -85,8 +84,8 @@ struct PeopleWorkspace: View {
                 )
             }
         }
-        .sheet(item: $transferPack) { examples in
-            FaceExampleTransfer(review: review, pack: examples, importing: importingExamples)
+        .sheet(item: $transferRequest) { request in
+            FaceExampleTransfer(review: review, request: request)
         }
         .sheet(item: $renameRequest) { request in
             RenamePersonSheet(
@@ -273,8 +272,9 @@ struct PeopleWorkspace: View {
                 }
 
                 Button("Export Confirmed Faces…") {
-                    importingExamples = false
-                    transferPack = review.exportExamples()
+                    if let pack = review.exportExamples() {
+                        transferRequest = FaceTransferRequest(exporting: pack)
+                    }
                 }
                 .disabled(review.confirmed.isEmpty)
 
@@ -672,11 +672,13 @@ struct PeopleWorkspace: View {
     private func importFaceExamples() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.faceExamples]
+        panel.title = "Import Face Examples"
+        panel.prompt = "Review"
+        panel.message = "Choose a DuckSort face examples file (.json.zst)."
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        importingExamples = true
         do {
-            transferPack = try FaceExamples.read(url)
+            transferRequest = try FaceTransferRequest(importing: url)
         } catch {
             importError = error.localizedDescription
         }

@@ -727,23 +727,56 @@ struct FaceCloseUp: View {
     }
 }
 
-struct FaceExampleTransfer: View {
-    let review: PeopleReview
+// The sheet must receive the operation and file together, even when two
+// consecutive transfers use the same model.
+struct FaceTransferRequest: Identifiable {
+    let id = UUID()
     let pack: FaceExamples
     let importing: Bool
+    var title: String { importing ? "Import Face Examples" : "Export Confirmed Faces" }
+    var actionTitle: String { importing ? "Import" : "Save As…" }
+
+    init(importing url: URL) throws {
+        pack = try FaceExamples.read(url)
+        importing = true
+    }
+
+    init(exporting pack: FaceExamples) {
+        self.pack = pack
+        importing = false
+    }
+
+    @MainActor func perform(in review: PeopleReview) throws -> String? {
+        if importing {
+            let count = try review.importExamples(pack)
+            return "Added \(count) new \(count == 1 ? "example" : "examples"). Skipped \(pack.examples.count - count) already present."
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.faceExamples]
+        panel.nameFieldStringValue = "DuckSort Face Examples.json.zst"
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        try pack.write(to: url)
+        return "Saved \(pack.examples.count) examples to \(url.path)"
+    }
+}
+
+struct FaceExampleTransfer: View {
+    let review: PeopleReview
+    let request: FaceTransferRequest
     @ObservedObject private var preferences = UserPreferences.shared
     @Environment(\.dismiss) private var dismiss
     @State private var errorMessage: String?
     @State private var receipt: String?
 
     var body: some View {
+        let pack = request.pack
         let counts = pack.counts
         let showsCommitFooter = receipt == nil
 
         PeopleSheetScaffold(showFooter: showsCommitFooter) {
             HStack(alignment: .center, spacing: Theme.Space.s12) {
                 VStack(alignment: .leading, spacing: Theme.Space.s4) {
-                    Text(importing ? "Import Face Examples" : "Export Confirmed Faces")
+                    Text(request.title)
                         .font(Theme.Font.title)
                         .foregroundStyle(Theme.Color.textPrimary)
                     Text("\(pack.examples.count) examples · \(counts.count) distinct names")
@@ -769,7 +802,7 @@ struct FaceExampleTransfer: View {
                         .font(Theme.Font.caption)
                         .foregroundStyle(Theme.Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(importing
+                    Text(request.importing
                          ? "Only import files you trust. Examples save locally for matching models and leave photo tags and confirmations unchanged."
                          : "Includes all confirmed faces in this library across filters, excluding imported examples and predictions. Share only with a trusted recipient using the same models.")
                         .font(Theme.Font.caption)
@@ -852,7 +885,7 @@ struct FaceExampleTransfer: View {
 
             Spacer()
 
-            Button(importing ? "Import" : "Save As…", action: transfer)
+            Button(request.actionTitle, action: transfer)
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
         }
@@ -863,17 +896,7 @@ struct FaceExampleTransfer: View {
     private func transfer() {
         errorMessage = nil
         do {
-            if importing {
-                let count = try review.importExamples(pack)
-                receipt = "Added \(count) new examples. Skipped \(pack.examples.count - count) already present."
-            } else {
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = [.faceExamples]
-                panel.nameFieldStringValue = "DuckSort Face Examples.json.zst"
-                guard panel.runModal() == .OK, let url = panel.url else { return }
-                try pack.write(to: url)
-                receipt = "Saved \(pack.examples.count) examples to \(url.path)"
-            }
+            receipt = try request.perform(in: review)
         } catch {
             errorMessage = error.localizedDescription
         }
