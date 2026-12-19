@@ -1,5 +1,6 @@
 import CoreML
 import ImageIO
+import Vision
 
 enum FaceModelError: LocalizedError, Equatable {
     case unavailable, incompatible, invalidOutput, unreadable, noFace, multipleFaces, photoCount
@@ -75,6 +76,33 @@ struct ReviewFace: Identifiable, Sendable, Codable {
     let box: CGRect
     let aspect: CGFloat
     let embedding: FaceEmbedding
+    // Normalized eye centers and nose position in the oriented source.
+    var landmarks: [CGPoint]?
+
+    static func merging(_ candidates: [Self], into existing: [Self]) -> [Self] {
+        // Each detector already suppresses its own duplicates. Compare only across passes.
+        existing + candidates.filter { candidate in
+            !existing.contains { $0.coversSameFace(as: candidate) }
+        }
+    }
+
+    private func coversSameFace(as other: Self) -> Bool {
+        let b = other.box
+        let overlap = box.intersection(b)
+        guard !overlap.isNull, !overlap.isEmpty else { return false }
+        let area = overlap.width * overlap.height
+        let a1 = box.width * box.height, a2 = b.width * b.height
+        let iou = area / (a1 + a2 - area)
+        if iou >= 0.55 { return true }
+        let width = max(box.width, b.width), height = max(box.height, b.height)
+        let dx = abs(box.midX - b.midX) / width, dy = abs(box.midY - b.midY) / height
+        guard dx < 0.45, dy < 0.45 else { return false }
+        if let p = landmarks, let q = other.landmarks, p.count == 3, q.count == 3 {
+            let distances = zip(p, q).map { hypot(($0.x - $1.x) / width, ($0.y - $1.y) / height) }
+            return distances.sorted()[1] <= 0.24
+        }
+        return iou >= 0.30 || (area / min(a1, a2) >= 0.80 && dx <= 0.30 && dy <= 0.30)
+    }
 }
 
 protocol FaceDetector {
@@ -147,17 +175,65 @@ struct FacePipeline {
         image.cropping(to: cropRect(box, in: CGSize(width: image.width, height: image.height), padding: padding))
     }
 
+    struct Observation {
+        let box: CGRect
+        let face: ReviewFace?
+        var embedding: FaceEmbedding? { face?.embedding }
+    }
+
+    private func reviewFace(_ box: CGRect, points: [CGPoint], image: CGImage) throws -> ReviewFace {
+        let values = try recognizer.features(in: image, landmarks: points)
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        return ReviewFace(box: box, aspect: width / height,
+                          embedding: try FaceEmbedding(selection: selection, values: values),
+                          landmarks: points.prefix(3).map { CGPoint(x: $0.x / width, y: $0.y / height) })
+    }
+
+    func visionFaces(at url: URL) throws -> [Observation] {
+        let image = try FacePipeline.orientedImage(at: url)
+        let size = CGSize(width: image.width, height: image.height)
+        let rectangles = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: image)
+        try handler.perform([rectangles])
+        let faces = rectangles.results ?? []
+        guard !faces.isEmpty else { return [] }
+        let request = VNDetectFaceLandmarksRequest()
+        request.inputFaceObservations = faces
+        try handler.perform([request])
+        return try faces.map { face in
+            try Task.checkCancellation()
+            let b = face.boundingBox
+            let box = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            let landmarks = request.results?.first { $0.boundingBox == b }?.landmarks
+            func points(_ region: VNFaceLandmarkRegion2D?) -> [CGPoint] {
+                region?.pointsInImage(imageSize: size).map { CGPoint(x: $0.x, y: size.height - $0.y) } ?? []
+            }
+            func center(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
+                let p = points(region)
+                guard !p.isEmpty else { return nil }
+                return CGPoint(x: p.map(\.x).reduce(0,+) / CGFloat(p.count), y: p.map(\.y).reduce(0,+) / CGFloat(p.count))
+            }
+            guard let landmarks, let left = center(landmarks.leftEye), let right = center(landmarks.rightEye),
+                  let nose = points(landmarks.noseCrest).last else { return Observation(box: box, face: nil) }
+            let eyes = [left, right].sorted { $0.x < $1.x }
+            let dx = eyes[1].x - eyes[0].x, dy = eyes[1].y - eyes[0].y
+            let mouth = points(landmarks.outerLips).sorted { $0.x * dx + $0.y * dy < $1.x * dx + $1.y * dy }
+            guard let first = mouth.first, let last = mouth.last else { return Observation(box: box, face: nil) }
+            let alignment = eyes + [nose, first, last]
+            return Observation(box: box, face: try reviewFace(box, points: alignment, image: image))
+        }
+    }
+
     func reviewFaces(at url: URL, requireSingle: Bool = false) throws -> [ReviewFace] {
         let image = try Self.orientedImage(at: url)
         let faces = try detector.landmarks(in: image)
         if requireSingle && faces.count > 1 { throw FaceModelError.multipleFaces }
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         return try faces.map { face in
-            let features = try recognizer.features(in: image, landmarks: face.points)
             let rect = face.box.intersection(bounds)
             let box = rect.applying(.init(scaleX: 1 / bounds.width, y: 1 / bounds.height))
-            return ReviewFace(box: box, aspect: bounds.width / bounds.height,
-                              embedding: try FaceEmbedding(selection: selection, values: features))
+            return try reviewFace(box, points: face.points, image: image)
         }
     }
 }

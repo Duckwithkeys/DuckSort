@@ -4,6 +4,40 @@ import Testing
 @testable import DuckSort
 
 struct FaceModelTests {
+    @Test func mergePreservesReviewedFacesButAllowsOverlappingNeighbors() throws {
+        let vector = try FaceEmbedding(selection: .init(), values: [1, 0])
+        func face(_ x: CGFloat, _ width: CGFloat, eyes: CGFloat? = nil) -> ReviewFace {
+            let marks = eyes.map { start in [CGPoint(x: start, y: 20), CGPoint(x: start + 10, y: 20),
+                                              CGPoint(x: start + 5, y: 25)] }
+            return ReviewFace(box: CGRect(x: x, y: 10, width: width, height: width),
+                              aspect: 1, embedding: vector, landmarks: marks)
+        }
+        let old = face(10, 30)
+        let neighbor = face(32, 30)
+        let merged = ReviewFace.merging([face(12, 28), face(19, 14), neighbor], into: [old])
+        #expect(merged.map(\.id) == [old.id, neighbor.id])
+        let a = face(10, 30, eyes: 15)
+        let b = face(21, 30, eyes: 29)
+        #expect(ReviewFace.merging([b, face(13, 29, eyes: 16)], into: [a]).map(\.id) == [a.id, b.id])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func visionUsesOrientedSourceAndSelectedRecognizer() throws {
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+        let models = root.appendingPathComponent("PeopleModels")
+        for selection in [FaceModelSelection(), FaceModelSelection(recognizer: .auraFace)] {
+            let pipeline = try FacePipeline(selection: selection, directory: models)
+            let portrait = root.appendingPathComponent("astronaut.png")
+            let detected = try pipeline.visionFaces(at: portrait)
+            let face = try #require(detected.first)
+            let embedding = try #require(face.embedding)
+            #expect(embedding.selection == selection)
+            let original = try #require(pipeline.reviewFaces(at: portrait).first)
+            #expect(original.box.contains(CGPoint(x: face.box.midX, y: face.box.midY)))
+            #expect(try pipeline.visionFaces(at: root.appendingPathComponent("blank.png")).isEmpty)
+        }
+    }
+
     @Test func separateModelSpaces() throws {
         let choices = FaceModelSelection.all
         #expect(choices.count == 9)

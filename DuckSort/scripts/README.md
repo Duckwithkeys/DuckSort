@@ -90,6 +90,59 @@ No Team keyword is used as an identity. To run just the cross-session test
 without group photos, use the filter PeopleBenchmark.crossSession.
 Use PeopleBenchmark.crossSessionAuraFace for AuraFace alone.
 
+### Compare Vision and YuNet alignment on one photo
+
+Use a photo outside the exported examples so it cannot match itself. Supply a
+YuNet 1280 and AuraFace export and the compiled models in .build/PeopleModels.
+
+```sh
+DUCKSORT_VISION_IMAGE="$image" DUCKSORT_FACE_EXAMPLES="$export_file" \
+  DUCKSORT_FACE_FIXTURES="$PWD/.build" swift test --filter visionAlignment
+```
+
+The probe runs Apple Vision at preview and source resolution. For recognition
+it uses the full-resolution eye centers, end of the nose crest and mouth corners
+to align the face. It also runs the usual tiled YuNet pipeline. Both paths use
+the same AuraFace model and references. Each ranked result gives the zero-based
+index of the first exported example for that name and its top cosine scores.
+The probe leaves the library and photo unchanged.
+
+### Compare a reviewed library with Apple Vision
+
+Use the private library that produced the face export, with its original
+Photos and People folders and the same model directory. To use a snapshot
+from before the Vision pass, set `DUCKSORT_BEFORE_VISION` to its People directory. The benchmark reads
+cached YuNet records, ignores XMP, and fails if any exported face ID is
+missing or its name has changed. Keep the app idle while measuring.
+
+```sh
+DUCKSORT_VISION_LIBRARY="$library" DUCKSORT_FACE_EXAMPLES="$export_file" \
+  DUCKSORT_FACE_FIXTURES="$PWD/.build" swift test -c release --filter visionCoverage
+```
+
+The benchmark processes all JPEG and HEIC files directly inside Photos.
+It pairs boxes greedily by descending intersection over union, one to one,
+at 0.30 and again at 0.50. Recognition uses the 0.30 pairs and excludes all
+examples from the query photo. Scores cover the current YuNet references,
+the subset both pipelines could score, and a separate Vision gallery built
+in memory from matched confirmations. Eligibility requires a reference for
+the person's name in another photo. Photos from a single burst can still
+appear on both sides. The review count tests score thresholds before grouping.
+
+Timing includes source decode, detection, landmark alignment and AuraFace on
+every 30th file in path order, alternating which pipeline runs first. It excludes
+model loading, matching and cache writes. The full Vision time covers all files.
+Confirmed examples were selected from YuNet detections, so this measures
+retention of previous decisions. Unpaired detections require human review.
+
+After both passes finish, check the old records against the current ones before
+making further review edits. This reports counts only and leaves both folders untouched.
+
+```sh
+DUCKSORT_BEFORE_VISION="$snapshot/People" DUCKSORT_REVIEW_RECORDS="$library/People" \
+  swift test --filter combinedScanRetainsPriorReview
+```
+
 ### Local People preview
 
 Use a benchmark manifest containing only person keywords and optional Team labels. From the DuckSort package directory, prepare a fresh private folder and launch a separate debug preview build with its own bundle identifier.

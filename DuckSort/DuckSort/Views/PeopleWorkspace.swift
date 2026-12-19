@@ -113,8 +113,8 @@ struct PeopleWorkspace: View {
                         Text(status).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
-                Text("\(review.faces.count) of \(library.photoSets.count) photos analyzed · \(review.confirmed.count) faces confirmed")
-                    .foregroundStyle(.secondary)
+                Text("\(review.faces.count) of \(library.photoSets.count) photos checked · \(review.confirmed.count) faces confirmed")
+                    .monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer()
             if directory.isEmpty {
@@ -204,7 +204,9 @@ struct PeopleWorkspace: View {
                         Text("Existing keywords · " + existing.joined(separator: ", ")).foregroundStyle(.secondary)
                     }
                     if let failure = review.failures[photo.id] { Text(failure).foregroundStyle(.orange) }
-                    else if review.faces[photo.id]?.isEmpty == true { Text("No faces detected") }
+                    else if review.faces[photo.id]?.isEmpty == true {
+                        Text(review.noFacesMessage(for: photo.id, paused: paused))
+                    }
                     ForEach(Array(faces.enumerated()), id: \.element.id) { index, face in
                         Divider()
                         FaceNameEditor(face: face, number: index + 1, review: review,
@@ -505,6 +507,8 @@ private struct SimilarFaces: View {
             HStack {
                 Text("Similar Faces").font(.title2.bold())
                 Spacer()
+                Button("Refresh") { refresh = UUID() }
+                    .help("Include newly detected faces and regroup the review sets")
                 Button("Undo Last Set") {
                     review.undoLink()
                     refresh = UUID()

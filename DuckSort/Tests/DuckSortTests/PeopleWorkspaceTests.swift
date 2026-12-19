@@ -5,6 +5,78 @@ import AppKit
 
 @MainActor
 struct PeopleWorkspaceTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_BEFORE_VISION"] != nil))
+    func combinedScanRetainsPriorReview() throws {
+        let env = ProcessInfo.processInfo.environment
+        let before = URL(fileURLWithPath: try #require(env["DUCKSORT_BEFORE_VISION"]))
+        let after = URL(fileURLWithPath: try #require(env["DUCKSORT_REVIEW_RECORDS"]))
+        let files = try FileManager.default.contentsOfDirectory(at: before, includingPropertiesForKeys: nil)
+        let decoder = PropertyListDecoder()
+        var photos = 0, original = 0, added = 0, gained = 0, confirmed = 0, ignored = 0
+        for file in files where file.pathExtension == "plist" {
+            let old = try decoder.decode(PhotoReview.self, from: Data(contentsOf: file))
+            let current = try decoder.decode(PhotoReview.self, from: Data(contentsOf: after.appendingPathComponent(file.lastPathComponent)))
+            try #require(current.completed == [.vision, .yuNet])
+            try #require(current.faces.count >= old.faces.count)
+            for (a, b) in zip(old.faces, current.faces) {
+                try #require(a.id == b.id && a.box == b.box && a.embedding.values == b.embedding.values)
+            }
+            let decisionsMatch = old.confirmed == current.confirmed && old.ignored == current.ignored
+            try #require(decisionsMatch)
+            let new = Array(current.faces.dropFirst(old.faces.count))
+            let unique = ReviewFace.merging(new, into: old.faces)
+            try #require(unique.count == current.faces.count)
+            photos += 1
+            original += old.faces.count
+            added += new.count
+            if old.faces.isEmpty && !new.isEmpty { gained += 1 }
+            confirmed += current.confirmed.count
+            ignored += current.ignored.count
+        }
+        try #require(photos > 0)
+        print("Combined photos=\(photos) original=\(original) added=\(added) gained=\(gained) confirmed=\(confirmed) ignored=\(ignored)")
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func eachDetectorResumesOnceAndPreservesExistingDecisions() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixtures = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+        let models = fixtures.appendingPathComponent("PeopleModels")
+        let url = fixtures.appendingPathComponent("pair.png")
+        let photo = PhotoSet(baseName: "pair", mediaFiles: [url], editPath: nil)
+        let pipeline = try FacePipeline(selection: .init(), directory: models)
+        let scanner = PeopleScanner()
+        let (file, _) = try await scanner.lookup(url, in: root, selection: .init(), directory: models)
+        let old = try pipeline.reviewFaces(at: url)
+        try #require(old.count == 2)
+        try PhotoReview(faces: old, confirmed: [old[0].id: "Alex"], ignored: [old[1].id]).write(to: file)
+        let review = PeopleReview(store: root)
+        await review.scan([photo], selection: .init(), directory: models, paused: true)
+        #expect(review.completedPasses[photo.id] == [.yuNet])
+        #expect(review.noFacesMessage(for: photo.id, paused: true) == "Face analysis paused.")
+        await review.scan([photo], selection: .init(), directory: models)
+        #expect(review.completedPasses[photo.id] == [.vision, .yuNet])
+        #expect(review.faces[photo.id]?.map(\.id) == old.map(\.id))
+        #expect(review.confirmed == [old[0].id: "Alex"])
+        #expect(review.ignored == [old[1].id])
+
+        let first = try #require(pipeline.visionFaces(at: url).compactMap(\.face).first)
+        try PhotoReview(faces: [first], completed: [.vision]).write(to: file)
+        await review.scan([photo], selection: .init(), directory: models, paused: true)
+        review.confirm("Sam", for: first)
+        let next = PeopleReview(store: root)
+        await next.scan([photo], selection: .init(), directory: models)
+        let ids = try #require(next.faces[photo.id]?.map(\.id))
+        #expect(ids.count == 2 && ids.first == first.id)
+        #expect(next.confirmed == [first.id: "Sam"])
+        #expect(next.completedPasses[photo.id] == [.vision, .yuNet])
+        let bytes = try Data(contentsOf: file)
+        await next.scan([photo], selection: .init(), directory: models)
+        #expect(next.faces[photo.id]?.map(\.id) == ids)
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
     @Test func faceTransferRequiresACompleteZstandardFrame() throws {
         let root = try TempDir.make()
         defer { try? FileManager.default.removeItem(at: root) }

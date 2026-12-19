@@ -4,6 +4,11 @@ import CryptoKit
 import Accelerate
 import libzstd
 
+enum FacePass: String, Codable, Sendable {
+    case vision = "Vision"
+    case yuNet = "YuNet"
+}
+
 struct FaceScanTiming {
     private var samples: [Duration] = []
 
@@ -263,14 +268,21 @@ final class PeopleReview: ObservableObject {
     @Published var focused: UUID?
     @Published var message: String?
     @Published private(set) var running = false
+    @Published private(set) var pass: FacePass?
+    private(set) var completedPasses: [UUID: Set<FacePass>] = [:]
+    private var passRemaining = 0
     private var timing = FaceScanTiming()
 
     func remainingPhotos(total: Int) -> Int {
-        max(0, total - faces.count - failures.count)
+        if pass != nil { return passRemaining }
+        return max(0, total - faces.keys.count - failures.keys.filter { faces[$0] == nil }.count)
     }
 
     func scanStatus(total: Int) -> String? {
-        running ? timing.status(remaining: remainingPhotos(total: total)) : nil
+        guard running, let pass else { return nil }
+        let remaining = remainingPhotos(total: total)
+        let status = timing.status(remaining: remaining) ?? "\(remaining) left"
+        return "\(pass.rawValue) · \(status)"
     }
     @Published private var roster = PeopleGroups()
     @Published private var references: [UUID: FaceReference] = [:]
@@ -504,7 +516,7 @@ final class PeopleReview: ObservableObject {
         guard let detected = faces[id] else {
             return paused ? "Face analysis paused." : "Waiting for face analysis."
         }
-        if detected.isEmpty { return "No faces detected." }
+        if detected.isEmpty { return noFacesMessage(for: id, paused: paused) }
         if !names(for: id).isEmpty { return "All suggested names are already tagged." }
         if scope == .groupOnly && activeGroups.isEmpty { return "Select a group in People to see matches." }
         if references.isEmpty { return "Confirm a face in People to start getting suggestions." }
@@ -532,6 +544,17 @@ final class PeopleReview: ObservableObject {
         saveReview(of: face)
     }
 
+    func noFacesMessage(for id: UUID, paused: Bool) -> String {
+        if completedPasses[id]?.count == 2 { return "No faces detected." }
+        return paused ? "Face analysis paused." : "No faces found yet."
+    }
+
+    private func record(for id: UUID, faces detected: [ReviewFace]) -> PhotoReview {
+        let ids = Set(detected.map(\.id))
+        return PhotoReview(faces: detected, confirmed: confirmed.filter { ids.contains($0.key) },
+                           ignored: ignored.intersection(ids), completed: completedPasses[id])
+    }
+
     private func saveReview(of face: ReviewFace) {
         if confirmed[face.id] == nil && groups.values.contains(where: { $0.contains(face.id) }) {
             for group in groups.keys { roster.members[group]?.remove(face.id) }
@@ -539,9 +562,7 @@ final class PeopleReview: ObservableObject {
         }
         guard let (id, detected) = faces.first(where: { $0.value.contains { $0.id == face.id } }),
               let file = records[id] else { return }
-        let ids = Set(detected.map(\.id))
-        let record = PhotoReview(faces: detected, confirmed: confirmed.filter { ids.contains($0.key) },
-                                 ignored: ignored.intersection(ids))
+        let record = record(for: id, faces: detected)
         // Finish the small, per-photo edit before the window or app can close.
         do {
             try record.write(to: file)
@@ -576,6 +597,8 @@ final class PeopleReview: ObservableObject {
     func scan(_ photos: [PhotoSet], selection: FaceModelSelection, directory: URL, paused: Bool = false) async {
         let token = UUID()
         generation = token
+        pass = nil
+        completedPasses.removeAll()
         timing = FaceScanTiming()
         edits.removeAll()
         let ids = Set(photos.map(\.id))
@@ -596,7 +619,12 @@ final class PeopleReview: ObservableObject {
         failures.removeAll()
         message = groupError
         running = !paused
-        defer { if token == generation { running = false } }
+        defer {
+            if token == generation {
+                pass = nil
+                running = false
+            }
+        }
         guard !photos.isEmpty else { return }
         do {
             let worker = PeopleScanner()
@@ -628,6 +656,7 @@ final class PeopleReview: ObservableObject {
                     records[photo.id] = file
                     index[source] = saved?.confirmed.isEmpty == false ? file.lastPathComponent : nil
                     guard let saved else { continue }
+                    completedPasses[photo.id] = saved.completed ?? [.yuNet]
                     faces[photo.id] = saved.faces
                     for face in saved.faces {
                         if let name = saved.confirmed[face.id] {
@@ -657,25 +686,37 @@ final class PeopleReview: ObservableObject {
                     message = "Couldn’t read \(external.failures) saved photos from other folders."
                 }
             }
-            let remaining = photos.filter { faces[$0.id] == nil && failures[$0.id] == nil }
-            guard !paused, !remaining.isEmpty else { return }
+            let readable = photos.filter { failures[$0.id] == nil }
+            guard !paused, readable.contains(where: { completedPasses[$0.id]?.count != 2 }) else { return }
             try await worker.load(selection, directory: directory)
-            for photo in remaining {
+            for stage in [FacePass.vision, .yuNet] {
                 guard !Task.isCancelled, token == generation else { return }
-                do {
-                    let start = SuspendingClock.now
-                    let result = try await worker.analyze(photo.preferredPreviewURL)
+                let pending = readable.filter { completedPasses[$0.id]?.contains(stage) != true }
+                guard !pending.isEmpty else { continue }
+                timing = FaceScanTiming()
+                passRemaining = pending.count
+                pass = stage
+                for photo in pending {
                     guard !Task.isCancelled, token == generation else { return }
-                    if let file = records[photo.id] {
-                        do { try await worker.save(result, to: file) }
-                        catch { if token == generation { message = "Couldn’t save face analysis. " + error.localizedDescription } }
+                    do {
+                        let start = SuspendingClock.now
+                        let result = try await worker.analyze(photo.preferredPreviewURL, pass: stage)
                         guard !Task.isCancelled, token == generation else { return }
+                        let merged = ReviewFace.merging(result, into: faces[photo.id] ?? [])
+                        completedPasses[photo.id, default: []].insert(stage)
+                        // Snapshot after inference and serialize with any edits made during the pass.
+                        if let file = records[photo.id] {
+                            do { try record(for: photo.id, faces: merged).write(to: file) }
+                            catch { message = "Couldn’t save face analysis. " + error.localizedDescription }
+                        }
+                        timing.record(start.duration(to: .now))
+                        passRemaining -= 1
+                        faces[photo.id] = merged
+                    } catch {
+                        guard !Task.isCancelled, token == generation else { return }
+                        passRemaining -= 1
+                        failures[photo.id] = "\(stage.rawValue) failed. " + error.localizedDescription
                     }
-                    timing.record(start.duration(to: .now))
-                    faces[photo.id] = result
-                } catch {
-                    guard !Task.isCancelled, token == generation else { return }
-                    failures[photo.id] = error.localizedDescription
                 }
             }
         } catch {
@@ -684,10 +725,11 @@ final class PeopleReview: ObservableObject {
     }
 }
 
-private struct PhotoReview: Codable, Sendable {
+struct PhotoReview: Codable, Sendable {
     let faces: [ReviewFace]
     var confirmed: [UUID: String] = [:]
     var ignored: Set<UUID> = []
+    var completed: Set<FacePass>?
 
     func write(to file: URL) throws {
         let directory = file.deletingLastPathComponent()
@@ -699,7 +741,11 @@ private struct PhotoReview: Codable, Sendable {
     }
 }
 
-private actor PeopleScanner {
+actor PeopleScanner {
+    // Vision waits synchronously for its own work. Keep those waits off Swift's cooperative pool.
+    private static let queue = DispatchSerialQueue(label: "DuckSort.PeopleScanner", qos: .utility)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { Self.queue.asUnownedSerialExecutor() }
+
     private var pipeline: FacePipeline?
 
     func readIndex(_ file: URL) throws -> [String: String] {
@@ -743,16 +789,17 @@ private actor PeopleScanner {
         return (file, saved)
     }
 
-    func save(_ faces: [ReviewFace], to file: URL) throws {
-        try PhotoReview(faces: faces).write(to: file)
-    }
-
     func load(_ selection: FaceModelSelection, directory: URL) throws {
         pipeline = try FacePipeline(selection: selection, directory: directory)
     }
 
-    func analyze(_ url: URL?) throws -> [ReviewFace] {
+    func analyze(_ url: URL?, pass: FacePass) throws -> [ReviewFace] {
         guard let pipeline, let url else { throw FaceModelError.unreadable }
-        return try autoreleasepool { try pipeline.reviewFaces(at: url) }
+        return try autoreleasepool {
+            switch pass {
+            case .vision: try pipeline.visionFaces(at: url).compactMap(\.face)
+            case .yuNet: try pipeline.reviewFaces(at: url)
+            }
+        }
     }
 }
