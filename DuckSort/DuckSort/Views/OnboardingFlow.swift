@@ -164,13 +164,13 @@ struct OnboardingFlow: View {
                 )
                 OnboardingBullet(
                     number: "4",
-                    title: "Optional: import contacts",
-                    detail: "After picking a tag pack, you can pull names from a .vCard file into a People category."
+                    title: "Local People recognition",
+                    detail: "Open People (⇧P) to detect, group, and recognize faces completely on-device — or import names from a .vCard file."
                 )
                 OnboardingBullet(
                     number: "5",
                     title: "You're ready",
-                    detail: "Start culling with rating keys (1–5), P / Z to flag, X to reject, U to clear pick, or any tag hotkey in the grid or large viewer."
+                    detail: "Start culling with rating keys (1–5), Z to flag, X to reject, U to unflag, P to apply People tags, or any tag hotkey in the grid or large viewer."
                 )
             }
             .padding(.top, Theme.Space.s4)
