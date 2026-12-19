@@ -272,6 +272,14 @@ final class TagStore: ObservableObject {
         save()
     }
 
+    func moveTag(id: UUID, toCategoryID categoryID: UUID) {
+        guard let index = tags.firstIndex(where: { $0.id == id }),
+              tags[index].categoryID != categoryID else { return }
+        tags[index].categoryID = categoryID
+        updateIndexes()
+        save()
+    }
+
     func deleteTag(id: UUID) {
         tags.removeAll { $0.id == id }
         for key in assignments.keys {

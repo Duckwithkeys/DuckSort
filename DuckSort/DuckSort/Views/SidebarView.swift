@@ -258,6 +258,30 @@ struct TagsSectionView: View {
                                         indentationLevel: 1
                                     )
                                 )
+                                .contextMenu {
+                                    let otherCategories = viewModel.tagStore.categories.filter { $0.id != category.id }
+                                    let hasPeopleCategory = viewModel.tagStore.categories.contains {
+                                        $0.name.localizedCaseInsensitiveCompare("People") == .orderedSame
+                                    }
+                                    Menu("Move to Category") {
+                                        ForEach(otherCategories) { target in
+                                            Button(target.name) {
+                                                viewModel.tagStore.moveTag(id: tag.id, toCategoryID: target.id)
+                                                expandedCategoryIDs.insert(target.id)
+                                            }
+                                        }
+                                        if !hasPeopleCategory {
+                                            if !otherCategories.isEmpty {
+                                                Divider()
+                                            }
+                                            Button("New \"People\" Category") {
+                                                let people = viewModel.tagStore.addCategory(name: "People")
+                                                viewModel.tagStore.moveTag(id: tag.id, toCategoryID: people.id)
+                                                expandedCategoryIDs.insert(people.id)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         } label: {
                             HStack {
