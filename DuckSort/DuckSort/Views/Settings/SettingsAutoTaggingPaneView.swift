@@ -70,21 +70,15 @@ private struct PeopleModelSettings: View {
 
     var body: some View {
         Section {
-            DisclosureGroup("Advanced · Face models") {
-                Picker("Detection", selection: $detector) {
-                    Text("YuNet · 1280 · FP32").tag(FaceModelSelection.Detector.yuNet1280)
-                    Text("YuNet · 640 · FP32").tag(FaceModelSelection.Detector.yuNet)
-                    Text("YuNet · 640 · FP16").tag(FaceModelSelection.Detector.yuNetHalf)
-                }
-                Picker("Recognition", selection: $recognizer) {
-                    Text("SFace · FP32").tag(FaceModelSelection.Recognizer.sFace)
-                    Text("SFace · FP16").tag(FaceModelSelection.Recognizer.sFaceHalf)
-                    Text("AuraFace · FP32").tag(FaceModelSelection.Recognizer.auraFace)
-                }
-                LabeledContent("Compiled Core ML models") {
-                    if !directory.isEmpty {
+            LabeledContent("Compiled Core ML models") {
+                HStack(spacing: 8) {
+                    if directory.isEmpty {
+                        Text("Not Selected")
+                            .foregroundStyle(.secondary)
+                    } else {
                         Text(URL(fileURLWithPath: directory).lastPathComponent)
-                            .foregroundStyle(.secondary).help(directory)
+                            .foregroundStyle(.secondary)
+                            .help(directory)
                     }
                     Button("Choose Folder…") {
                         let panel = NSOpenPanel()
@@ -96,6 +90,20 @@ private struct PeopleModelSettings: View {
                             message = nil
                         }
                     }
+                }
+            }
+            .disabled(comparing)
+
+            DisclosureGroup("Advanced · Face models") {
+                Picker("Detection", selection: $detector) {
+                    Text("YuNet · 1280 · FP32").tag(FaceModelSelection.Detector.yuNet1280)
+                    Text("YuNet · 640 · FP32").tag(FaceModelSelection.Detector.yuNet)
+                    Text("YuNet · 640 · FP16").tag(FaceModelSelection.Detector.yuNetHalf)
+                }
+                Picker("Recognition", selection: $recognizer) {
+                    Text("SFace · FP32").tag(FaceModelSelection.Recognizer.sFace)
+                    Text("SFace · FP16").tag(FaceModelSelection.Recognizer.sFaceHalf)
+                    Text("AuraFace · FP32").tag(FaceModelSelection.Recognizer.auraFace)
                 }
                 Button(comparing ? "Comparing…" : "Compare Two Photos…", action: compare)
                     .disabled(directory.isEmpty)

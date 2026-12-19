@@ -2104,6 +2104,26 @@ final class PhotoLibraryViewModel: ObservableObject {
         return plan
     }
 
+    func pendingConfirmedTagCount() -> Int {
+        guard !peopleReview.confirmed.isEmpty else { return 0 }
+        var count = 0
+        for photo in photoSets {
+            guard let faces = peopleReview.faces[photo.id] else { continue }
+            var assignedTags: [CustomTag]?
+            for face in faces {
+                guard let name = peopleReview.confirmed[face.id] else { continue }
+                let tags = assignedTags ?? tagStore.assignedTags(for: photo.id)
+                assignedTags = tags
+                let normalized = name.lowercased()
+                if !tags.contains(where: { $0.name.lowercased() == normalized }) {
+                    count += 1
+                    break
+                }
+            }
+        }
+        return count
+    }
+
     private func confirmedNames(for id: UUID) -> Set<String> {
         Set((peopleReview.faces[id] ?? []).compactMap { peopleReview.confirmed[$0.id] })
     }

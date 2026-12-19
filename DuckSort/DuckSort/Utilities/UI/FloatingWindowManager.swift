@@ -7,6 +7,7 @@
 
 import SwiftUI
 import AppKit
+import Combine
 
 final class FloatingPanel<Content: View>: NSPanel {
     init(title: String, content: Content, width: CGFloat, height: CGFloat, isResizable: Bool = true, hideTrafficLights: Bool = false) {
@@ -51,20 +52,161 @@ final class FloatingWindowManager: ObservableObject {
     static let shared = FloatingWindowManager()
 
     weak var activeViewModel: PhotoLibraryViewModel? {
-        didSet { isReady = (activeViewModel != nil) }
+        didSet {
+            guard oldValue !== activeViewModel else { return }
+            isReady = (activeViewModel != nil)
+            observeActiveViewModelState()
+        }
     }
 
     /// Drives `.disabled` state for menu commands that require an active library.
     @Published private(set) var isReady = false
+    /// Drives `.disabled` state for menu commands that apply confirmed People tags.
+    @Published private(set) var canApplyConfirmedTags = false
 
+    private final class WeakWindowBox {
+        weak var window: NSWindow?
+        weak var viewModel: PhotoLibraryViewModel?
+
+        init(window: NSWindow, viewModel: PhotoLibraryViewModel) {
+            self.window = window
+            self.viewModel = viewModel
+        }
+    }
+
+    private final class WeakLibraryBox {
+        weak var viewModel: PhotoLibraryViewModel?
+
+        init(_ viewModel: PhotoLibraryViewModel) {
+            self.viewModel = viewModel
+        }
+    }
+
+    private var mainWindows: [ObjectIdentifier: WeakWindowBox] = [:]
     private var settingsController: NSWindowController?
     private var settingsNavigationModel: SettingsNavigationModel?
     private var settingsToolbarDelegate: SettingsToolbarDelegate?
     private var logConsoleController: NSWindowController?
     static let peopleWindowID = NSUserInterfaceItemIdentifier("DuckSort.People")
     private var peopleWindows: [ObjectIdentifier: NSWindowController] = [:]
+    private var peopleWindowOwners: [ObjectIdentifier: WeakLibraryBox] = [:]
+    private var activeViewModelStateCancellable: AnyCancellable?
 
-    private init() {}
+    private init() {
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification] {
+            center.addObserver(
+                self,
+                selector: #selector(handleWindowDidBecomeActive(_:)),
+                name: name,
+                object: nil
+            )
+        }
+        center.addObserver(
+            self,
+            selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+    }
+
+    func registerMainWindow(_ window: NSWindow, for viewModel: PhotoLibraryViewModel) {
+        pruneMainWindows()
+        mainWindows[ObjectIdentifier(viewModel)] = WeakWindowBox(window: window, viewModel: viewModel)
+        if window.isKeyWindow || window.isMainWindow {
+            activeViewModel = viewModel
+        }
+        updateCanApplyConfirmedTags()
+    }
+
+    func canApplyConfirmedTags(for viewModel: PhotoLibraryViewModel?) -> Bool {
+        pruneMainWindows()
+        guard let target = viewModel ?? activeViewModel,
+              mainWindows[ObjectIdentifier(target)]?.window != nil else {
+            return false
+        }
+        return !target.isApplyingPeople && !target.isScanning && !target.isTransferring
+    }
+
+    func requestConfirmedTags(for viewModel: PhotoLibraryViewModel? = nil) {
+        pruneMainWindows()
+        guard let target = viewModel ?? activeViewModel,
+              let window = mainWindows[ObjectIdentifier(target)]?.window else {
+            return
+        }
+        activeViewModel = target
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        NotificationCenter.default.post(name: .ducksortShowConfirmedTags, object: target)
+    }
+
+    @objc private func handleWindowDidBecomeActive(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              let owner = library(for: window) else { return }
+        activeViewModel = owner
+    }
+
+    @objc private func handleWindowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        let beforeCount = mainWindows.count
+        mainWindows = mainWindows.filter {
+            $0.value.window != nil && $0.value.viewModel != nil && $0.value.window !== window
+        }
+        if mainWindows.count != beforeCount {
+            updateCanApplyConfirmedTags()
+        }
+    }
+
+    private func library(for window: NSWindow) -> PhotoLibraryViewModel? {
+        pruneMainWindows()
+        if let owner = mainWindows.values.first(where: { $0.window === window })?.viewModel {
+            return owner
+        }
+        for (key, controller) in peopleWindows where controller.window === window {
+            return peopleWindowOwners[key]?.viewModel
+        }
+        return nil
+    }
+
+    private func pruneMainWindows() {
+        mainWindows = mainWindows.filter { $0.value.window != nil && $0.value.viewModel != nil }
+    }
+
+    private func updateCanApplyConfirmedTags(busy: Bool? = nil, for target: PhotoLibraryViewModel? = nil) {
+        pruneMainWindows()
+        let resolved = target ?? activeViewModel
+        let canApply: Bool
+        if let resolved, mainWindows[ObjectIdentifier(resolved)]?.window != nil {
+            let isBusy = busy ?? (resolved.isApplyingPeople || resolved.isScanning || resolved.isTransferring)
+            canApply = !isBusy
+        } else {
+            canApply = false
+        }
+        if canApplyConfirmedTags != canApply {
+            canApplyConfirmedTags = canApply
+        }
+    }
+
+    private func observeActiveViewModelState() {
+        activeViewModelStateCancellable = nil
+        guard let vm = activeViewModel else {
+            if canApplyConfirmedTags { canApplyConfirmedTags = false }
+            return
+        }
+        activeViewModelStateCancellable = Publishers.CombineLatest3(
+            vm.$isApplyingPeople,
+            vm.$isScanning,
+            vm.$isTransferring
+        )
+        .sink { [weak self, weak vm] applying, scanning, transferring in
+            guard let self, let vm else { return }
+            // Read emitted values because @Published fires during willSet.
+            self.updateCanApplyConfirmedTags(busy: applying || scanning || transferring, for: vm)
+        }
+    }
 
     func showSettings(viewModel: PhotoLibraryViewModel, initialTab: SettingsTab = .rules) {
         if let controller = settingsController, let win = controller.window {
@@ -135,24 +277,33 @@ final class FloatingWindowManager: ObservableObject {
 
     func showPeople(viewModel: PhotoLibraryViewModel, photoID: UUID? = nil) {
         if let photoID { viewModel.peopleReview.inspect(photoID) }
+        activeViewModel = viewModel
         let key = ObjectIdentifier(viewModel)
         if let existing = peopleWindows[key] {
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             return
         }
-        let content = PeopleWorkspace(library: viewModel, review: viewModel.peopleReview, tags: viewModel.tagStore)
+        let content = PeopleWorkspaceWindowRoot(library: viewModel)
         let window = NSWindow(contentViewController: NSHostingController(rootView: content))
         window.identifier = Self.peopleWindowID
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.toolbarStyle = .unified
+        window.titleVisibility = .visible
         window.title = "People"
-        window.styleMask.insert([.resizable, .miniaturizable])
+        window.minSize = NSSize(width: 880, height: 580)
         window.setContentSize(NSSize(width: 1120, height: 740))
+        window.backgroundColor = .windowBackgroundColor
         window.center()
-        let delegate = PanelDelegate { [weak self] in self?.peopleWindows[key] = nil }
+        let delegate = PanelDelegate { [weak self] in
+            self?.peopleWindows[key] = nil
+            self?.peopleWindowOwners[key] = nil
+        }
         window.delegate = delegate
         window.setAssociatedDelegate(delegate)
         let controller = NSWindowController(window: window)
         peopleWindows[key] = controller
+        peopleWindowOwners[key] = WeakLibraryBox(viewModel)
         controller.showWindow(nil)
     }
 
@@ -252,6 +403,20 @@ extension NSWindow {
     func setAssociatedDelegate(_ delegate: NSWindowDelegate) {
         objc_setAssociatedObject(self, &delegateKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
+}
+
+private struct PeopleWorkspaceWindowRoot: View {
+    let library: PhotoLibraryViewModel
+    @ObservedObject private var preferences = UserPreferences.shared
+
+    var body: some View {
+        PeopleWorkspace(library: library, review: library.peopleReview, tags: library.tagStore)
+            .tint(preferences.customAccent.color)
+    }
+}
+
+extension Notification.Name {
+    static let ducksortShowConfirmedTags = Notification.Name("ducksortShowConfirmedTags")
 }
 
 private final class PanelDelegate: NSObject, NSWindowDelegate {

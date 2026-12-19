@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import AppKit
+import Combine
 import ImageIO
 import UniformTypeIdentifiers
 @testable import DuckSort
@@ -1259,5 +1260,318 @@ struct PeopleWorkspaceTests {
         #expect(review.autocompleteNames(matching: "al", tags: tags) == ["Alan", "Albert", "Alex", "Alice", "Alicia"])
         #expect(review.autocompleteNames(matching: "al", tags: tags, limit: 6) == ["Alan", "Albert", "Alex", "Alice", "Alicia", "Callum"])
         await tags.waitForSave()
+    }
+
+    @Test func canvasAspectPrefersActualImageDimensionsOverFallback() {
+        #expect(PeopleCanvasGeometry.aspectRatio(imageSize: CGSize(width: 800, height: 1200), faceAspect: nil) == CGFloat(800.0 / 1200.0))
+        #expect(PeopleCanvasGeometry.aspectRatio(imageSize: nil, faceAspect: 0.75) == 0.75)
+        #expect(PeopleCanvasGeometry.aspectRatio(imageSize: nil, faceAspect: nil) == 1.5)
+        #expect(
+            PeopleCanvasGeometry.faceRect(
+                for: CGRect(x: 0.25, y: 0.5, width: 0.2, height: 0.25),
+                in: CGSize(width: 400, height: 200)
+            ) == CGRect(x: 100, y: 100, width: 80, height: 50)
+        )
+    }
+
+    @Test func canvasPreviewStateHandlesMissingAndStaleErrors() {
+        let firstURL = URL(fileURLWithPath: "/tmp/first.jpg")
+        let secondURL = URL(fileURLWithPath: "/tmp/second.jpg")
+
+        #expect(
+            PeopleCanvasPreviewState.resolve(
+                previewURL: nil,
+                hasHighResImage: false,
+                hasLowResImage: false,
+                loadError: nil,
+                failedURL: nil
+            ) == .unavailable("No preview image is available for this photo.")
+        )
+        #expect(
+            PeopleCanvasPreviewState.resolve(
+                previewURL: secondURL,
+                hasHighResImage: false,
+                hasLowResImage: false,
+                loadError: "Failed to load image",
+                failedURL: firstURL
+            ) == .loading
+        )
+        #expect(
+            PeopleCanvasPreviewState.resolve(
+                previewURL: secondURL,
+                hasHighResImage: false,
+                hasLowResImage: false,
+                loadError: "Failed to load image",
+                failedURL: secondURL
+            ) == .unavailable("Failed to load image")
+        )
+        #expect(
+            PeopleCanvasPreviewState.resolve(
+                previewURL: secondURL,
+                hasHighResImage: false,
+                hasLowResImage: true,
+                loadError: "Failed to load image",
+                failedURL: secondURL
+            ) == .image(isHighResolution: false)
+        )
+        #expect(
+            PeopleCanvasPreviewState.resolve(
+                previewURL: secondURL,
+                hasHighResImage: true,
+                hasLowResImage: false,
+                loadError: nil,
+                failedURL: nil
+            ) == .image(isHighResolution: true)
+        )
+    }
+
+    @Test func floatingWindowManagerRoutesConfirmedTagsToOwningMainWindow() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let firstDir = root.appendingPathComponent("first")
+        let secondDir = root.appendingPathComponent("second")
+        try FileManager.default.createDirectory(at: firstDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: secondDir, withIntermediateDirectories: true)
+        let firstLibrary = try library(at: firstDir)
+        let secondLibrary = try library(at: secondDir)
+        let firstWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let secondWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        firstWindow.isReleasedWhenClosed = false
+        secondWindow.isReleasedWhenClosed = false
+
+        let manager = FloatingWindowManager.shared
+        let previousActive = manager.activeViewModel
+        var receivedObjects: [AnyObject] = []
+        let cancellable = NotificationCenter.default.publisher(for: .ducksortShowConfirmedTags)
+            .sink { note in
+                if let object = note.object as AnyObject? {
+                    receivedObjects.append(object)
+                }
+            }
+        defer {
+            cancellable.cancel()
+            manager.activeViewModel = previousActive
+            firstWindow.close()
+            secondWindow.close()
+        }
+
+        manager.registerMainWindow(firstWindow, for: firstLibrary)
+        manager.registerMainWindow(secondWindow, for: secondLibrary)
+        manager.activeViewModel = secondLibrary
+        #expect(manager.canApplyConfirmedTags)
+
+        manager.requestConfirmedTags()
+        #expect(receivedObjects.count == 1)
+        #expect(receivedObjects.last === secondLibrary)
+        #expect(receivedObjects.last !== firstLibrary)
+
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: firstWindow)
+        #expect(manager.activeViewModel === firstLibrary)
+
+        manager.requestConfirmedTags()
+        #expect(receivedObjects.count == 2)
+        #expect(receivedObjects.last === firstLibrary)
+
+        NotificationCenter.default.post(name: NSWindow.didBecomeMainNotification, object: secondWindow)
+        #expect(manager.activeViewModel === secondLibrary)
+
+        manager.requestConfirmedTags(for: firstLibrary)
+        #expect(receivedObjects.count == 3)
+        #expect(receivedObjects.last === firstLibrary)
+        #expect(manager.activeViewModel === firstLibrary)
+
+        manager.activeViewModel = nil
+        #expect(!manager.canApplyConfirmedTags)
+
+        // Unregistered library disables Apply Confirmed Tags and suppresses posting.
+        let thirdDir = root.appendingPathComponent("third")
+        try FileManager.default.createDirectory(at: thirdDir, withIntermediateDirectories: true)
+        let thirdLibrary = try library(at: thirdDir)
+        manager.activeViewModel = thirdLibrary
+        #expect(!manager.canApplyConfirmedTags)
+        let countBeforeUnregistered = receivedObjects.count
+        manager.requestConfirmedTags(for: thirdLibrary)
+        #expect(receivedObjects.count == countBeforeUnregistered)
+
+        // Focusing a registered People window belonging to firstLibrary routes to firstLibrary.
+        manager.activeViewModel = secondLibrary
+        let existingWindowIDs = Set(NSApp.windows.map(ObjectIdentifier.init))
+        manager.showPeople(viewModel: firstLibrary)
+        let peopleWindow = try #require(
+            NSApp.windows.first {
+                $0.identifier == FloatingWindowManager.peopleWindowID
+                    && !existingWindowIDs.contains(ObjectIdentifier($0))
+            }
+        )
+        defer { peopleWindow.close() }
+        manager.activeViewModel = secondLibrary
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: peopleWindow)
+        #expect(manager.activeViewModel === firstLibrary)
+        manager.requestConfirmedTags()
+        #expect(receivedObjects.count == countBeforeUnregistered + 1)
+        #expect(receivedObjects.last === firstLibrary)
+
+        // Real busy state transitions flip canApplyConfirmedTags false while active.
+        #expect(manager.canApplyConfirmedTags)
+
+        let destDir = root.appendingPathComponent("dest")
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        firstLibrary.photoSets[0].isSelected = true
+        firstLibrary.transferSelectedPhotoSets(operation: .copy, to: destDir)
+        #expect(firstLibrary.isTransferring)
+        #expect(!manager.canApplyConfirmedTags)
+        while firstLibrary.isTransferring {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.canApplyConfirmedTags)
+
+        let applyPhotoID = firstLibrary.photoSets[0].id
+        let applyTask = Task {
+            await firstLibrary.applyPeopleKeywords([applyPhotoID: ["Alex"]], selected: [applyPhotoID])
+        }
+        await Task.yield()
+        #expect(firstLibrary.isApplyingPeople)
+        #expect(!manager.canApplyConfirmedTags)
+        _ = await applyTask.value
+        await firstLibrary.waitForPendingEdits()
+        #expect(manager.canApplyConfirmedTags)
+
+        firstLibrary.scanSourceDirectories([firstDir])
+        #expect(firstLibrary.isScanning)
+        #expect(!manager.canApplyConfirmedTags)
+        while firstLibrary.isScanning {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        while firstLibrary.exifLoadProgress != nil || firstLibrary.photoMetadata.count < firstLibrary.photoSets.count {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.canApplyConfirmedTags)
+
+        // Closing the owning main window flips canApplyConfirmedTags false and suppresses posting.
+        let countBeforeClose = receivedObjects.count
+        firstWindow.close()
+        #expect(!manager.canApplyConfirmedTags)
+        manager.requestConfirmedTags(for: firstLibrary)
+        #expect(receivedObjects.count == countBeforeClose)
+
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: secondWindow)
+        #expect(manager.activeViewModel === secondLibrary)
+        #expect(manager.canApplyConfirmedTags)
+
+        await firstLibrary.tagStore.waitForSave()
+        await secondLibrary.tagStore.waitForSave()
+        await thirdLibrary.tagStore.waitForSave()
+    }
+
+    @Test func remainingPhotosCountsIncompleteAndFailedPassesWhenIdle() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = root.appendingPathComponent("People")
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+        let color = CGColor(red: 0.4, green: 0.5, blue: 0.6, alpha: 1)
+
+        let visionOnlyURL = root.appendingPathComponent("visionOnly.jpg")
+        let yuNetOnlyURL = root.appendingPathComponent("yuNetOnly.jpg")
+        let completeURL = root.appendingPathComponent("complete.jpg")
+        let failedURL = root.appendingPathComponent("failed.jpg")
+        for url in [visionOnlyURL, yuNetOnlyURL, completeURL, failedURL] {
+            try writeJPEG(width: 64, height: 64, color: color, to: url)
+        }
+
+        let visionOnly = PhotoSet(baseName: "visionOnly", mediaFiles: [visionOnlyURL], editPath: nil)
+        let yuNetOnly = PhotoSet(baseName: "yuNetOnly", mediaFiles: [yuNetOnlyURL], editPath: nil)
+        let complete = PhotoSet(baseName: "complete", mediaFiles: [completeURL], editPath: nil)
+        let failed = PhotoSet(baseName: "failed", mediaFiles: [failedURL], editPath: nil)
+
+        let scanner = PeopleScanner()
+        let (visionFile, _) = try await scanner.lookup(visionOnlyURL, in: store, selection: selection, directory: models)
+        let (yuNetFile, _) = try await scanner.lookup(yuNetOnlyURL, in: store, selection: selection, directory: models)
+        let (completeFile, _) = try await scanner.lookup(completeURL, in: store, selection: selection, directory: models)
+        let (failedFile, _) = try await scanner.lookup(failedURL, in: store, selection: selection, directory: models)
+
+        let face1 = try syntheticFace()
+        let face2 = try syntheticFace()
+        let face3 = try syntheticFace()
+        try PhotoReview(faces: [face1], completed: [.vision]).write(to: visionFile)
+        try PhotoReview(faces: [face2], completed: [.yuNet]).write(to: yuNetFile)
+        try PhotoReview(faces: [face3], completed: [.vision, .yuNet]).write(to: completeFile)
+        try Data("corrupt plist".utf8).write(to: failedFile)
+
+        let review = PeopleReview(store: store)
+        await review.scan([visionOnly, yuNetOnly, complete, failed], selection: selection, directory: models, paused: true)
+        #expect(review.faces[visionOnly.id]?.count == 1)
+        #expect(review.faces[yuNetOnly.id]?.count == 1)
+        #expect(review.remainingPhotos(total: 4) == 2)
+        #expect(review.remainingPhotos(total: 5) == 3)
+
+        try PhotoReview(faces: [face1], completed: [.vision, .yuNet]).write(to: visionFile)
+        try PhotoReview(faces: [face2], completed: [.vision, .yuNet]).write(to: yuNetFile)
+        await review.scan([visionOnly, yuNetOnly, complete, failed], selection: selection, directory: models, paused: true)
+        #expect(review.remainingPhotos(total: 4) == 0)
+    }
+
+    @Test func pendingConfirmedTagCountMatchesPlanAcrossStates() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try library(at: root)
+        let photos = model.photoSets
+        let peopleDir = model.tagStore.peopleDirectory
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+
+        // Empty state before any confirmations exist.
+        #expect(model.pendingConfirmedTagCount() == 0)
+        #expect(model.confirmedTagPlan().isEmpty)
+
+        let scanner = PeopleScanner()
+        let url0 = try #require(photos[0].preferredPreviewURL)
+        let url1 = try #require(photos[1].preferredPreviewURL)
+        let url2 = try #require(photos[2].preferredPreviewURL)
+        let (file0, _) = try await scanner.lookup(url0, in: peopleDir, selection: selection, directory: models)
+        let (file1, _) = try await scanner.lookup(url1, in: peopleDir, selection: selection, directory: models)
+        let (file2, _) = try await scanner.lookup(url2, in: peopleDir, selection: selection, directory: models)
+        let face0a = try syntheticFace()
+        let face0b = try syntheticFace()
+        let face1 = try syntheticFace()
+        let face2 = try syntheticFace()
+        try PhotoReview(faces: [face0a, face0b], confirmed: [face0a.id: "Alex", face0b.id: "Sam"], completed: [.vision, .yuNet]).write(to: file0)
+        try PhotoReview(faces: [face1], confirmed: [face1.id: "Alex"], completed: [.vision, .yuNet]).write(to: file1)
+        try PhotoReview(faces: [face2], completed: [.vision, .yuNet]).write(to: file2)
+
+        await model.peopleReview.scan(photos, selection: selection, directory: models, paused: true)
+        #expect(model.pendingConfirmedTagCount() == 2)
+        #expect(model.pendingConfirmedTagCount() == model.confirmedTagPlan().count)
+
+        let peopleCategory = model.tagStore.addCategory(name: "People")
+        let alexLower = model.tagStore.addTag(name: "alex", categoryID: peopleCategory.id)
+        let sam = model.tagStore.addTag(name: "Sam", categoryID: peopleCategory.id)
+
+        // Photo 0 has Alex applied (different case) while Sam is still missing.
+        model.tagStore.setTags([alexLower.id], for: photos[0].id)
+        #expect(model.pendingConfirmedTagCount() == 2)
+        #expect(model.pendingConfirmedTagCount() == model.confirmedTagPlan().count)
+
+        // Photo 0 is now fully applied; only photo 1 remains pending.
+        model.tagStore.setTags([alexLower.id, sam.id], for: photos[0].id)
+        #expect(model.pendingConfirmedTagCount() == 1)
+        #expect(model.pendingConfirmedTagCount() == model.confirmedTagPlan().count)
+
+        // Both photos are fully applied.
+        model.tagStore.setTags([alexLower.id], for: photos[1].id)
+        #expect(model.pendingConfirmedTagCount() == 0)
+        #expect(model.pendingConfirmedTagCount() == model.confirmedTagPlan().count)
+
+        await model.tagStore.waitForSave()
     }
 }

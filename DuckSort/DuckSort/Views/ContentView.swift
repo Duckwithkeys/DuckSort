@@ -41,7 +41,9 @@ struct ContentView: View {
                 .disabled(viewModel.isApplyingPeople)
         }
         .tint(preferences.customAccent.color)
-        .background(WindowConfigurator())
+        .background(WindowConfigurator { window in
+            FloatingWindowManager.shared.registerMainWindow(window, for: viewModel)
+        })
         .background(PeopleAnalysis(library: viewModel))
         .focusedSceneObject(viewModel)
         .frame(minWidth: 920, minHeight: 640)
@@ -82,6 +84,7 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showConfirmedTags) {
                 ConfirmedTags(library: viewModel)
+                    .tint(preferences.customAccent.color)
             }
             .sheet(isPresented: $showInsights) {
                 InsightsView(
@@ -105,6 +108,13 @@ struct ContentView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .ducksortShowOnboarding)) { _ in
                 showOnboarding = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .ducksortShowConfirmedTags)) { note in
+                guard (note.object as? PhotoLibraryViewModel) === viewModel,
+                      !viewModel.isApplyingPeople,
+                      !viewModel.isScanning,
+                      !viewModel.isTransferring else { return }
+                showConfirmedTags = true
             }
     }
 
@@ -248,88 +258,88 @@ struct ContentView: View {
                 .help("Move originals to destination using selected rule")
             }
 
-            ToolbarItemGroup(placement: .primaryAction) {
-                Menu {
-                    Button("Review Faces") {
-                        FloatingWindowManager.shared.showPeople(viewModel: viewModel)
-                    }
-                    Button("Apply Confirmed Tags…") { showConfirmedTags = true }
-                        .disabled(viewModel.isApplyingPeople || viewModel.isScanning || viewModel.isTransferring)
+            trailingToolbarItems
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var trailingToolbarItems: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            PeopleToolbarMenu(
+                viewModel: viewModel,
+                review: viewModel.peopleReview,
+                showConfirmedTags: $showConfirmedTags
+            )
+
+            Button {
+                showInsights = true
+            } label: {
+                Label("Insights", systemImage: "chart.bar.xaxis")
+                    .foregroundStyle(Theme.Color.textSecondary)
+            }
+            .help("Camera & Lens Performance Insights")
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            HStack(spacing: Theme.Space.s6) {
+                Button {
+                    gridItemWidth = max(120, gridItemWidth - 20)
                 } label: {
-                    Label("People", systemImage: "person.2")
-                } primaryAction: {
-                    FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+                    Image(systemName: "photo")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.Color.textSecondary)
                 }
-                .help("Review faces or use the menu to apply confirmed tags")
+                .buttonStyle(.plain)
+                .help("Smaller Thumbnails")
+
+                Slider(value: $gridItemWidth, in: 120...360)
+                    .frame(width: 96)
+                    .controlSize(.small)
+                    .help("Thumbnail Size")
 
                 Button {
-                    showInsights = true
+                    gridItemWidth = min(360, gridItemWidth + 20)
                 } label: {
-                    Label("Insights", systemImage: "chart.bar.xaxis")
+                    Image(systemName: "photo")
+                        .font(.system(size: 14))
                         .foregroundStyle(Theme.Color.textSecondary)
                 }
-                .help("Camera & Lens Performance Insights")
-
-                HStack(spacing: Theme.Space.s6) {
-                    Button {
-                        gridItemWidth = max(120, gridItemWidth - 20)
-                    } label: {
-                        Image(systemName: "photo")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.Color.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Smaller Thumbnails")
-
-                    Slider(value: $gridItemWidth, in: 120...360)
-                        .frame(width: 96)
-                        .controlSize(.small)
-                        .help("Thumbnail Size")
-
-                    Button {
-                        gridItemWidth = min(360, gridItemWidth + 20)
-                    } label: {
-                        Image(systemName: "photo")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Theme.Color.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Larger Thumbnails")
-                }
-                .padding(.horizontal, Theme.Space.s4)
+                .buttonStyle(.plain)
+                .help("Larger Thumbnails")
             }
+            .padding(.horizontal, Theme.Space.s4)
+        }
 
-            ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: Theme.Space.s6) {
-                    Image(systemName: "photo.stack")
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: Theme.Space.s6) {
+                Image(systemName: "photo.stack")
+                    .foregroundStyle(Theme.Color.textSecondary)
+
+                let total = viewModel.filteredPhotoSets.count
+                let selected = viewModel.selectedCount
+
+                Text("\(total)")
+                    .font(Theme.Font.callout)
+                    .foregroundStyle(Theme.Color.textSecondary)
+
+                if selected > 0 {
+                    Text("•")
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.Color.textSecondary)
 
-                    let total = viewModel.filteredPhotoSets.count
-                    let selected = viewModel.selectedCount
-
-                    Text("\(total)")
-                        .font(Theme.Font.callout)
-                        .foregroundStyle(Theme.Color.textSecondary)
-
-                    if selected > 0 {
-                        Text("•")
-                            .font(Theme.Font.caption)
-                            .foregroundStyle(Theme.Color.textSecondary)
-
-                        HStack(spacing: 3) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Theme.Color.success)
-                            Text("\(selected)")
-                                .font(Theme.Font.callout)
-                                .foregroundStyle(Theme.Color.textPrimary)
-                        }
+                    HStack(spacing: 3) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Theme.Color.success)
+                        Text("\(selected)")
+                            .font(Theme.Font.callout)
+                            .foregroundStyle(Theme.Color.textPrimary)
                     }
                 }
-                .fixedSize(horizontal: true, vertical: true)
-                .padding(.trailing, 16)
-                .help("Library status (\(viewModel.filterRule.rawValue))")
             }
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(.trailing, 16)
+            .help("Library status (\(viewModel.filterRule.rawValue))")
         }
     }
 }
@@ -780,8 +790,41 @@ struct PulsingDropTargetOverlay: View {
     }
 }
 
+// MARK: - People Toolbar Menu
+private struct PeopleToolbarMenu: View {
+    @ObservedObject var viewModel: PhotoLibraryViewModel
+    @ObservedObject var review: PeopleReview
+    @Binding var showConfirmedTags: Bool
+
+    var body: some View {
+        let scanStatus = review.scanStatus(total: viewModel.photoSets.count)
+        let pendingCount = viewModel.pendingConfirmedTagCount()
+        Menu {
+            if let scanStatus {
+                Button("Scanning: \(scanStatus)") {}
+                    .disabled(true)
+                Divider()
+            }
+            Button("Review Faces") {
+                FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+            }
+            Button(pendingCount > 0 ? "Apply Confirmed Tags (\(pendingCount))…" : "Apply Confirmed Tags…") {
+                showConfirmedTags = true
+            }
+            .disabled(viewModel.isApplyingPeople || viewModel.isScanning || viewModel.isTransferring)
+        } label: {
+            Label("People", systemImage: "person.2")
+        } primaryAction: {
+            FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+        }
+        .help(scanStatus.map { "People — Scanning: \($0)" } ?? "Review faces or use the menu to apply confirmed tags")
+    }
+}
+
 // MARK: - Window Configurator
 struct WindowConfigurator: NSViewRepresentable {
+    var onAttach: ((NSWindow) -> Void)? = nil
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
@@ -802,6 +845,7 @@ struct WindowConfigurator: NSViewRepresentable {
         window.titleVisibility = .hidden
         window.styleMask.insert(.fullSizeContentView)
         window.backgroundColor = NSColor(Theme.Color.background)
+        onAttach?(window)
     }
 }
 

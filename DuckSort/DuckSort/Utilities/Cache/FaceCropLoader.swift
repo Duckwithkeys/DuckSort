@@ -64,6 +64,7 @@ actor FaceCropLoader {
     }
 
     func orientedSource(for url: URL) throws -> CGImage {
+        try Task.checkCancellation()
         guard let source = ThumbnailSource(url) else { throw FaceModelError.unreadable }
         return try orientedSource(for: source)
     }

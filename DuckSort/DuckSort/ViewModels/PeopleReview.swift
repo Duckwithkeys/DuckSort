@@ -360,7 +360,9 @@ final class PeopleReview: ObservableObject {
 
     func remainingPhotos(total: Int) -> Int {
         if pass != nil { return passRemaining }
-        return max(0, total - faces.keys.count - failures.keys.filter { faces[$0] == nil }.count)
+        let doneCount = completedPasses.values.filter { $0.count == 2 }.count
+        let failedCount = failures.keys.filter { completedPasses[$0]?.count != 2 }.count
+        return max(0, total - doneCount - failedCount)
     }
 
     func scanStatus(total: Int) -> String? {

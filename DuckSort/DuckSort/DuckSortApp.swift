@@ -60,6 +60,14 @@ struct DuckSortApp: App {
                         windowManager.showPeople(viewModel: library, photoID: photo.id)
                     }
                 }.disabled(library?.currentFocusedPhotoSet == nil)
+                Divider()
+                Button("Apply Confirmed Tags…") {
+                    windowManager.requestConfirmedTags(for: library)
+                }
+                .disabled(
+                    library.map { !windowManager.canApplyConfirmedTags(for: $0) }
+                        ?? !windowManager.canApplyConfirmedTags
+                )
             }
 
             CommandMenu("Sort") {
