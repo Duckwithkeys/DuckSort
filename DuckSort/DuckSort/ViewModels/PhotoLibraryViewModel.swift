@@ -317,6 +317,10 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var sidecarWarning: [URL] = []
 
     private func canEdit(_ id: UUID) -> Bool {
+        !isApplyingPeople && hasEditableSidecars(id)
+    }
+
+    private func hasEditableSidecars(_ id: UUID) -> Bool {
         guard let index = photoSetIndex[id] else { return false }
         return photoSets[index].sidecarConflicts.isEmpty
     }
@@ -1566,10 +1570,11 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
-    var canUndo: Bool { undoManager.canUndo }
-    var canRedo: Bool { undoManager.canRedo }
+    var canUndo: Bool { !isApplyingPeople && undoManager.canUndo }
+    var canRedo: Bool { !isApplyingPeople && undoManager.canRedo }
 
     func undo() {
+        guard !isApplyingPeople else { return }
         guard let before = undoManager.popUndo(pushingRedo: { ids in captureState(for: ids) }) else {
             statusMessage = "Nothing to undo."
             return
@@ -1580,6 +1585,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func redo() {
+        guard !isApplyingPeople else { return }
         guard let after = undoManager.popRedo(pushingUndo: { ids in captureState(for: ids) }) else {
             statusMessage = "Nothing to redo."
             return
@@ -2057,6 +2063,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     private(set) var peopleApplyTask: Task<Void, Never>?
+    @Published private(set) var isApplyingPeople = false
 
     func proposedPeople(for id: UUID) -> Set<String> {
         let assigned = Set(tagStore.assignedTags(for: id).map { $0.name.lowercased() })
@@ -2064,15 +2071,16 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func applyPeople(to id: UUID, advance: Bool = false) {
-        guard peopleApplyTask == nil else { return }
+        guard peopleApplyTask == nil, !isApplyingPeople else { return }
         let names = proposedPeople(for: id)
         guard !names.isEmpty else {
             setStatusMessage("No new People tags. Review faces in People.")
             return
         }
+        let operation = enqueuePeopleKeywords([id: names], selected: [id], requireConfirmation: false)
         peopleApplyTask = Task { [self] in
             defer { peopleApplyTask = nil }
-            let result = await applyPeopleKeywords([id: names], selected: [id])
+            let result = await operation.value
             if let failure = result.failures[id] {
                 errorMessage = failure
             } else if result.changed.contains(id) {
@@ -2082,13 +2090,13 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
-    func confirmedTagPlan(person: String? = nil) -> [UUID: Set<String>] {
+    func confirmedTagPlan() -> [UUID: Set<String>] {
         var plan: [UUID: Set<String>] = [:]
         for photo in photoSets {
             let names = confirmedNames(for: photo.id)
             guard !names.isEmpty else { continue }
             let assigned = Set(tagStore.assignedTags(for: photo.id).map { $0.name.lowercased() })
-            let additions = names.filter { (person == nil || person == $0) && !assigned.contains($0.lowercased()) }
+            let additions = names.filter { !assigned.contains($0.lowercased()) }
             if !additions.isEmpty { plan[photo.id] = additions }
         }
         return plan
@@ -2105,8 +2113,22 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Never expand the caller's explicit targets to the current grid selection.
     func applyPeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>,
                              requireConfirmation: Bool = false) async -> PeopleApplyResult {
+        guard !isApplyingPeople else {
+            return PeopleApplyResult(failures: Dictionary(uniqueKeysWithValues: selected.map {
+                ($0, "People tags are already being saved. Try again when the save finishes.")
+            }))
+        }
+        return await enqueuePeopleKeywords(names, selected: selected, requireConfirmation: requireConfirmation).value
+    }
+
+    private func enqueuePeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>,
+                                       requireConfirmation: Bool) -> Task<PeopleApplyResult, Never> {
+        // Ordinary edits snapshot keywords immediately. Keep them out until the
+        // sidecars, in-memory tags and undo entry all describe the same change.
+        isApplyingPeople = true
         let previous = tagTask
         let operation = Task { @MainActor [self] in
+            defer { isApplyingPeople = false }
             await previous?.value
             var result = PeopleApplyResult()
             var before: [CullingState] = []
@@ -2116,7 +2138,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                     result.failures[id] = "Face confirmations changed. Review this photo again."
                     continue
                 }
-                guard !isScanning, !isTransferring, canEdit(id), let index = photoSetIndex[id],
+                guard !isScanning, !isTransferring, hasEditableSidecars(id), let index = photoSetIndex[id],
                       let metadata = photoMetadata[id] else {
                     result.failures[id] = "Photo unavailable, still loading or has conflicting sidecars."
                     continue
@@ -2140,7 +2162,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                     result.failures[id] = error.localizedDescription
                     continue
                 }
-                guard canEdit(id) else {
+                guard hasEditableSidecars(id) else {
                     result.failures[id] = "The library changed while saving. Rescan to refresh keywords."
                     continue
                 }
@@ -2162,7 +2184,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             return result
         }
         tagTask = Task { _ = await operation.value }
-        return await operation.value
+        return operation
     }
     
     @discardableResult

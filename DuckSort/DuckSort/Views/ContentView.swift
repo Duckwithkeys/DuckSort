@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var showFilterPopover: Bool = false
     @State private var showTagsPopover: Bool = false
     @State private var showInsights: Bool = false
+    @State private var showConfirmedTags = false
     @State private var hoverToolbarRating: Int? = nil
     @State private var hoverEdit: Bool = false
     @State private var hoverFlag: Bool = false
@@ -37,6 +38,7 @@ struct ContentView: View {
     var body: some View {
         ErrorBoundaryView(errorMessage: nil) {
             MainLayout(viewModel: viewModel)
+                .disabled(viewModel.isApplyingPeople)
         }
         .tint(preferences.customAccent.color)
         .background(WindowConfigurator())
@@ -77,6 +79,9 @@ struct ContentView: View {
                     }
                 )
                 .frame(minWidth: 800, minHeight: 500)
+            }
+            .sheet(isPresented: $showConfirmedTags) {
+                ConfirmedTags(library: viewModel)
             }
             .sheet(isPresented: $showInsights) {
                 InsightsView(
@@ -244,12 +249,18 @@ struct ContentView: View {
             }
 
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+                Menu {
+                    Button("Review Faces") {
+                        FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+                    }
+                    Button("Apply Confirmed Tags…") { showConfirmedTags = true }
+                        .disabled(viewModel.isApplyingPeople || viewModel.isScanning || viewModel.isTransferring)
                 } label: {
                     Label("People", systemImage: "person.2")
+                } primaryAction: {
+                    FloatingWindowManager.shared.showPeople(viewModel: viewModel)
                 }
-                .help("Review faces and apply names to checked photos")
+                .help("Review faces or use the menu to apply confirmed tags")
 
                 Button {
                     showInsights = true
@@ -370,6 +381,7 @@ struct PhotoKeyboardShortcuts {
 
     func handle(_ event: NSEvent, firstResponder: NSResponder?,
                 toggleShortcut: String? = nil, editorShortcut: String? = nil) -> Bool {
+        guard !viewModel.isApplyingPeople else { return false }
         guard !isEditingText(firstResponder) else { return false }
 
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])

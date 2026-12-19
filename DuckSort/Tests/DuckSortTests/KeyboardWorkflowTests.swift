@@ -41,6 +41,40 @@ struct KeyboardWorkflowTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func differentPeopleBlocksSuggestionsAndPeopleShortcut() async throws {
+        try await withLibrary(viewer: true, autoAdvance: true) { keys, photos in
+            let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+            let models = root.appendingPathComponent("PeopleModels")
+            let image = try Data(contentsOf: root.appendingPathComponent("astronaut.png"))
+            let model = keys.viewModel
+            let review = model.peopleReview
+            for photo in photos {
+                try image.write(to: try #require(photo.preferredPreviewURL))
+                model.setPhotoMetadata(for: photo.id, metadata: MetadataSnapshot())
+            }
+            await review.scan(photos, selection: .init(), directory: models)
+            let faces = try photos.map { try #require(review.faces[$0.id]?.first) }
+            review.separateFaces([faces[0].id, faces[1].id], person: nil)
+            review.confirm("Seth", for: faces[1])
+            #expect(review.suggestion(for: faces[0]) == nil)
+            review.confirm("Seth", for: faces[2])
+            await review.scan(photos, selection: .init(), directory: models, paused: true)
+            #expect(model.proposedPeople(for: photos[0].id).isEmpty)
+            #expect(model.proposedPeople(for: photos[3].id) == ["Seth"])
+            model.focusedPhotoIndex = try #require(model.filteredPhotoSets.firstIndex { $0.id == photos[0].id })
+            try #require(model.currentFocusedPhotoSet?.id == photos[0].id)
+            try keys.press("p")
+            await model.peopleApplyTask?.value
+            #expect(model.currentFocusedPhotoSet?.id == photos[0].id)
+            let didRegisterUndo = model.canUndo
+            #expect(!didRegisterUndo)
+            #expect(XMPTaggingService().readSidecarData(from: photos[0]).tags.isEmpty)
+            review.confirm("Sam", for: faces[0])
+            #expect(model.proposedPeople(for: photos[0].id) == ["Sam"])
+        }
+    }
+
     private func withLibrary(
         viewer: Bool = false, autoAdvance: Bool = false,
         _ check: (PhotoKeyboardShortcuts, [PhotoSet]) async throws -> Void

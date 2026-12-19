@@ -70,7 +70,6 @@ enum FaceClusters {
                 var preferred: [String: Float] = [:]
                 var votes: [String: Int] = [:]
                 let rejected = roster.rejected?[face.id] ?? []
-                let blocked = Set(rejected.compactMap { references[$0]?.name })
                 for (id, ref) in eligible {
                     guard ref.embedding.selection == face.embedding.selection,
                           ref.embedding.values.count == face.embedding.values.count else { continue }
@@ -87,7 +86,7 @@ enum FaceClusters {
                 guard let match = ranking.max(by: { $0.value < $1.value }),
                       ranking.values.filter({ $0 == match.value }).count == 1,
                       match.value >= 0.60 || votes[match.key, default: 0] >= 2,
-                      !blocked.contains(match.key),
+                      !roster.rejects(match.key, for: face.id, references: references),
                       !occupied.indices.contains(index) || !occupied[index].contains(match.key),
                       rejected.isDisjoint(with: groups[match.key] ?? []),
                       match.value > (best[match.key]?.score ?? 0) else { continue }
@@ -150,6 +149,11 @@ struct PeopleGroups: Codable, Sendable {
     var members: [String: Set<UUID>] = [:]
     var active: Set<String> = []
     var scope = PeopleScope.global
+
+    // A different example of the same person must not undo a pair rejection.
+    func rejects(_ name: String, for face: UUID, references: [UUID: FaceReference]) -> Bool {
+        rejected?[face]?.contains { references[$0]?.name == name } ?? false
+    }
 }
 
 struct FaceReference: Sendable {
@@ -575,7 +579,13 @@ final class PeopleReview: ObservableObject {
     }
 
     func suggestion(for face: ReviewFace) -> (name: String, score: Float)? {
-        guard confirmed[face.id] == nil, !ignored.contains(face.id) else { return nil }
+        guard confirmed[face.id] == nil, !ignored.contains(face.id),
+              let match = bestMatch(for: face),
+              !roster.rejects(match.name, for: face.id, references: references) else { return nil }
+        return match
+    }
+
+    private func bestMatch(for face: ReviewFace) -> (name: String, score: Float)? {
         var member: (name: String, score: Float)?
         var outsider: (name: String, score: Float)?
         for (id, reference) in references {

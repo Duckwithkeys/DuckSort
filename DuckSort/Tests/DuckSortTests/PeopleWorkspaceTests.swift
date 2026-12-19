@@ -173,7 +173,9 @@ struct PeopleWorkspaceTests {
         #expect(!model.proposedPeople(for: photos[2].id).isEmpty)
         let plan = model.confirmedTagPlan()
         #expect(plan == [photos[0].id: ["Alex"], photos[1].id: ["Sam"]])
-        #expect(model.confirmedTagPlan(person: "Alex") == [photos[0].id: ["Alex"]])
+        var preview = ConfirmedTagPreview(names: plan)
+        preview.person = "Alex"
+        #expect(preview.plan == [photos[0].id: ["Alex"]])
         review.confirm("Pat", for: second)
         let result = await model.applyConfirmedTags(plan, selected: Set(photos.map(\.id)))
         #expect(result.changed == [photos[0].id])
@@ -636,6 +638,53 @@ struct PeopleWorkspaceTests {
         }
         for photo in library.photoSets { library.setPhotoMetadata(for: photo.id, metadata: MetadataSnapshot()) }
         return library
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func peopleApplyProtectsThePhotoUntilUndoIsRegistered() async throws {
+        let fixtures = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try library(at: root)
+        let photo = model.photoSets[0]
+        try Data(contentsOf: fixtures.appendingPathComponent("astronaut.png")).write(to: try #require(photo.preferredPreviewURL))
+        let review = model.peopleReview
+        await review.scan([photo], selection: .init(), directory: fixtures.appendingPathComponent("PeopleModels"))
+        review.confirm("Alex", for: try #require(review.faces[photo.id]?.first))
+        let sport = model.tagStore.ensureTag(named: "Sport")
+        model.applyTag(sport, to: photo.id)
+        model.applyPeople(to: photo.id)
+        #expect(!model.canUndo)
+        model.undo()
+        model.clearTags(for: photo.id)
+        #expect(model.tagStore.assignedTagIDs(for: photo.id) == [sport.id])
+        await model.peopleApplyTask?.value
+        await model.waitForPendingEdits()
+        let xmp = XMPTaggingService()
+        #expect(xmp.readSidecarData(from: photo).tags == ["Sport", "Alex"])
+        #expect(model.canUndo)
+        model.undo()
+        await model.waitForPendingEdits()
+        #expect(xmp.readSidecarData(from: photo).tags == ["Sport"])
+        model.clearTags(for: photo.id)
+        await model.waitForPendingEdits()
+        #expect(xmp.readSidecarData(from: photo).tags.isEmpty)
+        await model.tagStore.waitForSave()
+    }
+
+    @Test func confirmedPreviewKeepsSkippedPhotosAcrossPeopleFilters() {
+        let first = UUID(), second = UUID(), both = UUID()
+        var preview = ConfirmedTagPreview(names: [first: ["Alex"], second: ["Sam"], both: ["Alex", "Sam"]])
+        #expect(preview.people == ["Alex", "Sam"])
+        #expect(preview.selected == [first, second, both])
+        preview.excluded.insert(both)
+        preview.person = "Sam"
+        #expect(preview.plan == [second: ["Sam"], both: ["Sam"]])
+        #expect(preview.selected == [second])
+        preview.person = "Alex"
+        #expect(preview.selected == [first])
+        preview.person = nil
+        #expect(preview.selected == [first, second])
     }
 
     @Test func onlyExplicitPhotosReceiveTheirOwnKeywords() async throws {
