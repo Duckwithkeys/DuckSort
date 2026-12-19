@@ -57,7 +57,40 @@ struct SettingsAutoTaggingPaneView: View {
     }
 }
 
+struct PeopleModelInstallControls: View {
+    @ObservedObject private var download = PeopleModelDownload.shared
+    @AppStorage("people.modelDirectory") private var directory = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if download.task != nil {
+                HStack {
+                    Text(download.status).monospacedDigit()
+                    Button("Cancel") { download.cancel() }
+                }
+            } else {
+                if let error = download.error {
+                    Text(error).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    download.start()
+                } label: {
+                    if download.error != nil {
+                        Text("Retry Download")
+                    } else if directory == PeopleModelStore.location.path {
+                        Text("Verify and Repair Models")
+                    } else {
+                        Label("Download YuNet 1280 + AuraFace (242 MB)", systemImage: "arrow.down.circle")
+                    }
+                }
+                .help("Install and select the standard models. Photos stay on this Mac.")
+            }
+        }.controlSize(.small)
+    }
+}
+
 private struct PeopleModelSettings: View {
+    @ObservedObject private var download = PeopleModelDownload.shared
     @AppStorage("people.detector") private var detector = FaceModelSelection.Detector.yuNet1280
     @AppStorage("people.recognizer") private var recognizer = FaceModelSelection.Recognizer.sFace
     @AppStorage("people.modelDirectory") private var directory = ""
@@ -70,11 +103,14 @@ private struct PeopleModelSettings: View {
 
     var body: some View {
         Section {
+            PeopleModelInstallControls().disabled(comparing)
             LabeledContent("Compiled Core ML models") {
                 HStack(spacing: 8) {
                     if directory.isEmpty {
                         Text("Not Selected")
                             .foregroundStyle(.secondary)
+                    } else if directory == PeopleModelStore.location.path {
+                        Text("YuNet 1280 + AuraFace").help(directory)
                     } else {
                         Text(URL(fileURLWithPath: directory).lastPathComponent)
                             .foregroundStyle(.secondary)
@@ -92,7 +128,7 @@ private struct PeopleModelSettings: View {
                     }
                 }
             }
-            .disabled(comparing)
+            .disabled(comparing || download.task != nil)
 
             DisclosureGroup("Advanced · Face models") {
                 Picker("Detection", selection: $detector) {
@@ -100,18 +136,20 @@ private struct PeopleModelSettings: View {
                     Text("YuNet · 640 · FP32").tag(FaceModelSelection.Detector.yuNet)
                     Text("YuNet · 640 · FP16").tag(FaceModelSelection.Detector.yuNetHalf)
                 }
+                .disabled(directory == PeopleModelStore.location.path)
                 Picker("Recognition", selection: $recognizer) {
                     Text("SFace · FP32").tag(FaceModelSelection.Recognizer.sFace)
                     Text("SFace · FP16").tag(FaceModelSelection.Recognizer.sFaceHalf)
                     Text("AuraFace · FP32").tag(FaceModelSelection.Recognizer.auraFace)
                 }
+                .disabled(directory == PeopleModelStore.location.path)
                 Button(comparing ? "Comparing…" : "Compare Two Photos…", action: compare)
                     .disabled(directory.isEmpty)
                 if let message { Text(message).textSelection(.enabled) }
                 Text("Choose two photos with one face each. This experiment runs locally and leaves tags unchanged. Similarity scores are uncalibrated.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .disabled(comparing)
+            .disabled(comparing || download.task != nil)
             .onChange(of: selection) { message = nil }
         } header: {
             Text("People")

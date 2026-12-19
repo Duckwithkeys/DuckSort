@@ -877,8 +877,12 @@ final class PeopleReview: ObservableObject {
             let worker = PeopleScanner()
             // Restore every available reference before doing expensive inference on new photos.
             if let store {
-                let key = peopleKey(selection.indexKey, directory.standardizedFileURL.path)
+                let identity = try await worker.modelIdentity(selection, directory: directory)
+                let key = peopleKey(selection.indexKey, identity)
                 let catalog = store.appendingPathComponent("references-" + key + ".json")
+                let legacyKey = peopleKey(selection.indexKey, directory.standardizedFileURL.path)
+                let legacy = store.appendingPathComponent("references-" + legacyKey + ".json")
+                try await worker.restoreLegacyFile(from: legacy, to: catalog)
                 let previous = try await worker.readIndex(catalog)
                 guard !Task.isCancelled, token == generation else { return }
                 indexURL = catalog
@@ -1045,6 +1049,30 @@ actor PeopleScanner {
     nonisolated var unownedExecutor: UnownedSerialExecutor { Self.queue.asUnownedSerialExecutor() }
 
     private var pipeline: FacePipeline?
+    // Each scan owns one worker. Hash the models once, never once per photo.
+    private var identities: [URL: [FaceModelSelection: String]] = [:]
+
+    func modelIdentity(_ selection: FaceModelSelection, directory: URL) throws -> String {
+        if let cached = identities[directory]?[selection] { return cached }
+        let files = PeopleModelStore.files(in: directory, selection: selection)
+        let identity: String
+        if files.values.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) {
+            let hashes = try files.keys.sorted().compactMap { name in
+                try files[name].map { try PeopleModelStore.identity($0) }
+            }
+            identity = hashes.joined(separator: "-")
+        } else {
+            identity = directory.standardizedFileURL.path
+        }
+        identities[directory, default: [:]][selection] = identity
+        return identity
+    }
+
+    func restoreLegacyFile(from legacy: URL, to current: URL) throws {
+        let fm = FileManager.default
+        guard legacy != current, !fm.fileExists(atPath: current.path), fm.fileExists(atPath: legacy.path) else { return }
+        try fm.copyItem(at: legacy, to: current)
+    }
 
     func restoreAll(
         _ photos: [(id: UUID, url: URL)],
@@ -1100,9 +1128,13 @@ actor PeopleScanner {
             throw FaceModelError.unreadable
         }
         // PhotoSet IDs can change across imports. Sidecar edits must leave this key unchanged.
-        let digest = peopleKey(image.standardizedFileURL.path, size.stringValue, String(date.timeIntervalSinceReferenceDate),
-                               directory.standardizedFileURL.path, selection.indexKey)
-        let file = store.appendingPathComponent(digest + ".plist")
+        func record(_ identity: String) -> URL {
+            let digest = peopleKey(image.standardizedFileURL.path, size.stringValue, String(date.timeIntervalSinceReferenceDate),
+                                   identity, selection.indexKey)
+            return store.appendingPathComponent(digest + ".plist")
+        }
+        let file = record(try modelIdentity(selection, directory: directory))
+        try restoreLegacyFile(from: record(directory.standardizedFileURL.path), to: file)
         guard FileManager.default.fileExists(atPath: file.path) else { return (file, nil) }
         let saved = try PropertyListDecoder().decode(PhotoReview.self, from: Data(contentsOf: file))
         guard saved.faces.allSatisfy({ $0.embedding.selection == selection }) else { throw FaceModelError.incompatible }

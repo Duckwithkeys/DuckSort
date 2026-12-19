@@ -41,8 +41,8 @@ struct FaceModelSelection: Hashable, Codable, Sendable {
     }
 
     func isInstalled(in directory: URL) -> Bool {
-        [detector.rawValue, recognizer.rawValue].allSatisfy {
-            FileManager.default.fileExists(atPath: directory.appendingPathComponent($0 + ".mlmodelc").path)
+        PeopleModelStore.files(in: directory, selection: self).values.allSatisfy {
+            FileManager.default.fileExists(atPath: $0.path)
         }
     }
 }
@@ -119,9 +119,12 @@ struct FacePipeline {
     private let selection: FaceModelSelection
 
     init(selection: FaceModelSelection, directory: URL) throws {
-        guard selection.isInstalled(in: directory) else { throw FaceModelError.unavailable }
+        let files = PeopleModelStore.files(in: directory, selection: selection)
         func load(_ name: String) throws -> MLModel {
-            try MLModel(contentsOf: directory.appendingPathComponent(name + ".mlmodelc"))
+            guard let file = files[name], FileManager.default.fileExists(atPath: file.path) else {
+                throw FaceModelError.unavailable
+            }
+            return try MLModel(contentsOf: file)
         }
         self.selection = selection
         detector = YuNet(model: try load(selection.detector.rawValue), side: selection.detector.side)

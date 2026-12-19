@@ -6,6 +6,7 @@ struct PeopleWorkspace: View {
     @ObservedObject var library: PhotoLibraryViewModel
     @ObservedObject var review: PeopleReview
     @ObservedObject private var preferences = UserPreferences.shared
+    @ObservedObject private var download = PeopleModelDownload.shared
 
     @State private var zoomedFace: ReviewFace?
     @State private var showingSets = false
@@ -115,14 +116,14 @@ struct PeopleWorkspace: View {
             bannerContainer(background: AnyShapeStyle(.bar)) {
                 Image(systemName: "folder.badge.questionmark")
                     .foregroundStyle(Theme.Color.warning)
-                Text("Choose a folder with compiled Core ML face models to start scanning.")
-                    .font(Theme.Font.caption)
-                    .foregroundStyle(Theme.Color.textPrimary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                    Text("Enable face recognition on this Mac").font(Theme.Font.caption)
+                    PeopleModelInstallControls()
+                }
                 Spacer(minLength: Theme.Space.s8)
                 Button("Choose Model Folder…", action: chooseModelFolder)
                     .controlSize(.small)
+                    .disabled(download.task != nil)
             }
         }
 
