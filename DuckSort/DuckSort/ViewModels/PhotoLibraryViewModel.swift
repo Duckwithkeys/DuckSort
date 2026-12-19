@@ -19,7 +19,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     // MARK: - Stores
     
     let tagStore: TagStore
-    lazy var peopleReview = PeopleReview()
+    lazy var peopleReview = PeopleReview(store: tagStore.peopleDirectory)
     let ruleStore: ExportRuleStore
     let packLibrary: TagPackLibrary
     

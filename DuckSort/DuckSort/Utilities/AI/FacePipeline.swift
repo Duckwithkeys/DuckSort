@@ -46,7 +46,7 @@ struct FaceModelSelection: Hashable, Codable, Sendable {
     }
 }
 
-struct FaceEmbedding {
+struct FaceEmbedding: Codable, Sendable {
     let selection: FaceModelSelection
     let values: [Float]
 
@@ -70,8 +70,8 @@ struct FaceDetection {
     let points: [CGPoint]
 }
 
-struct ReviewFace: Identifiable, Sendable {
-    let id = UUID()
+struct ReviewFace: Identifiable, Sendable, Codable {
+    private(set) var id = UUID()
     let box: CGRect
     let aspect: CGFloat
     let embedding: FaceEmbedding
@@ -116,7 +116,7 @@ struct FacePipeline {
         try reviewFaces(at: url, requireSingle: requireSingle).map(\.embedding)
     }
 
-    func reviewFaces(at url: URL, requireSingle: Bool = false) throws -> [ReviewFace] {
+    static func orientedImage(at url: URL) throws -> CGImage {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -130,6 +130,25 @@ struct FacePipeline {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { throw FaceModelError.unreadable }
+        return image
+    }
+
+    static func cropRect(_ box: CGRect, in size: CGSize, padding: CGFloat) -> CGRect {
+        let face = box.applying(.init(scaleX: size.width, y: size.height))
+        let side = ceil(max(box.width * size.width, box.height * size.height) * padding)
+        let width = min(size.width, side)
+        let height = min(size.height, side)
+        return CGRect(x: min(size.width - width, max(0, (face.midX - width / 2).rounded())),
+                      y: min(size.height - height, max(0, (face.midY - height / 2).rounded())),
+                      width: width, height: height)
+    }
+
+    static func closeUp(_ box: CGRect, in image: CGImage, padding: CGFloat) -> CGImage? {
+        image.cropping(to: cropRect(box, in: CGSize(width: image.width, height: image.height), padding: padding))
+    }
+
+    func reviewFaces(at url: URL, requireSingle: Bool = false) throws -> [ReviewFace] {
+        let image = try Self.orientedImage(at: url)
         let faces = try detector.landmarks(in: image)
         if requireSingle && faces.count > 1 { throw FaceModelError.multipleFaces }
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)

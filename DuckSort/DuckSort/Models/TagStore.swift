@@ -18,6 +18,7 @@ final class TagStore: ObservableObject {
 
 
     private let storeURL: URL
+    var peopleDirectory: URL { storeURL.deletingLastPathComponent().appendingPathComponent("People", isDirectory: true) }
 
     // Cache dictionaries for fast lookups
     private var tagsByCategoryID: [UUID: [CustomTag]] = [:]

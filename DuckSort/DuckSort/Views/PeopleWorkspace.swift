@@ -57,6 +57,7 @@ struct PeopleWorkspace: View {
     @ObservedObject var library: PhotoLibraryViewModel
     @ObservedObject var review: PeopleReview
     @ObservedObject var tags: TagStore
+    @State private var zoomedFace: ReviewFace?
     @AppStorage("people.modelDirectory") private var directory = ""
     @AppStorage("people.paused") private var paused = false
 
@@ -71,7 +72,11 @@ struct PeopleWorkspace: View {
             }
             Divider()
             HSplitView {
-                peopleList(groups).frame(minWidth: 170, idealWidth: 200, maxWidth: 280)
+                VStack(spacing: 0) {
+                    PeopleGroupPicker(review: review)
+                    Divider()
+                    peopleList(groups)
+                }.frame(minWidth: 185, idealWidth: 215, maxWidth: 280)
                 photoList(photos).frame(minWidth: 220, idealWidth: 280, maxWidth: 380)
                 inspector.frame(minWidth: 410, maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -165,6 +170,7 @@ struct PeopleWorkspace: View {
     @ViewBuilder private var inspector: some View {
         if let photo = library.photoSets.first(where: { $0.id == review.focused }) {
             let faces = review.faces[photo.id] ?? []
+            let existing = tags.assignedTags(for: photo.id).map(\.name).sorted()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(photo.baseName).font(.headline)
@@ -173,7 +179,6 @@ struct PeopleWorkspace: View {
                         .overlay { boxes(faces) }
                         .aspectRatio(faces.first?.aspect ?? 1.5, contentMode: .fit)
                         .frame(maxHeight: 420)
-                    let existing = tags.assignedTags(for: photo.id).map(\.name).sorted()
                     if !existing.isEmpty {
                         Text("Existing keywords · " + existing.joined(separator: ", ")).foregroundStyle(.secondary)
                     }
@@ -181,9 +186,18 @@ struct PeopleWorkspace: View {
                     else if review.faces[photo.id]?.isEmpty == true { Text("No faces detected") }
                     ForEach(Array(faces.enumerated()), id: \.element.id) { index, face in
                         Divider()
-                        FaceNameEditor(face: face, number: index + 1, review: review, existing: existing.filter { $0.lowercased() != "team" })
+                        FaceNameEditor(face: face, number: index + 1, review: review,
+                                       existing: existing.filter { $0.lowercased() != "team" }) {
+                            zoomedFace = face
+                        }
                     }
                 }.padding()
+                .sheet(item: $zoomedFace) { face in
+                    if let url = photo.preferredPreviewURL, let index = faces.firstIndex(where: { $0.id == face.id }) {
+                        FaceCloseUp(url: url, faces: faces, index: index, review: review,
+                                    existing: existing.filter { $0.lowercased() != "team" })
+                    }
+                }
             }
         } else {
             ContentUnavailableView("Inspect a photo", systemImage: "person.crop.rectangle",
@@ -201,12 +215,134 @@ struct PeopleWorkspace: View {
                     .overlay(alignment: .topLeading) {
                         Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.black).padding(2).background(color)
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture { zoomedFace = face }
+                    .help("Zoom in on face \(index + 1)")
                     .position(x: rect.midX, y: rect.midY)
             }
-        }.allowsHitTesting(false)
+        }
     }
 
 
+}
+
+private struct PeopleGroupPicker: View {
+    @ObservedObject var review: PeopleReview
+    @State private var showingGroups = false
+    @State private var newGroup = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Recognition").font(.headline)
+            Picker("Recognition", selection: Binding(
+                get: { review.scope },
+                set: { review.setContext($0, active: review.activeGroups) }
+            )) {
+                ForEach(PeopleScope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.labelsHidden()
+            Button("Choose Groups…") { showingGroups = true }
+                .popover(isPresented: $showingGroups, arrowEdge: .trailing) { groupEditor }
+            if review.scope != .global {
+                Text(review.activeGroups.isEmpty ? "No groups selected" : review.activeGroups.sorted().joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+    }
+
+    private var groupEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Recognition groups").font(.headline)
+            Text("Select one or more groups for Group Only or Prefer Groups. Global searches everyone.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                TextField("New group name", text: $newGroup)
+                Button("Create") {
+                    review.addGroup(newGroup)
+                    newGroup = ""
+                }.disabled(newGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if !review.groups.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(review.groups.keys.sorted(), id: \.self) { group in
+                            HStack {
+                                Toggle(group, isOn: Binding(get: { review.activeGroups.contains(group) }, set: { enabled in
+                                    var active = review.activeGroups
+                                    if enabled { active.insert(group) } else { active.remove(group) }
+                                    review.setContext(review.scope, active: active)
+                                }))
+                                Spacer()
+                                Text("\(review.groups[group]?.count ?? 0) faces").foregroundStyle(.secondary)
+                                Menu("Add") {
+                                    Button("All confirmed faces in this library (\(review.confirmed.count))") {
+                                        review.setMembers(Set(review.confirmed.keys), in: group, included: true)
+                                    }.disabled(review.confirmed.isEmpty)
+                                    if let person = review.person {
+                                        let ids = Set(review.confirmed.filter { $0.value == person }.keys)
+                                        Button("Confirmed faces of \(person) (\(ids.count))") {
+                                            review.setMembers(ids, in: group, included: true)
+                                        }.disabled(ids.isEmpty)
+                                    }
+                                }.fixedSize()
+                            }
+                        }
+                    }
+                }.frame(maxHeight: 220)
+            }
+            Text("Use Groups beside a confirmed face to edit its membership. Groups never add photo keywords.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding().frame(width: 370)
+    }
+}
+
+private struct FaceCloseUp: View {
+    let url: URL
+    let faces: [ReviewFace]
+    @State var index: Int
+    @ObservedObject var review: PeopleReview
+    let existing: [String]
+    @Environment(\.dismiss) private var dismiss
+    @State private var source: CGImage?
+    @State private var error: String?
+    @State private var zoom = 2.4
+
+    var body: some View {
+        let face = faces[index]
+        VStack(spacing: 14) {
+            HStack {
+                Button { index -= 1 } label: { Image(systemName: "chevron.left") }
+                    .disabled(index == 0).help("Previous face")
+                Text("Face \(index + 1) of \(faces.count)").monospacedDigit()
+                Button { index += 1 } label: { Image(systemName: "chevron.right") }
+                    .disabled(index + 1 == faces.count).help("Next face")
+                Spacer()
+                Image(systemName: "minus.magnifyingglass")
+                Slider(value: $zoom, in: 1...4).frame(width: 125).accessibilityLabel("Face zoom")
+                Image(systemName: "plus.magnifyingglass")
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Group {
+                if let source, let crop = FacePipeline.closeUp(face.box, in: source, padding: 4 / zoom) {
+                    Image(decorative: crop, scale: 1).resizable().scaledToFit()
+                } else if let error {
+                    Text(error)
+                } else {
+                    ProgressView()
+                }
+            }.frame(width: 470, height: 405)
+            FaceNameEditor(face: face, number: index + 1, review: review, existing: existing)
+                .id(face.id)
+        }
+        .padding(20)
+        .frame(width: 540)
+        .task {
+            do {
+                source = try await Task.detached(priority: .userInitiated) { [url] in
+                    try FacePipeline.orientedImage(at: url)
+                }.value
+            } catch { self.error = error.localizedDescription }
+        }
+    }
 }
 
 private struct FaceNameEditor: View {
@@ -214,19 +350,37 @@ private struct FaceNameEditor: View {
     let number: Int
     @ObservedObject var review: PeopleReview
     let existing: [String]
+    var zoom: (() -> Void)? = nil
     @State private var name = ""
+    @State private var editing = false
 
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text("\(number)").bold().frame(width: 22)
+                if let zoom {
+                    Button(action: zoom) {
+                        Label("\(number)", systemImage: "plus.magnifyingglass")
+                    }.buttonStyle(.borderless).help("Zoom in on face \(number)")
+                } else {
+                    Text("\(number)").bold().frame(width: 22)
+                }
                 if review.ignored.contains(face.id) {
                     Text("Ignored").foregroundStyle(.secondary)
                     Button("Restore") { review.confirm("", for: face) }
-                } else if let confirmed = review.confirmed[face.id] {
+                } else if let confirmed = review.confirmed[face.id], !editing {
                     Label(confirmed, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     Spacer()
-                    Button("Change") { name = confirmed; review.confirm("", for: face) }
+                    if !review.groups.isEmpty {
+                        Menu("Groups") {
+                            ForEach(review.groups.keys.sorted(), id: \.self) { group in
+                                Toggle(group, isOn: Binding(
+                                    get: { review.groups[group]?.contains(face.id) == true },
+                                    set: { review.setMembers([face.id], in: group, included: $0) }
+                                ))
+                            }
+                        }.fixedSize()
+                    }
+                    Button("Change") { name = confirmed; editing = true }
                 } else {
                     TextField("Name", text: $name).textFieldStyle(.roundedBorder)
                     if !existing.isEmpty {
@@ -234,8 +388,13 @@ private struct FaceNameEditor: View {
                             ForEach(existing, id: \.self) { text in Button(text) { name = text } }
                         }.fixedSize()
                     }
-                    Button("Ignore") { review.ignore(face) }
-                    Button("Confirm") { review.confirm(name, for: face) }
+                    if editing {
+                        Button("Cancel") { editing = false }
+                        Button("Clear") { review.confirm("", for: face); editing = false }
+                    } else {
+                        Button("Ignore") { review.ignore(face) }
+                    }
+                    Button("Confirm") { review.confirm(name, for: face); editing = false }
                         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -262,11 +421,12 @@ struct PeopleAnalysis: View {
         let model: FaceModelSelection
         let directory: String
         let paused: Bool
+        let libraryBusy: Bool
     }
 
     private var scan: Scan {
         Scan(ids: library.photoSets.map(\.id), model: .init(detector: detector, recognizer: recognizer),
-             directory: directory, paused: paused || library.isScanning || library.isTransferring)
+             directory: directory, paused: paused, libraryBusy: library.isScanning || library.isTransferring)
     }
 
 
@@ -274,9 +434,9 @@ struct PeopleAnalysis: View {
         Color.clear.frame(width: 0, height: 0)
             .task(id: scan, priority: .background) {
                 let input = scan
-                guard !input.paused, !input.directory.isEmpty else { return }
+                guard !input.libraryBusy, !input.directory.isEmpty else { return }
                 await library.peopleReview.scan(library.photoSets, selection: input.model,
-                    directory: URL(fileURLWithPath: input.directory))
+                    directory: URL(fileURLWithPath: input.directory), paused: input.paused)
             }
     }
 }

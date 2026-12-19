@@ -110,4 +110,4 @@ The script samples up to 20 JPEG copies per session by default. Use `--per-sessi
 
 Run `python3 -B scripts/test_people_preview.py` after downloading the NASA fixture above.
 
-For a Fish `rma` restart, pass `-DUCKSORT_PREVIEW_LIBRARY "$PWD/.build/PeopleSoccer"` after `--` along with the other launch arguments. Restarting clears face confirmations.
+For a Fish `rma` restart, pass `-DUCKSORT_PREVIEW_LIBRARY "$PWD/.build/PeopleSoccer"` after `--` along with the other launch arguments. The preview saves local face analysis and review decisions in `.build/PeopleSoccer/People` alongside its isolated tag store.
