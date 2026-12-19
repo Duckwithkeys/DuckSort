@@ -1,8 +1,11 @@
 import Testing
 import Foundation
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 @testable import DuckSort
 
+@Suite(.serialized)
 @MainActor
 struct PeopleWorkspaceTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_BEFORE_VISION"] != nil))
@@ -743,5 +746,518 @@ struct PeopleWorkspaceTests {
         #expect(library.tagStore.assignedTagIDs(for: photos[0].id).isEmpty)
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("second.xmp").path))
         await library.tagStore.waitForSave()
+    }
+
+    private func makeSolidImage(width: Int, height: Int, color: CGColor) throws -> CGImage {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(color)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(ctx.makeImage())
+    }
+
+    private func writeImage(
+        _ image: CGImage,
+        to url: URL,
+        type: UTType,
+        properties: [CFString: Any] = [:]
+    ) throws {
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, properties as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+    }
+
+    @Test func largeImageCacheInvalidatesWhenFileChanges() async throws {
+        defer { LargeImageLoader.evictAll() }
+        LargeImageLoader.evictAll()
+
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("sample.png")
+
+        let first = try makeSolidImage(width: 64, height: 48, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        try writeImage(first, to: url, type: .png)
+        let source1 = try #require(ThumbnailSource(url))
+
+        let loaded1 = await LargeImageLoader.fetchImage(for: url)
+        #expect(loaded1 != nil)
+        let cached1 = try #require(LargeImageLoader.cachedCGImage(for: source1))
+        #expect(cached1.width == 64 && cached1.height == 48)
+        #expect(LargeImageLoader.cachedImage(for: url) != nil)
+
+        let second = try makeSolidImage(width: 96, height: 64, color: CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        try writeImage(second, to: url, type: .png)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(2)],
+            ofItemAtPath: url.path
+        )
+        let source2 = try #require(ThumbnailSource(url))
+        #expect(source1 != source2)
+        #expect(LargeImageLoader.cachedCGImage(for: source2) == nil)
+        #expect(LargeImageLoader.cachedImage(for: url) == nil)
+
+        let loaded2 = await LargeImageLoader.fetchImage(for: url)
+        #expect(loaded2 != nil)
+        let cached2 = try #require(LargeImageLoader.cachedCGImage(for: source2))
+        #expect(cached2.width == 96 && cached2.height == 64)
+
+        LargeImageLoader.evictAll()
+        #expect(LargeImageLoader.cachedCGImage(for: source2) == nil)
+        #expect(LargeImageLoader.cachedImage(for: url) == nil)
+    }
+
+    @Test func orientedImageHonorsExifOrientationOnJPEGAndHEIF() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let raw = try makeSolidImage(width: 120, height: 80, color: CGColor(red: 0.2, green: 0.6, blue: 0.9, alpha: 1))
+        let properties: [CFString: Any] = [
+            kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue
+        ]
+
+        for (filename, type) in [("portrait.jpg", UTType.jpeg), ("portrait.heic", UTType.heic)] {
+            let url = root.appendingPathComponent(filename)
+            try writeImage(raw, to: url, type: type, properties: properties)
+
+            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let stored = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            #expect(stored[kCGImagePropertyPixelWidth] as? Int == 120)
+            #expect(stored[kCGImagePropertyPixelHeight] as? Int == 80)
+            #expect(stored[kCGImagePropertyOrientation] as? UInt32 == CGImagePropertyOrientation.right.rawValue)
+
+            let oriented = try FacePipeline.orientedImage(at: url)
+            #expect(oriented.width == 80)
+            #expect(oriented.height == 120)
+        }
+    }
+
+    @Test func orientedImageUsesFastRAWPreviewPath() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let image = try makeSolidImage(width: 1600, height: 1200, color: CGColor(red: 0.1, green: 0.8, blue: 0.3, alpha: 1))
+        let jpegBuf = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(jpegBuf as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+        var jpegData = jpegBuf as Data
+        if jpegData.count < 4_200 {
+            jpegData.append(Data(repeating: 0x00, count: 4_200 - jpegData.count))
+        }
+
+        var raf = Data(repeating: 0, count: 128)
+        raf.replaceSubrange(0..<16, with: Data("FUJIFILMCCD-RAW ".utf8))
+        var offsetBE = UInt32(128).bigEndian
+        var lengthBE = UInt32(jpegData.count).bigEndian
+        withUnsafeBytes(of: &offsetBE) { raf.replaceSubrange(0x54..<0x58, with: $0) }
+        withUnsafeBytes(of: &lengthBE) { raf.replaceSubrange(0x58..<0x5C, with: $0) }
+        raf.append(jpegData)
+
+        let rafURL = root.appendingPathComponent("DSCF0001.RAF")
+        try raf.write(to: rafURL)
+
+        let oriented = try FacePipeline.orientedImage(at: rafURL)
+        #expect(oriented.width == 1600)
+        #expect(oriented.height == 1200)
+    }
+
+    private final class DecodeCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+
+        var count: Int {
+            lock.withLock { value }
+        }
+
+        func increment() {
+            lock.withLock { value += 1 }
+        }
+    }
+
+    private func writeJPEG(width: Int, height: Int, color: CGColor, to url: URL, modificationDate: Date? = nil) throws {
+        let image = try makeSolidImage(width: width, height: height, color: color)
+        try writeImage(image, to: url, type: .jpeg, properties: [kCGImageDestinationLossyCompressionQuality: 0.9])
+        if let modificationDate {
+            try FileManager.default.setAttributes([.modificationDate: modificationDate], ofItemAtPath: url.path)
+        }
+    }
+
+    @Test func faceCropLoaderCachesCropsAndReusesSourceForSamePhoto() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("portrait.jpg")
+        try writeJPEG(width: 600, height: 600, color: CGColor(red: 0.8, green: 0.3, blue: 0.2, alpha: 1), to: url)
+
+        let counter = DecodeCounter()
+        let loader = FaceCropLoader { target in
+            counter.increment()
+            return try FacePipeline.orientedImage(at: target)
+        }
+        let box1 = CGRect(x: 0.2, y: 0.2, width: 0.3, height: 0.3)
+        let box2 = CGRect(x: 0.5, y: 0.5, width: 0.3, height: 0.3)
+
+        let first = try await loader.crop(box1, at: url)
+        #expect(first.width == 224 && first.height == 224)
+        #expect(counter.count == 1)
+
+        let repeated = try await loader.crop(box1, at: url)
+        #expect(repeated.width == 224 && repeated.height == 224)
+        #expect(counter.count == 1)
+
+        let secondBox = try await loader.crop(box2, at: url)
+        #expect(secondBox.width == 224 && secondBox.height == 224)
+        #expect(counter.count == 1)
+
+        // Evict `url` from the 2-entry source LRU and confirm it is not in LargeImageLoader.
+        let other1 = root.appendingPathComponent("other1.jpg")
+        let other2 = root.appendingPathComponent("other2.jpg")
+        try writeJPEG(width: 300, height: 300, color: CGColor(red: 0, green: 1, blue: 0, alpha: 1), to: other1)
+        try writeJPEG(width: 300, height: 300, color: CGColor(red: 0, green: 0, blue: 1, alpha: 1), to: other2)
+        _ = try await loader.orientedSource(for: other1)
+        _ = try await loader.orientedSource(for: other2)
+        #expect(counter.count == 3)
+        let source = try #require(ThumbnailSource(url))
+        #expect(LargeImageLoader.cachedCGImage(for: source) == nil)
+
+        // Repeat box1 to prove cropCache alone satisfies the hit after source LRU eviction.
+        let cachedCrop = try await loader.crop(box1, at: url)
+        #expect(cachedCrop.width == 224 && cachedCrop.height == 224)
+        #expect(counter.count == 3)
+
+        // An uncached box must re-decode, proving `url` really left recentSources.
+        let box3 = CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3)
+        let thirdBox = try await loader.crop(box3, at: url)
+        #expect(thirdBox.width == 224 && thirdBox.height == 224)
+        #expect(counter.count == 4)
+
+        // Evict all caches and confirm box1 must be decoded again.
+        await loader.evictAll()
+        let recachedCrop = try await loader.crop(box1, at: url)
+        #expect(recachedCrop.width == 224 && recachedCrop.height == 224)
+        #expect(counter.count == 5)
+    }
+
+    @Test func faceCropLoaderInvalidatesWhenFileReplacedAndEvictsAll() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("replaceable.jpg")
+        try writeJPEG(width: 600, height: 600, color: CGColor(red: 0.2, green: 0.7, blue: 0.3, alpha: 1), to: url)
+        let source1 = try #require(ThumbnailSource(url))
+
+        let counter = DecodeCounter()
+        let loader = FaceCropLoader { target in
+            counter.increment()
+            return try FacePipeline.orientedImage(at: target)
+        }
+        let box1 = CGRect(x: 0.2, y: 0.2, width: 0.3, height: 0.3)
+
+        _ = try await loader.crop(box1, at: url)
+        #expect(counter.count == 1)
+
+        try writeJPEG(
+            width: 480,
+            height: 480,
+            color: CGColor(red: 0.1, green: 0.2, blue: 0.9, alpha: 1),
+            to: url,
+            modificationDate: Date().addingTimeInterval(2)
+        )
+        let source2 = try #require(ThumbnailSource(url))
+        #expect(source1 != source2)
+
+        _ = try await loader.crop(box1, at: url)
+        #expect(counter.count == 2)
+
+        await loader.evictAll()
+        _ = try await loader.crop(box1, at: url)
+        #expect(counter.count == 3)
+    }
+
+    @Test func faceCropLoaderOrientedSourceCachesAndInvalidates() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("source.jpg")
+        try writeJPEG(width: 600, height: 600, color: CGColor(red: 0.4, green: 0.4, blue: 0.8, alpha: 1), to: url)
+        let source1 = try #require(ThumbnailSource(url))
+
+        let counter = DecodeCounter()
+        let loader = FaceCropLoader { target in
+            counter.increment()
+            return try FacePipeline.orientedImage(at: target)
+        }
+
+        let first = try await loader.orientedSource(for: url)
+        #expect(first.width == 600 && first.height == 600)
+        #expect(counter.count == 1)
+
+        let second = try await loader.orientedSource(for: url)
+        #expect(second.width == 600 && second.height == 600)
+        #expect(counter.count == 1)
+
+        try writeJPEG(
+            width: 480,
+            height: 360,
+            color: CGColor(red: 0.9, green: 0.5, blue: 0.1, alpha: 1),
+            to: url,
+            modificationDate: Date().addingTimeInterval(2)
+        )
+        let source2 = try #require(ThumbnailSource(url))
+        #expect(source1 != source2)
+
+        let refreshed = try await loader.orientedSource(for: url)
+        #expect(refreshed.width == 480 && refreshed.height == 360)
+        #expect(counter.count == 2)
+    }
+
+    @Test func faceCropLoaderSourceLRUUsesMRUOrderAndCapsAtTwoEntries() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url1 = root.appendingPathComponent("one.jpg")
+        let url2 = root.appendingPathComponent("two.jpg")
+        let url3 = root.appendingPathComponent("three.jpg")
+        try writeJPEG(width: 300, height: 300, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1), to: url1)
+        try writeJPEG(width: 300, height: 300, color: CGColor(red: 0, green: 1, blue: 0, alpha: 1), to: url2)
+        try writeJPEG(width: 300, height: 300, color: CGColor(red: 0, green: 0, blue: 1, alpha: 1), to: url3)
+
+        let counter = DecodeCounter()
+        let loader = FaceCropLoader { target in
+            counter.increment()
+            return try FacePipeline.orientedImage(at: target)
+        }
+
+        _ = try await loader.orientedSource(for: url1)
+        #expect(counter.count == 1)
+        _ = try await loader.orientedSource(for: url2)
+        #expect(counter.count == 2)
+        // Promote url1 to MRU so url2 is evicted when url3 is loaded.
+        _ = try await loader.orientedSource(for: url1)
+        #expect(counter.count == 2)
+        _ = try await loader.orientedSource(for: url3)
+        #expect(counter.count == 3)
+        _ = try await loader.orientedSource(for: url1)
+        #expect(counter.count == 3)
+        _ = try await loader.orientedSource(for: url2)
+        #expect(counter.count == 4)
+    }
+
+    @Test func faceCropLoaderReusesLargeImageCacheOnlyWhenCropIsLargeEnough() async throws {
+        defer { LargeImageLoader.evictAll() }
+        LargeImageLoader.evictAll()
+
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("large.jpg")
+        try writeJPEG(width: 600, height: 600, color: CGColor(red: 0.3, green: 0.6, blue: 0.5, alpha: 1), to: url)
+        #expect(await LargeImageLoader.fetchImage(for: url) != nil)
+
+        let counter = DecodeCounter()
+        let loader = FaceCropLoader { target in
+            counter.increment()
+            return try FacePipeline.orientedImage(at: target)
+        }
+        let largeBox = CGRect(x: 0.25, y: 0.25, width: 0.4, height: 0.4)
+        let smallBox = CGRect(x: 0.4, y: 0.4, width: 0.1, height: 0.1)
+
+        let largeCrop = try await loader.crop(largeBox, at: url)
+        #expect(largeCrop.width == 224 && largeCrop.height == 224)
+        #expect(counter.count == 0)
+
+        let smallCrop = try await loader.crop(smallBox, at: url)
+        #expect(smallCrop.width == 224 && smallCrop.height == 224)
+        #expect(counter.count == 1)
+
+        // Drop LargeImageLoader and push `url` out of recentSources so only cropCache holds largeBox.
+        LargeImageLoader.evictAll()
+        let other1 = root.appendingPathComponent("other1.jpg")
+        let other2 = root.appendingPathComponent("other2.jpg")
+        try writeJPEG(width: 300, height: 300, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1), to: other1)
+        try writeJPEG(width: 300, height: 300, color: CGColor(red: 0, green: 0, blue: 1, alpha: 1), to: other2)
+        _ = try await loader.orientedSource(for: other1)
+        _ = try await loader.orientedSource(for: other2)
+        #expect(counter.count == 3)
+
+        let cachedLargeCrop = try await loader.crop(largeBox, at: url)
+        #expect(cachedLargeCrop.width == 224 && cachedLargeCrop.height == 224)
+        #expect(counter.count == 3)
+
+        await loader.evictAll()
+        _ = try await loader.crop(largeBox, at: url)
+        #expect(counter.count == 4)
+    }
+
+    private func syntheticFace() throws -> ReviewFace {
+        ReviewFace(
+            box: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2),
+            aspect: 1,
+            embedding: try FaceEmbedding(selection: .init(), values: [1] + Array(repeating: 0, count: 127))
+        )
+    }
+
+    @Test func restoreAllHandlesMixedValidMissingAndCorruptRecords() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = root.appendingPathComponent("People")
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+
+        let urlA = root.appendingPathComponent("a.jpg")
+        let urlB = root.appendingPathComponent("b.jpg")
+        let urlC = root.appendingPathComponent("c.jpg")
+        let color = CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)
+        try writeJPEG(width: 64, height: 64, color: color, to: urlA)
+        try writeJPEG(width: 64, height: 64, color: color, to: urlB)
+        try writeJPEG(width: 64, height: 64, color: color, to: urlC)
+
+        let scanner = PeopleScanner()
+        let (fileA, _) = try await scanner.lookup(urlA, in: store, selection: selection, directory: models)
+        let (fileB, _) = try await scanner.lookup(urlB, in: store, selection: selection, directory: models)
+        let (fileC, _) = try await scanner.lookup(urlC, in: store, selection: selection, directory: models)
+
+        let faceA = try syntheticFace()
+        try PhotoReview(faces: [faceA], confirmed: [faceA.id: "Alex"], completed: [.vision, .yuNet]).write(to: fileA)
+        try Data("not a valid plist".utf8).write(to: fileB)
+
+        let idA = UUID(), idB = UUID(), idC = UUID()
+        let result = try await scanner.restoreAll(
+            [(id: idA, url: urlA), (id: idB, url: urlB), (id: idC, url: urlC)],
+            in: store,
+            selection: selection,
+            directory: models
+        )
+
+        #expect(result.saved[idA]?.faces.map(\.id) == [faceA.id])
+        #expect(result.saved[idA]?.confirmed == [faceA.id: "Alex"])
+        #expect(result.failures[idA] == nil)
+        #expect(result.failures[idB]?.hasPrefix("Couldn’t restore face analysis.") == true)
+        #expect(result.saved[idB] == nil)
+        #expect(result.records[idB] == nil)
+        #expect(result.saved[idC] == nil && result.failures[idC] == nil)
+        #expect(result.records[idA] == fileA)
+        #expect(result.records[idC] == fileC)
+    }
+
+    @Test func photoProgressCoversAllFaceStates() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = root.appendingPathComponent("People")
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+
+        let failedURL = root.appendingPathComponent("failed.jpg")
+        let emptyURL = root.appendingPathComponent("empty.jpg")
+        let groupURL = root.appendingPathComponent("group.jpg")
+        let color = CGColor(red: 0.6, green: 0.3, blue: 0.4, alpha: 1)
+        try writeJPEG(width: 64, height: 64, color: color, to: failedURL)
+        try writeJPEG(width: 64, height: 64, color: color, to: emptyURL)
+        try writeJPEG(width: 64, height: 64, color: color, to: groupURL)
+
+        let failedPhoto = PhotoSet(baseName: "failed", mediaFiles: [failedURL], editPath: nil)
+        let emptyPhoto = PhotoSet(baseName: "empty", mediaFiles: [emptyURL], editPath: nil)
+        let groupPhoto = PhotoSet(baseName: "group", mediaFiles: [groupURL], editPath: nil)
+
+        let scanner = PeopleScanner()
+        let (failedFile, _) = try await scanner.lookup(failedURL, in: store, selection: selection, directory: models)
+        let (emptyFile, _) = try await scanner.lookup(emptyURL, in: store, selection: selection, directory: models)
+        let (groupFile, _) = try await scanner.lookup(groupURL, in: store, selection: selection, directory: models)
+
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        try Data("corrupt plist".utf8).write(to: failedFile)
+        try PhotoReview(faces: [], completed: [.vision, .yuNet]).write(to: emptyFile)
+        let face1 = try syntheticFace()
+        let face2 = try syntheticFace()
+        try PhotoReview(faces: [face1, face2], completed: [.vision, .yuNet]).write(to: groupFile)
+
+        let review = PeopleReview(store: store)
+        let waitingID = UUID()
+        #expect(review.photoProgress(for: waitingID) == .waiting)
+
+        await review.scan([failedPhoto, emptyPhoto, groupPhoto], selection: selection, directory: models, paused: true)
+        #expect(review.photoProgress(for: waitingID) == .waiting)
+        #expect(review.photoProgress(for: failedPhoto.id) == .failed)
+        #expect(review.photoProgress(for: emptyPhoto.id) == .noFaces)
+        #expect(review.photoProgress(for: groupPhoto.id) == .unreviewed(total: 2))
+
+        review.confirm("Alex", for: face1)
+        #expect(review.photoProgress(for: groupPhoto.id) == .partial(confirmed: 1, total: 2))
+
+        review.ignore(face2)
+        #expect(review.photoProgress(for: groupPhoto.id) == .resolved(confirmed: 1, ignored: 1))
+    }
+
+    @Test func passProgressReturnsNilWhenIdleAndTracksActivePass() {
+        let review = PeopleReview()
+        #expect(review.passProgress(total: 5) == nil)
+        #expect(PeopleReview.passProgress(running: false, pass: .vision, passTotal: 5, passRemaining: 2, total: 5) == nil)
+        #expect(PeopleReview.passProgress(running: true, pass: nil, passTotal: 5, passRemaining: 2, total: 5) == nil)
+
+        let active = PeopleReview.passProgress(running: true, pass: .vision, passTotal: 4, passRemaining: 3, total: 10)
+        #expect(active?.completed == 1 && active?.total == 4)
+
+        let finished = PeopleReview.passProgress(running: true, pass: .yuNet, passTotal: 4, passRemaining: 0, total: 10)
+        #expect(finished?.completed == 4 && finished?.total == 4)
+
+        let fallback = PeopleReview.passProgress(running: true, pass: .vision, passTotal: 0, passRemaining: 2, total: 5)
+        #expect(fallback?.completed == 3 && fallback?.total == 5)
+
+        #expect(PeopleReview.passProgress(running: true, pass: .vision, passTotal: 0, passRemaining: 0, total: 0) == nil)
+
+        let clampedLow = PeopleReview.passProgress(running: true, pass: .vision, passTotal: 4, passRemaining: 6, total: 4)
+        #expect(clampedLow?.completed == 0 && clampedLow?.total == 4)
+
+        let clampedHigh = PeopleReview.passProgress(running: true, pass: .vision, passTotal: 4, passRemaining: -1, total: 4)
+        #expect(clampedHigh?.completed == 4 && clampedHigh?.total == 4)
+    }
+
+    @Test func autocompleteNamesDeduplicatesConfirmedAndPeopleTags() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = root.appendingPathComponent("People")
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+        let tags = TagStore(storeURL: root.appendingPathComponent("tags.json"))
+
+        let peopleCategory = tags.addCategory(name: "People")
+        _ = tags.addTag(name: "Alex", categoryID: peopleCategory.id)
+        _ = tags.addTag(name: "Team", categoryID: peopleCategory.id)
+        _ = tags.ensureTag(named: "Soccer")
+
+        let url1 = root.appendingPathComponent("one.jpg")
+        let url2 = root.appendingPathComponent("two.jpg")
+        let color = CGColor(red: 0.3, green: 0.4, blue: 0.7, alpha: 1)
+        try writeJPEG(width: 64, height: 64, color: color, to: url1)
+        try writeJPEG(width: 64, height: 64, color: color, to: url2)
+        let photo1 = PhotoSet(baseName: "one", mediaFiles: [url1], editPath: nil)
+        let photo2 = PhotoSet(baseName: "two", mediaFiles: [url2], editPath: nil)
+
+        let scanner = PeopleScanner()
+        let (file1, _) = try await scanner.lookup(url1, in: store, selection: selection, directory: models)
+        let (file2, _) = try await scanner.lookup(url2, in: store, selection: selection, directory: models)
+        let face1 = try syntheticFace()
+        let face2 = try syntheticFace()
+        try PhotoReview(faces: [face1], confirmed: [face1.id: "alex"], completed: [.vision, .yuNet]).write(to: file1)
+        try PhotoReview(faces: [face2], confirmed: [face2.id: "Alicia"], completed: [.vision, .yuNet]).write(to: file2)
+
+        let review = PeopleReview(store: store)
+        await review.scan([photo1, photo2], selection: selection, directory: models, paused: true)
+
+        #expect(review.autocompleteNames(matching: "al", tags: tags) == ["Alex", "Alicia"])
+        #expect(review.autocompleteNames(matching: "   ", tags: tags).isEmpty)
+        #expect(review.autocompleteNames(matching: "alex", tags: tags) == ["Alex"])
+        #expect(review.autocompleteNames(matching: "soc", tags: tags).isEmpty)
+        #expect(review.autocompleteNames(matching: "te", tags: tags).isEmpty)
+
+        _ = tags.addTag(name: "Callum", categoryID: peopleCategory.id)
+        _ = tags.addTag(name: "Alan", categoryID: peopleCategory.id)
+        _ = tags.addTag(name: "Albert", categoryID: peopleCategory.id)
+        _ = tags.addTag(name: "Alice", categoryID: peopleCategory.id)
+        #expect(review.autocompleteNames(matching: "al", tags: tags) == ["Alan", "Albert", "Alex", "Alice", "Alicia"])
+        #expect(review.autocompleteNames(matching: "al", tags: tags, limit: 6) == ["Alan", "Albert", "Alex", "Alice", "Alicia", "Callum"])
+        await tags.waitForSave()
     }
 }

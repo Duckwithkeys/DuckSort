@@ -311,25 +311,6 @@ private struct PeopleGroupPicker: View {
     }
 }
 
-// Serialize source decodes and keep only the small crop alive in the grid.
-actor FaceCropLoader {
-    static let shared = FaceCropLoader()
-
-    func crop(_ box: CGRect, at url: URL) throws -> CGImage {
-        try Task.checkCancellation()
-        let image = try FacePipeline.orientedImage(at: url)
-        guard let crop = FacePipeline.closeUp(box, in: image, padding: 1.8),
-              let context = CGContext(data: nil, width: 224, height: 224, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { throw FaceModelError.unreadable }
-        context.interpolationQuality = .high
-        context.draw(crop, in: CGRect(x: 0, y: 0, width: 224, height: 224))
-        guard let result = context.makeImage() else { throw FaceModelError.unreadable }
-        return result
-    }
-}
-
 private extension UTType {
     static let faceExamples = UTType(filenameExtension: "zst") ?? .data
 }

@@ -544,8 +544,10 @@ final class PhotoLibraryViewModel: ObservableObject {
             let event = source.data
             if event.contains(.warning) || event.contains(.critical) {
                 ThumbnailCache.global.evictAll()
+                LargeImageLoader.evictAll()
                 Task { await DiskThumbnailCache.shared.evictAll() }
-                AppLogger.ui.warning("Memory pressure event received — thumbnail cache evicted")
+                Task { await FaceCropLoader.shared.evictAll() }
+                AppLogger.ui.warning("Memory pressure event received — image caches evicted")
             }
         }
         source.resume()

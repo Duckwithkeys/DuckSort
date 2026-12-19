@@ -150,9 +150,19 @@ struct LargeImagePane: View {
 
 // MARK: - High-res image loader
 
+private final class CachedLargeImage: @unchecked Sendable {
+    let nsImage: NSImage
+    let cgImage: CGImage
+
+    init(nsImage: NSImage, cgImage: CGImage) {
+        self.nsImage = nsImage
+        self.cgImage = cgImage
+    }
+}
+
 private final class LargeImageCacheWrapper: @unchecked Sendable {
-    let cache: NSCache<NSString, NSImage> = {
-        let c = NSCache<NSString, NSImage>()
+    let cache: NSCache<NSString, CachedLargeImage> = {
+        let c = NSCache<NSString, CachedLargeImage>()
         let memoryGB = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))
         if memoryGB >= 32 {
             c.countLimit = 100
@@ -174,7 +184,8 @@ final class LargeImageLoader: ObservableObject {
     @Published var loadedURL: URL? = nil
     @Published var loadError: String? = nil
 
-    private static let cacheWrapper = LargeImageCacheWrapper()
+    nonisolated private static let cacheWrapper = LargeImageCacheWrapper()
+    nonisolated private static let cacheSize = CGSize(width: 3072, height: 3072)
     private static var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
     private static let inFlightLock = NSLock()
 
@@ -205,28 +216,44 @@ final class LargeImageLoader: ObservableObject {
     }
 
     static func cachedImage(for url: URL?) -> NSImage? {
-        guard let url = url else { return nil }
-        return cacheWrapper.cache.object(forKey: url.path as NSString)
+        guard let url, let source = ThumbnailSource(url) else { return nil }
+        return cacheWrapper.cache.object(forKey: source.key(size: cacheSize) as NSString)?.nsImage
+    }
+
+    nonisolated static func cachedCGImage(for source: ThumbnailSource) -> CGImage? {
+        cacheWrapper.cache.object(forKey: source.key(size: cacheSize) as NSString)?.cgImage
+    }
+
+    nonisolated static func evictAll() {
+        cacheWrapper.cache.removeAllObjects()
     }
 
     /// Fetches an image at high resolution with deduplication of in-flight decoding tasks.
     static func fetchImage(for url: URL) async -> NSImage? {
-        let key = url.path as NSString
-        if let cached = cacheWrapper.cache.object(forKey: key) {
-            return cached
+        guard let source = ThumbnailSource(url) else { return nil }
+        let keyString = source.key(size: cacheSize)
+        if let cached = cacheWrapper.cache.object(forKey: keyString as NSString) {
+            return cached.nsImage
         }
 
         // Check or register in-flight decoding task
         let task: Task<NSImage?, Never> = inFlightLock.withLock {
-            if let existing = inFlightTasks[url.path] {
+            if let existing = inFlightTasks[keyString] {
                 return existing
             }
 
             let newTask = Task<NSImage?, Never>(priority: .userInitiated) {
                 defer {
                     _ = inFlightLock.withLock {
-                        inFlightTasks.removeValue(forKey: url.path)
+                        inFlightTasks.removeValue(forKey: keyString)
                     }
+                }
+
+                let cacheKey = keyString as NSString
+                let store = { (nsImage: NSImage, cgImage: CGImage) -> NSImage in
+                    let cost = cgImage.width * cgImage.height * 4
+                    cacheWrapper.cache.setObject(CachedLargeImage(nsImage: nsImage, cgImage: cgImage), forKey: cacheKey, cost: cost)
+                    return nsImage
                 }
 
                 let ext = url.pathExtension.lowercased()
@@ -246,9 +273,7 @@ final class LargeImageLoader: ObservableObject {
                     }
                     if let fastCG {
                         let preview = NSImage(cgImage: fastCG, size: NSSize(width: fastCG.width, height: fastCG.height))
-                        let cost = fastCG.width * fastCG.height * 4
-                        cacheWrapper.cache.setObject(preview, forKey: key, cost: cost)
-                        return preview
+                        return store(preview, fastCG)
                     }
                 }
 
@@ -257,26 +282,20 @@ final class LargeImageLoader: ObservableObject {
                    let embedded = await decodeThumbnailWithImageIO(url: url, maxPixels: 3072, alwaysCreate: false),
                    max(embedded.width, embedded.height) >= 1600 {
                     let preview = NSImage(cgImage: embedded, size: NSSize(width: embedded.width, height: embedded.height))
-                    let cost = embedded.width * embedded.height * 4
-                    cacheWrapper.cache.setObject(preview, forKey: key, cost: cost)
-                    return preview
+                    return store(preview, embedded)
                 }
 
                 // 2. Primary ImageIO decode (full decode / demosaic)
                 if let cgImage = await decodeThumbnailWithImageIO(url: url, maxPixels: 3072, alwaysCreate: true) {
                     let preview = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-                    let cost = cgImage.width * cgImage.height * 4
-                    cacheWrapper.cache.setObject(preview, forKey: key, cost: cost)
-                    return preview
+                    return store(preview, cgImage)
                 }
 
                 // 2. HEIF fallback
                 if FileExtension.heifLikeExtensions.contains(ext) {
                     if let cgImage = await decodeHEIFFallback(url: url, maxPixels: 2048) {
                         let preview = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-                        let cost = cgImage.width * cgImage.height * 4
-                        cacheWrapper.cache.setObject(preview, forKey: key, cost: cost)
-                        return preview
+                        return store(preview, cgImage)
                     }
                 }
 
@@ -288,16 +307,13 @@ final class LargeImageLoader: ObservableObject {
                     representationTypes: .thumbnail
                 )
                 if let representation = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
-                    let preview = representation.nsImage
-                    let cost = representation.cgImage.width * representation.cgImage.height * 4
-                    cacheWrapper.cache.setObject(preview, forKey: key, cost: cost)
-                    return preview
+                    return store(representation.nsImage, representation.cgImage)
                 }
 
                 return nil
             }
 
-            inFlightTasks[url.path] = newTask
+            inFlightTasks[keyString] = newTask
             return newTask
         }
 

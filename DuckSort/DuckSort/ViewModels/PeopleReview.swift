@@ -275,7 +275,88 @@ final class PeopleReview: ObservableObject {
     @Published private(set) var pass: FacePass?
     private(set) var completedPasses: [UUID: Set<FacePass>] = [:]
     private var passRemaining = 0
+    private var passTotal = 0
     private var timing = FaceScanTiming()
+
+    enum PhotoFaceProgress: Equatable {
+        case failed, waiting, noFaces
+        case resolved(confirmed: Int, ignored: Int)
+        case partial(confirmed: Int, total: Int)
+        case unreviewed(total: Int)
+    }
+
+    func photoProgress(for id: UUID) -> PhotoFaceProgress {
+        if failures[id] != nil { return .failed }
+        guard let detected = faces[id] else { return .waiting }
+        if detected.isEmpty { return .noFaces }
+        var confirmedCount = 0
+        var ignoredCount = 0
+        for face in detected {
+            if confirmed[face.id] != nil {
+                confirmedCount += 1
+            } else if ignored.contains(face.id) {
+                ignoredCount += 1
+            }
+        }
+        if confirmedCount + ignoredCount == detected.count {
+            return .resolved(confirmed: confirmedCount, ignored: ignoredCount)
+        }
+        if confirmedCount > 0 {
+            return .partial(confirmed: confirmedCount, total: detected.count)
+        }
+        return .unreviewed(total: detected.count)
+    }
+
+    static func passProgress(
+        running: Bool,
+        pass: FacePass?,
+        passTotal: Int,
+        passRemaining: Int,
+        total: Int
+    ) -> (completed: Int, total: Int)? {
+        guard running, pass != nil else { return nil }
+        let denominator = passTotal > 0 ? passTotal : total
+        guard denominator > 0 else { return nil }
+        return (completed: min(denominator, max(0, denominator - passRemaining)), total: denominator)
+    }
+
+    func passProgress(total: Int) -> (completed: Int, total: Int)? {
+        Self.passProgress(
+            running: running,
+            pass: pass,
+            passTotal: passTotal,
+            passRemaining: passRemaining,
+            total: total
+        )
+    }
+
+    func autocompleteNames(matching query: String, tags: TagStore, limit: Int = 5) -> [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, limit > 0 else { return [] }
+        let peopleCategories = Set(tags.categories.filter { $0.name.lowercased() == "people" }.map(\.id))
+        var candidates: [String: String] = [:]
+        // Insert People tags first so existing tag casing wins on case-insensitive collisions.
+        for tag in tags.tags where peopleCategories.contains(tag.categoryID) && tag.name.lowercased() != "team" {
+            let name = tag.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let key = name.lowercased()
+            if candidates[key] == nil { candidates[key] = name }
+        }
+        for raw in confirmed.values.sorted() {
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let key = name.lowercased()
+            if candidates[key] == nil { candidates[key] = name }
+        }
+        let matches = candidates.values.filter { $0.localizedCaseInsensitiveContains(trimmed) }
+        let sorted = matches.sorted { lhs, rhs in
+            let lhsPrefix = lhs.range(of: trimmed, options: [.anchored, .caseInsensitive]) != nil
+            let rhsPrefix = rhs.range(of: trimmed, options: [.anchored, .caseInsensitive]) != nil
+            if lhsPrefix != rhsPrefix { return lhsPrefix }
+            return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+        }
+        return Array(sorted.prefix(limit))
+    }
 
     func remainingPhotos(total: Int) -> Int {
         if pass != nil { return passRemaining }
@@ -608,6 +689,8 @@ final class PeopleReview: ObservableObject {
         let token = UUID()
         generation = token
         pass = nil
+        passRemaining = 0
+        passTotal = 0
         completedPasses.removeAll()
         timing = FaceScanTiming()
         edits.removeAll()
@@ -632,10 +715,13 @@ final class PeopleReview: ObservableObject {
         defer {
             if token == generation {
                 pass = nil
+                passRemaining = 0
+                passTotal = 0
                 running = false
             }
         }
         guard !photos.isEmpty else { return }
+        AppLogger.vision.info("People scan started: \(photos.count) photos, paused=\(paused), model=\(selection.indexKey)")
         do {
             let worker = PeopleScanner()
             // Restore every available reference before doing expensive inference on new photos.
@@ -647,27 +733,30 @@ final class PeopleReview: ObservableObject {
                 indexURL = catalog
                 index = previous
                 var current = Set<String>()
+                var batchInput: [(id: UUID, url: URL)] = []
                 for photo in photos {
                     guard let url = photo.preferredPreviewURL else { continue }
-                    guard !Task.isCancelled, token == generation else { return }
                     let source = peopleKey(url.standardizedFileURL.path)
                     current.insert(source)
                     sources[photo.id] = source
-                    let file: URL
-                    let saved: PhotoReview?
-                    do {
-                        (file, saved) = try await worker.lookup(url, in: store, selection: selection, directory: directory)
-                    } catch {
-                        guard !Task.isCancelled, token == generation else { return }
-                        failures[photo.id] = "Couldn’t restore face analysis. " + error.localizedDescription
-                        continue
+                    batchInput.append((id: photo.id, url: url))
+                }
+                let restored = try await worker.restoreAll(batchInput, in: store, selection: selection, directory: directory)
+                guard !Task.isCancelled, token == generation else { return }
+                AppLogger.vision.info("People scan restored \(restored.saved.count)/\(batchInput.count) photos (\(restored.failures.count) failures)")
+                for (id, failure) in restored.failures {
+                    failures[id] = failure
+                    AppLogger.vision.warning("People restore failed for \(id): \(failure)")
+                }
+                for (id, file) in restored.records {
+                    records[id] = file
+                    let saved = restored.saved[id]
+                    if let source = sources[id] {
+                        index[source] = saved?.confirmed.isEmpty == false ? file.lastPathComponent : nil
                     }
-                    guard !Task.isCancelled, token == generation else { return }
-                    records[photo.id] = file
-                    index[source] = saved?.confirmed.isEmpty == false ? file.lastPathComponent : nil
                     guard let saved else { continue }
-                    completedPasses[photo.id] = saved.completed ?? [.yuNet]
-                    faces[photo.id] = saved.faces
+                    completedPasses[id] = saved.completed ?? [.yuNet]
+                    faces[id] = saved.faces
                     for face in saved.faces {
                         if let name = saved.confirmed[face.id] {
                             confirmed[face.id] = name
@@ -690,23 +779,44 @@ final class PeopleReview: ObservableObject {
                         let local = Set(faces.values.joined().map(\.id))
                         let matches = try examples.references(for: selection).filter { !local.contains($0.key) }
                         references.merge(matches) { local, _ in local }
-                    } catch { message = "Couldn’t load imported faces. " + error.localizedDescription }
+                    } catch {
+                        message = "Couldn’t load imported faces. " + error.localizedDescription
+                        AppLogger.vision.warning("Failed to load imported faces: \(error.localizedDescription)")
+                    }
                 }
                 if external.failures > 0 {
                     message = "Couldn’t read \(external.failures) saved photos from other folders."
+                    AppLogger.vision.warning("Failed to read \(external.failures) saved photos from other folders.")
                 }
             }
             let readable = photos.filter { failures[$0.id] == nil }
             guard !paused, readable.contains(where: { completedPasses[$0.id]?.count != 2 }) else { return }
-            try await worker.load(selection, directory: directory)
+            do {
+                try await worker.load(selection, directory: directory)
+            } catch {
+                if !(error is CancellationError), !Task.isCancelled, token == generation {
+                    message = error.localizedDescription
+                    AppLogger.vision.error("People model load failed (\(selection.indexKey)): \(error.localizedDescription)")
+                }
+                return
+            }
+            guard !Task.isCancelled, token == generation else { return }
             for stage in [FacePass.vision, .yuNet] {
                 guard !Task.isCancelled, token == generation else { return }
                 let pending = readable.filter { completedPasses[$0.id]?.contains(stage) != true }
                 guard !pending.isEmpty else { continue }
                 timing = FaceScanTiming()
+                passTotal = pending.count
                 passRemaining = pending.count
                 pass = stage
+                var passFailures = 0
+                AppLogger.vision.info("People pass \(stage.rawValue) started: \(pending.count) pending photos")
                 for photo in pending {
+                    guard !Task.isCancelled, token == generation else { return }
+                    while ScrollStateObserver.shared.isScrolling || ThumbnailService.shared.activeDecodeCount > 0 {
+                        guard !Task.isCancelled, token == generation else { return }
+                        try? await Task.sleep(for: .milliseconds(80))
+                    }
                     guard !Task.isCancelled, token == generation else { return }
                     do {
                         let start = SuspendingClock.now
@@ -717,7 +827,10 @@ final class PeopleReview: ObservableObject {
                         // Snapshot after inference and serialize with any edits made during the pass.
                         if let file = records[photo.id] {
                             do { try record(for: photo.id, faces: merged).write(to: file) }
-                            catch { message = "Couldn’t save face analysis. " + error.localizedDescription }
+                            catch {
+                                message = "Couldn’t save face analysis. " + error.localizedDescription
+                                AppLogger.vision.error("Failed to save face analysis for \(photo.baseName): \(error.localizedDescription)")
+                            }
                         }
                         timing.record(start.duration(to: .now))
                         passRemaining -= 1
@@ -725,12 +838,18 @@ final class PeopleReview: ObservableObject {
                     } catch {
                         guard !Task.isCancelled, token == generation else { return }
                         passRemaining -= 1
+                        passFailures += 1
                         failures[photo.id] = "\(stage.rawValue) failed. " + error.localizedDescription
+                        AppLogger.vision.error("People \(stage.rawValue) failed for \(photo.baseName): \(error.localizedDescription)")
                     }
                 }
+                AppLogger.vision.info("People pass \(stage.rawValue) completed: \(pending.count - passFailures) succeeded, \(passFailures) failed")
             }
         } catch {
-            if token == generation { message = error.localizedDescription }
+            if token == generation, !Task.isCancelled, !(error is CancellationError) {
+                message = error.localizedDescription
+                AppLogger.vision.error("People scan failed: \(error.localizedDescription)")
+            }
         }
     }
 }
@@ -752,11 +871,39 @@ struct PhotoReview: Codable, Sendable {
 }
 
 actor PeopleScanner {
+    struct BatchRestoreResult: Sendable {
+        var records: [UUID: URL] = [:]
+        var saved: [UUID: PhotoReview] = [:]
+        var failures: [UUID: String] = [:]
+    }
+
     // Vision waits synchronously for its own work. Keep those waits off Swift's cooperative pool.
     private static let queue = DispatchSerialQueue(label: "DuckSort.PeopleScanner", qos: .utility)
     nonisolated var unownedExecutor: UnownedSerialExecutor { Self.queue.asUnownedSerialExecutor() }
 
     private var pipeline: FacePipeline?
+
+    func restoreAll(
+        _ photos: [(id: UUID, url: URL)],
+        in store: URL,
+        selection: FaceModelSelection,
+        directory: URL
+    ) throws -> BatchRestoreResult {
+        var result = BatchRestoreResult()
+        for photo in photos {
+            try Task.checkCancellation()
+            do {
+                let (file, saved) = try lookup(photo.url, in: store, selection: selection, directory: directory)
+                result.records[photo.id] = file
+                if let saved {
+                    result.saved[photo.id] = saved
+                }
+            } catch {
+                result.failures[photo.id] = "Couldn’t restore face analysis. " + error.localizedDescription
+            }
+        }
+        return result
+    }
 
     func readIndex(_ file: URL) throws -> [String: String] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [:] }

@@ -145,6 +145,11 @@ struct FacePipeline {
     }
 
     static func orientedImage(at url: URL) throws -> CGImage {
+        let ext = url.pathExtension.lowercased()
+        if FileExtension.rawLikeExtensions.contains(ext) && !FileExtension.heifLikeExtensions.contains(ext),
+           let preview = FastRAWPreviewExtractor.decodePreviewCGImage(from: url, maxPixels: 6000, minLongEdge: 1600) {
+            return preview
+        }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -158,7 +163,9 @@ struct FacePipeline {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { throw FaceModelError.unreadable }
-        return image
+        return FileExtension.heifLikeExtensions.contains(ext)
+            ? ThumbnailService.ensureOrientedIfNeeded(from: source, thumbnail: image)
+            : image
     }
 
     static func cropRect(_ box: CGRect, in size: CGSize, padding: CGFloat) -> CGRect {
