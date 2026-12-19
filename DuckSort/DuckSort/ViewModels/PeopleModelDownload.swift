@@ -11,6 +11,7 @@ final class PeopleModelDownload: ObservableObject {
     @Published private(set) var task: Task<Void, Never>?
     @Published private(set) var status = ""
     @Published private(set) var error: String?
+    @Published private(set) var activation = UUID()
 
     init(root: URL = PeopleModelStore.location, defaults: UserDefaults = .standard) {
         self.root = root
@@ -46,6 +47,7 @@ final class PeopleModelDownload: ObservableObject {
                 defaults.set(pair.detector.rawValue, forKey: "people.detector")
                 defaults.set(pair.recognizer.rawValue, forKey: "people.recognizer")
                 defaults.set(root.path, forKey: "people.modelDirectory")
+                activation = UUID()
                 status = "Models ready"
             } catch {
                 status = ""

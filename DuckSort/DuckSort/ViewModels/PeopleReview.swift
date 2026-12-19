@@ -882,7 +882,7 @@ final class PeopleReview: ObservableObject {
                 let catalog = store.appendingPathComponent("references-" + key + ".json")
                 let legacyKey = peopleKey(selection.indexKey, directory.standardizedFileURL.path)
                 let legacy = store.appendingPathComponent("references-" + legacyKey + ".json")
-                try await worker.restoreLegacyFile(from: legacy, to: catalog)
+                try await worker.restoreLegacyFile(from: legacy, to: catalog, key: legacyKey, identity: identity)
                 let previous = try await worker.readIndex(catalog)
                 guard !Task.isCancelled, token == generation else { return }
                 indexURL = catalog
@@ -1056,9 +1056,14 @@ actor PeopleScanner {
         if let cached = identities[directory]?[selection] { return cached }
         let files = PeopleModelStore.files(in: directory, selection: selection)
         let identity: String
-        if files.values.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) {
-            let hashes = try files.keys.sorted().compactMap { name in
-                try files[name].map { try PeopleModelStore.identity($0) }
+        let managed = FileManager.default.fileExists(atPath: directory.appendingPathComponent("active.json").path)
+        if managed || files.values.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) {
+            let hashes = try files.sorted { $0.key < $1.key }.map { _, file in
+                let hash = try PeopleModelStore.identity(file)
+                if managed && file.deletingLastPathComponent().lastPathComponent != hash {
+                    throw PeopleModelStore.Failure.invalid
+                }
+                return hash
             }
             identity = hashes.joined(separator: "-")
         } else {
@@ -1068,9 +1073,16 @@ actor PeopleScanner {
         return identity
     }
 
-    func restoreLegacyFile(from legacy: URL, to current: URL) throws {
+    func restoreLegacyFile(from legacy: URL, to current: URL, key: String, identity: String) throws {
         let fm = FileManager.default
         guard legacy != current, !fm.fileExists(atPath: current.path), fm.fileExists(atPath: legacy.path) else { return }
+        // A path-only review belongs to the first model pair that migrated it.
+        // Replacing weights in that folder must not revive the same old review.
+        let binding = legacy.deletingLastPathComponent().appendingPathComponent("legacy-" + key + ".txt")
+        if !fm.fileExists(atPath: binding.path) {
+            try Data(identity.utf8).write(to: binding, options: .withoutOverwriting)
+        }
+        guard try Data(contentsOf: binding) == Data(identity.utf8) else { return }
         try fm.copyItem(at: legacy, to: current)
     }
 
@@ -1133,8 +1145,10 @@ actor PeopleScanner {
                                    identity, selection.indexKey)
             return store.appendingPathComponent(digest + ".plist")
         }
-        let file = record(try modelIdentity(selection, directory: directory))
-        try restoreLegacyFile(from: record(directory.standardizedFileURL.path), to: file)
+        let identity = try modelIdentity(selection, directory: directory)
+        let file = record(identity)
+        let path = directory.standardizedFileURL.path
+        try restoreLegacyFile(from: record(path), to: file, key: peopleKey(selection.indexKey, path), identity: identity)
         guard FileManager.default.fileExists(atPath: file.path) else { return (file, nil) }
         let saved = try PropertyListDecoder().decode(PhotoReview.self, from: Data(contentsOf: file))
         guard saved.faces.allSatisfy({ $0.embedding.selection == selection }) else { throw FaceModelError.incompatible }

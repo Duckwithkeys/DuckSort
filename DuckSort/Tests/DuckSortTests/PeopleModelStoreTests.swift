@@ -3,6 +3,30 @@ import Testing
 @testable import DuckSort
 
 struct PeopleModelStoreTests {
+    @Test func legacyReviewsFollowOnlyTheOriginalModelContents() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("sample.jpg")
+        try ImageFixture.writeJPEG(to: image, cameraModel: "Test", lensModel: "Lens", iso: 100)
+        let manual = root.appendingPathComponent("Manual")
+        let selection = PeopleModelStore.standard
+        let (old, _) = try await PeopleScanner().lookup(image, in: root, selection: selection, directory: manual)
+        let id = UUID()
+        try PhotoReview(faces: [], ignored: [id]).write(to: old)
+        for file in PeopleModelStore.files(in: manual, selection: selection).values {
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+            try Data("original".utf8).write(to: file.appendingPathComponent("coremldata.bin"))
+        }
+        let (new, saved) = try await PeopleScanner().lookup(image, in: root, selection: selection, directory: manual)
+        #expect(new != old)
+        #expect(saved?.ignored == [id])
+        try Data("different".utf8).write(to: manual.appendingPathComponent("AuraFace.mlmodelc/coremldata.bin"))
+        let (changed, other) = try await PeopleScanner().lookup(image, in: root, selection: selection, directory: manual)
+        #expect(changed != new)
+        #expect(other == nil)
+        #expect(FileManager.default.fileExists(atPath: old.path))
+    }
+
     @MainActor @Test func cancelledInstallKeepsManualPreferences() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -93,5 +117,12 @@ struct PeopleModelStoreTests {
             let folder = root.appendingPathComponent(model.id).appendingPathComponent(model.name + ".mlmodelc")
             #expect(try PeopleModelStore.identity(folder) == model.id)
         }
+        let detector = try #require(PeopleModelStore.files(in: root, selection: selection)["YuNet1280"])
+        try Data("corrupt".utf8).write(to: detector.appendingPathComponent("coremldata.bin"))
+        await #expect(throws: PeopleModelStore.Failure.invalid) {
+            _ = try await PeopleScanner().modelIdentity(selection, directory: root)
+        }
+        try await store.install(from: source)
+        #expect(try PeopleModelStore.identity(detector) == PeopleModelStore.catalog().first?.id)
     }
 }

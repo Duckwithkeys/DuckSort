@@ -861,12 +861,14 @@ struct PeopleGroupsPopover: View {
 // Keep scanning independent of the editor window and its person filter.
 struct PeopleAnalysis: View {
     @ObservedObject var library: PhotoLibraryViewModel
+    @ObservedObject private var download = PeopleModelDownload.shared
     @AppStorage("people.detector") private var detector = FaceModelSelection.Detector.yuNet1280
     @AppStorage("people.recognizer") private var recognizer = FaceModelSelection.Recognizer.sFace
     @AppStorage("people.modelDirectory") private var directory = ""
     @AppStorage("people.paused") private var paused = false
 
     private struct Scan: Equatable {
+        let activation: UUID
         let ids: [UUID]
         let model: FaceModelSelection
         let directory: String
@@ -875,7 +877,7 @@ struct PeopleAnalysis: View {
     }
 
     private var scan: Scan {
-        Scan(ids: library.photoSets.map(\.id), model: .init(detector: detector, recognizer: recognizer),
+        Scan(activation: download.activation, ids: library.photoSets.map(\.id), model: .init(detector: detector, recognizer: recognizer),
              directory: directory, paused: paused, libraryBusy: library.isScanning || library.isTransferring)
     }
 
