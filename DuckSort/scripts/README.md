@@ -1,0 +1,91 @@
+# Preparing local People models
+
+Run these commands from DuckSort/ on a development Mac. This optional experiment
+uses Python 3.11, uv and Xcode. The app and its normal builds use none of
+the Python packages. Conversion replaces the generated packages in .build.
+The converter checks each reviewed ONNX file by SHA-256. Omit the 261 MB
+AuraFace download for a smaller SFace-only comparison.
+
+```sh
+uv venv --python 3.11 .build/face-tools
+uv pip install --python .build/face-tools/bin/python coremltools==9.0 onnx==1.23.2 numpy==2.4.6 opencv-python-headless==5.1.0.95
+curl -fsSL https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx -o .build/yunet.onnx
+curl -fsSL https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx -o .build/sface.onnx
+curl -fsSL https://huggingface.co/fal/AuraFace-v1/resolve/main/glintr100.onnx -o .build/auraface.onnx
+curl -fsSL https://raw.githubusercontent.com/scikit-image/scikit-image/v0.20.0/skimage/data/astronaut.png -o .build/astronaut.png
+.build/face-tools/bin/python scripts/convert_face_models.py
+.build/face-tools/bin/python scripts/test_face_models.py
+mkdir -p .build/PeopleModels
+for model in YuNet YuNetHalf YuNet1280 SFace SFaceHalf AuraFace; do
+  if [[ "$model" == AuraFace && ! -f .build/auraface.onnx ]]; then continue; fi
+  xcrun coremlcompiler compile ".build/$model.mlpackage" .build/PeopleModels || break
+done
+DUCKSORT_FACE_FIXTURES="$PWD/.build" swift test --filter FaceModelTests
+```
+
+In Settings → Mode Switching → People → Advanced, choose the compiled
+`.build/PeopleModels` folder (Cmd-Shift-G accepts a path). Pick the detector
+and recognizer independently. Compare two single-person photos. The experiment
+returns a cosine score and stores only the model choices and folder path.
+The default detector is YuNet 1280 FP32. Existing selections are preserved.
+If you prepared the models before this variant was added, rerun conversion
+and compile YuNet1280, or select a 640 variant. Compare scores only within
+the same pair and preprocessing version.
+
+The detector scans the whole frame, then scans overlapping native-resolution
+tiles on images larger than the detector input. Adjacent tiles overlap by at
+least a quarter of their width or height. Detections are combined in oriented
+image coordinates before alignment. The recognizer samples the source directly.
+Source resolution depends on the file supplied, including for previews.
+No model files ship in the app yet.
+
+The comparison uses CPU inference and seeded inputs to check graph conversion.
+FP16 uses wider tolerances for YuNet and cosine similarity for SFace.
+The Python tests also prepare reference embeddings and blank and two-face
+images using the [public-domain NASA fixture](https://scikit-image.org/docs/0.20.x/api/skimage.data.html#skimage.data.astronaut).
+The Swift tests check real Core ML outputs against those references.
+YuNet uses BGR pixels and the recognizers use aligned RGB crops following
+[OpenCV's reference](https://github.com/opencv/opencv/blob/4.x/modules/objdetect/src/face_recognize.cpp).
+The AuraFace graph includes [ArcFace input normalization](https://github.com/deepinsight/insightface/blob/master/python-package/insightface/model_zoo/arcface_onnx.py).
+Measure recognition on held-out games before deciding on precision or thresholds.
+Keep generated assets local. Before distribution include the upstream
+[YuNet MIT](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet),
+[SFace Apache 2.0](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
+and [AuraFace Apache 2.0](https://huggingface.co/fal/AuraFace-v1)
+license notices and document conversion changes.
+
+## Cross-session comparison
+
+Use this opt-in benchmark to check how often the nearest reference matches a
+photo keyword. Prepare a private tab-separated file next to PeopleModels.
+Each line has three fields, with no header.
+
+1. Sortable session date, such as 20260101. Supply exactly three dates.
+2. Pipe-separated person keywords, or an empty field. Team is ignored.
+3. Absolute path to a local image or mounted preview, unique across the file.
+
+Use one image per asset and keep bursts together. Keep the manifest in .build
+with owner-only permissions. Use the same preview size policy across sessions.
+Prepare all six compiled models above, including AuraFace.
+
+```sh
+DUCKSORT_PEOPLE_BENCHMARK="$PWD/.build/sports-test.tsv" swift test -c release --filter PeopleBenchmark
+```
+
+The benchmark holds YuNet 1280 FP32 fixed. It uses the earliest date as the gallery
+and scores the next two separately. It counts missing and multiple detections
+across every photo. Only single detections with one person keyword enter the
+gallery or scoring. Unenrolled names are counted separately. The top cosine
+match always wins, with no acceptance threshold. Results are agreement with
+photo-level tags. A single detected face may belong to someone other than the
+tagged person. Verify face assignments before tuning a production threshold.
+The benchmark retains embeddings in memory only and never writes tags.
+
+The separate teamPhotos test requires at least one Team photo. It compares
+each detected face against non-Team single-name references from the first
+session with AuraFace. The report includes detection counts and a median
+similarity. Frame numbers count only Team photos, starting at one in manifest
+order. A nearest reference can be unrelated, especially for spectators.
+No Team keyword is used as an identity. To run just the cross-session test
+without group photos, use the filter PeopleBenchmark.crossSession.
+Use PeopleBenchmark.crossSessionAuraFace for AuraFace alone.
