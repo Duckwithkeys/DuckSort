@@ -1574,4 +1574,156 @@ struct PeopleWorkspaceTests {
 
         await model.tagStore.waitForSave()
     }
+
+    @Test func reviewablePhotosExcludesPhotosWithoutDetectedFaces() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try library(at: root)
+        let photos = model.photoSets
+        let peopleDir = model.tagStore.peopleDirectory
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+
+        let scanner = PeopleScanner()
+        let url0 = try #require(photos[0].preferredPreviewURL)
+        let url1 = try #require(photos[1].preferredPreviewURL)
+        let (file0, _) = try await scanner.lookup(url0, in: peopleDir, selection: selection, directory: models)
+        let (file1, _) = try await scanner.lookup(url1, in: peopleDir, selection: selection, directory: models)
+
+        // Photo 0: scanned with 0 faces (even if tagged with a People keyword).
+        // Photo 1: scanned with 1 confirmed face ("Alex").
+        // Photo 2: not yet scanned (no record).
+        let face1 = try syntheticFace()
+        try PhotoReview(faces: [], completed: [.vision, .yuNet]).write(to: file0)
+        try PhotoReview(faces: [face1], confirmed: [face1.id: "Alex"], completed: [.vision, .yuNet]).write(to: file1)
+
+        let peopleCategory = model.tagStore.addCategory(name: "People")
+        let alex = model.tagStore.addTag(name: "Alex", categoryID: peopleCategory.id)
+        model.tagStore.setTags([alex.id], for: photos[0].id)
+
+        let review = model.peopleReview
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+
+        #expect(!review.hasDetectedFaces(for: photos[0].id))
+        #expect(review.hasDetectedFaces(for: photos[1].id))
+        #expect(!review.hasDetectedFaces(for: photos[2].id))
+
+        let photosWithFaces = photos.filter { review.hasDetectedFaces(for: $0.id) }
+        let groups = review.people(in: photosWithFaces, tags: model.tagStore)
+        #expect(groups["Alex"] == [photos[1].id])
+        #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[1].id])
+
+        // Initial auto-focus picks the first photo with faces rather than photo 0 (0 faces).
+        #expect(review.focused == photos[1].id)
+
+        // Filtering by person keeps only photos with detected faces.
+        review.person = "Alex"
+        #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[1].id])
+
+        // Explicit Shift-P inspection of a 0-face photo is preserved across rescans.
+        review.inspect(photos[0].id)
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+        #expect(review.focused == photos[0].id)
+
+        await model.tagStore.waitForSave()
+    }
+
+    @Test func photoFilterSupportsNoneConfirmedAndHasUnconfirmed() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TagStore(storeURL: root.appendingPathComponent("tags.json"))
+        let model = PhotoLibraryViewModel(
+            tagStore: store,
+            packLibrary: TagPackLibrary(storeURL: root.appendingPathComponent("tag-packs.json"))
+        )
+        let photos = try ["zero", "unreviewed", "partial", "resolved", "allIgnored"].map { name -> PhotoSet in
+            let url = root.appendingPathComponent(name + ".jpg")
+            try ImageFixture.writeJPEG(to: url, cameraModel: "Test", lensModel: "Lens", iso: 100)
+            return PhotoSet(baseName: name, mediaFiles: [url], editPath: nil)
+        }
+        model.photoSets = photos
+
+        let peopleDir = store.peopleDirectory
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+        let scanner = PeopleScanner()
+
+        func writeRecord(_ index: Int, faces: [ReviewFace], confirmed: [UUID: String] = [:], ignored: Set<UUID> = []) async throws {
+            let url = try #require(photos[index].preferredPreviewURL)
+            let (file, _) = try await scanner.lookup(url, in: peopleDir, selection: selection, directory: models)
+            try PhotoReview(faces: faces, confirmed: confirmed, ignored: ignored, completed: [.vision, .yuNet]).write(to: file)
+        }
+
+        let u1 = try syntheticFace(), u2 = try syntheticFace()
+        let p1 = try syntheticFace(), p2 = try syntheticFace()
+        let r1 = try syntheticFace()
+        let i1 = try syntheticFace()
+
+        try await writeRecord(0, faces: [])
+        try await writeRecord(1, faces: [u1, u2])
+        try await writeRecord(2, faces: [p1, p2], confirmed: [p1.id: "Alex"])
+        try await writeRecord(3, faces: [r1], confirmed: [r1.id: "Alex"])
+        try await writeRecord(4, faces: [i1], ignored: [i1.id])
+
+        let review = model.peopleReview
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+
+        let photosWithFaces = photos.filter { review.hasDetectedFaces(for: $0.id) }
+        let groups = review.people(in: photosWithFaces, tags: store)
+
+        review.photoFilter = .allWithFaces
+        #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[1].id, photos[2].id, photos[3].id, photos[4].id])
+
+        review.photoFilter = .noneConfirmed
+        #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[1].id])
+
+        review.photoFilter = .hasUnconfirmed
+        #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[1].id, photos[2].id])
+
+        review.person = "Alex"
+        #expect(review.photoFilter == .person("Alex"))
+        #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[2].id, photos[3].id])
+
+        review.inspect(photos[0].id)
+        #expect(review.photoFilter == .allWithFaces)
+        #expect(review.person == nil)
+        #expect(review.focused == photos[0].id)
+        #expect(review.inspectedPhotoID == photos[0].id)
+
+        // Switching sidebar filter clears explicit inspection and focuses first matching photo.
+        review.selectFilter(.noneConfirmed, in: photos, groups: groups)
+        #expect(review.inspectedPhotoID == nil)
+        #expect(review.focused == photos[1].id)
+
+        // If a non-inspected focused photo loses its faces on rescan, focus respects the active filter.
+        try await writeRecord(1, faces: [])
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+        #expect(review.focused == nil)
+
+        review.photoFilter = .hasUnconfirmed
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+        #expect(review.focused == photos[2].id)
+
+        await store.waitForSave()
+    }
+
+    @Test func closeUpArrowKeysStepBetweenFacesUnlessEditingText() {
+        // Right arrow advances from 0 -> 1 -> 2, and stops at the last face.
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 124, modifiers: [], isEditingText: false, index: 0, count: 3) == 1)
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 124, modifiers: [], isEditingText: false, index: 1, count: 3) == 2)
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 124, modifiers: [], isEditingText: false, index: 2, count: 3) == nil)
+
+        // Left arrow steps backward from 2 -> 1 -> 0, and stops at 0.
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 123, modifiers: [], isEditingText: false, index: 2, count: 3) == 1)
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 123, modifiers: [], isEditingText: false, index: 0, count: 3) == nil)
+
+        // Ignored while editing text in the name field or when modifier keys are held.
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 124, modifiers: [], isEditingText: true, index: 0, count: 3) == nil)
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 123, modifiers: [.command], isEditingText: false, index: 1, count: 3) == nil)
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 124, modifiers: [.shift], isEditingText: false, index: 0, count: 3) == nil)
+
+        // Single-face photo and unrelated keys do not navigate.
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 124, modifiers: [], isEditingText: false, index: 0, count: 1) == nil)
+        #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 36, modifiers: [], isEditingText: false, index: 0, count: 3) == nil)
+    }
 }

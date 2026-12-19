@@ -399,29 +399,11 @@ struct FaceNameEditor: View {
             if isEditingInput {
                 let suggestions = review.autocompleteNames(matching: name, tags: tags)
                 if !suggestions.isEmpty {
-                    VStack(alignment: .leading, spacing: Theme.Space.s4) {
-                        ForEach(suggestions, id: \.self) { candidate in
-                            Button {
-                                confirm(candidate)
-                            } label: {
-                                HStack(spacing: Theme.Space.s6) {
-                                    Image(systemName: "person.crop.circle")
-                                        .font(Theme.Font.caption2)
-                                        .foregroundStyle(preferences.customAccent.color)
-                                    Text(candidate)
-                                        .font(Theme.Font.caption)
-                                        .foregroundStyle(Theme.Color.textPrimary)
-                                    Spacer()
-                                    Image(systemName: "return")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(Theme.Color.textTertiary)
-                                }
-                                .padding(.horizontal, Theme.Space.s8)
-                                .padding(.vertical, Theme.Space.s4)
-                                .background(Theme.Color.rowHoverFill, in: RoundedRectangle(cornerRadius: Theme.Radius.s))
-                            }
-                            .buttonStyle(.responsive)
-                        }
+                    PeopleNameAutocompleteList(
+                        suggestions: suggestions,
+                        accent: preferences.customAccent.color
+                    ) { candidate in
+                        confirm(candidate)
                     }
                 }
             }
@@ -517,5 +499,39 @@ struct FaceNameEditor: View {
         review.confirm(value, for: face)
         name = ""
         editing = false
+    }
+}
+
+struct PeopleNameAutocompleteList: View {
+    let suggestions: [String]
+    let accent: Color
+    var actionSymbol: String = "return"
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+            ForEach(suggestions, id: \.self) { candidate in
+                Button {
+                    onSelect(candidate)
+                } label: {
+                    HStack(spacing: Theme.Space.s6) {
+                        Image(systemName: "person.crop.circle")
+                            .font(Theme.Font.caption2)
+                            .foregroundStyle(accent)
+                        Text(candidate)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.Color.textPrimary)
+                        Spacer()
+                        Image(systemName: actionSymbol)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Theme.Color.textTertiary)
+                    }
+                    .padding(.horizontal, Theme.Space.s8)
+                    .padding(.vertical, Theme.Space.s4)
+                    .background(Theme.Color.rowHoverFill, in: RoundedRectangle(cornerRadius: Theme.Radius.s))
+                }
+                .buttonStyle(.responsive)
+            }
+        }
     }
 }

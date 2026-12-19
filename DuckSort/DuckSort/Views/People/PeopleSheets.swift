@@ -50,9 +50,10 @@ struct ConfirmedTags: View {
         let selected = preview.selected
         let filteredPhotos = photos.filter { plan[$0.id] != nil }
         let accent = preferences.customAccent.color
+        let showsCommitFooter = result == nil && !filteredPhotos.isEmpty
 
-        PeopleSheetScaffold {
-            HStack(alignment: .firstTextBaseline) {
+        PeopleSheetScaffold(showFooter: showsCommitFooter) {
+            HStack(alignment: .center, spacing: Theme.Space.s12) {
                 VStack(alignment: .leading, spacing: Theme.Space.s4) {
                     Text("Apply Confirmed Tags")
                         .font(Theme.Font.title)
@@ -65,6 +66,13 @@ struct ConfirmedTags: View {
                 if saving {
                     ProgressView()
                         .controlSize(.small)
+                }
+                PeopleSheetCloseButton(
+                    helpText: "Close Apply Confirmed Tags",
+                    disabled: saving,
+                    handlesCancelShortcut: !showsCommitFooter
+                ) {
+                    dismiss()
                 }
             }
         } content: {
@@ -166,7 +174,7 @@ struct ConfirmedTags: View {
                 }
             }
         } footer: {
-            Button(result == nil && !filteredPhotos.isEmpty ? "Cancel" : "Done") {
+            Button("Cancel") {
                 dismiss()
             }
             .buttonStyle(.bordered)
@@ -175,18 +183,16 @@ struct ConfirmedTags: View {
 
             Spacer()
 
-            if result == nil && !filteredPhotos.isEmpty {
-                Button(saving ? "Applying…" : "Apply to \(selected.count) \(selected.count == 1 ? "Photo" : "Photos")") {
-                    saving = true
-                    Task {
-                        result = await library.applyConfirmedTags(plan, selected: selected)
-                        saving = false
-                    }
+            Button(saving ? "Applying…" : "Apply to \(selected.count) \(selected.count == 1 ? "Photo" : "Photos")") {
+                saving = true
+                Task {
+                    result = await library.applyConfirmedTags(plan, selected: selected)
+                    saving = false
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(saving || selected.isEmpty)
             }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(saving || selected.isEmpty)
         }
         .frame(minWidth: 580, idealWidth: 660, minHeight: 420, idealHeight: 520)
         .tint(accent)
@@ -255,6 +261,7 @@ struct ConfirmedTags: View {
 
 struct SimilarFaces: View {
     @ObservedObject var review: PeopleReview
+    @ObservedObject var tags: TagStore
     let photos: [PhotoSet]
     @ObservedObject private var preferences = UserPreferences.shared
     @Environment(\.dismiss) private var dismiss
@@ -263,7 +270,7 @@ struct SimilarFaces: View {
     @State private var refresh = UUID()
 
     var body: some View {
-        PeopleSheetScaffold {
+        PeopleSheetScaffold(showFooter: false) {
             HStack(alignment: .center, spacing: Theme.Space.s12) {
                 VStack(alignment: .leading, spacing: Theme.Space.s4) {
                     Text("Similar Faces")
@@ -281,6 +288,9 @@ struct SimilarFaces: View {
                     refresh = UUID()
                 }
                 .disabled(!review.canUndoLink)
+                PeopleSheetCloseButton(helpText: "Close Similar Faces") {
+                    dismiss()
+                }
             }
         } content: {
             VStack(alignment: .leading, spacing: 0) {
@@ -308,7 +318,7 @@ struct SimilarFaces: View {
                         ScrollView {
                             LazyVStack(spacing: Theme.Space.s16) {
                                 ForEach(sets) { set in
-                                    FaceSetRow(set: set, sources: sources) { ids, name in
+                                    FaceSetRow(set: set, sources: sources, review: review, tags: tags) { ids, name in
                                         if review.linkFaces(ids, name: name, person: set.person) != nil {
                                             refresh = UUID()
                                         }
@@ -329,10 +339,7 @@ struct SimilarFaces: View {
                 }
             }
         } footer: {
-            Button("Done") { dismiss() }
-                .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
-            Spacer()
+            EmptyView()
         }
         .frame(minWidth: 740, idealWidth: 840, minHeight: 520, idealHeight: 620)
         .tint(preferences.customAccent.color)
@@ -353,16 +360,26 @@ struct SimilarFaces: View {
 private struct FaceSetRow: View {
     let set: PeopleReview.FaceSet
     let sources: [UUID: (ReviewFace, URL)]
+    @ObservedObject var review: PeopleReview
+    @ObservedObject var tags: TagStore
     let save: (Set<UUID>, String) -> Void
     let separate: () -> Void
+    @ObservedObject private var preferences = UserPreferences.shared
     @State private var excluded = Set<UUID>()
     @State private var editedName: String?
+    @State private var pickedSuggestion: String?
 
     var body: some View {
         let selected = Set(set.ids).subtracting(excluded)
         let name = editedName ?? set.suggestedName ?? ""
-        let unnamed = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unnamed = trimmed.isEmpty
         let canSave = selected.count >= 2 && !(set.person != nil && unnamed && excluded.isEmpty)
+        let suggestions: [String] = (editedName != nil && pickedSuggestion != name)
+            ? review.autocompleteNames(matching: name, tags: tags).filter {
+                $0.localizedCaseInsensitiveCompare(trimmed) != .orderedSame
+            }
+            : []
 
         VStack(alignment: .leading, spacing: Theme.Space.s12) {
             HStack(spacing: Theme.Space.s10) {
@@ -386,7 +403,13 @@ private struct FaceSetRow: View {
 
                 Spacer()
 
-                TextField("Name", text: Binding(get: { name }, set: { editedName = $0 }))
+                TextField("Name", text: Binding(
+                    get: { name },
+                    set: {
+                        editedName = $0
+                        pickedSuggestion = nil
+                    }
+                ))
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 180)
                     .onSubmit {
@@ -398,6 +421,17 @@ private struct FaceSetRow: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!canSave)
+            }
+
+            if !suggestions.isEmpty {
+                PeopleNameAutocompleteList(
+                    suggestions: suggestions,
+                    accent: preferences.customAccent.color,
+                    actionSymbol: "checkmark"
+                ) { candidate in
+                    editedName = candidate
+                    pickedSuggestion = candidate
+                }
             }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: Theme.Space.s10)], spacing: Theme.Space.s10) {
@@ -476,24 +510,118 @@ private struct FacePortrait: View {
     }
 }
 
+enum FaceCloseUpKeyNavigation {
+    static func isArrowKey(_ keyCode: UInt16) -> Bool {
+        keyCode == 123 || keyCode == 124
+    }
+
+    static func targetIndex(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        isEditingText: Bool,
+        index: Int,
+        count: Int
+    ) -> Int? {
+        guard !isEditingText, count > 1 else { return nil }
+        let relevant = modifiers.intersection([.command, .control, .option, .shift])
+        guard relevant.isEmpty else { return nil }
+        switch keyCode {
+        case 123:
+            return index > 0 ? index - 1 : nil
+        case 124:
+            return index + 1 < count ? index + 1 : nil
+        default:
+            return nil
+        }
+    }
+}
+
 final class FaceZoomView: NSView {
     static let limits = 1.0...4.0
     var zoom: Binding<Double> = .constant(1)
+    var index: Binding<Int>?
+    var faceCount: Int = 0
+    nonisolated(unsafe) private var keyMonitor: Any?
 
     override func scrollWheel(with event: NSEvent) {
         let step = event.hasPreciseScrollingDeltas ? 0.01 : 0.2
         let value = zoom.wrappedValue + event.scrollingDeltaY * step
         zoom.wrappedValue = min(Self.limits.upperBound, max(Self.limits.lowerBound, value))
     }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installKeyMonitor()
+        } else {
+            removeKeyMonitor()
+        }
+    }
+
+    deinit {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else {
+                return event
+            }
+            guard FaceCloseUpKeyNavigation.isArrowKey(event.keyCode) else {
+                return event
+            }
+            let relevant = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            guard relevant.isEmpty, !Self.isEditingText(window.firstResponder) else {
+                return event
+            }
+            guard let indexBinding = self.index else {
+                return event
+            }
+            if let next = FaceCloseUpKeyNavigation.targetIndex(
+                keyCode: event.keyCode,
+                modifiers: event.modifierFlags,
+                isEditingText: false,
+                index: indexBinding.wrappedValue,
+                count: self.faceCount
+            ) {
+                indexBinding.wrappedValue = next
+            }
+            return nil
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    private static func isEditingText(_ firstResponder: NSResponder?) -> Bool {
+        if let textView = firstResponder as? NSTextView {
+            return textView.isEditable
+        }
+        if let textField = firstResponder as? NSTextField {
+            return textField.isEditable
+        }
+        return false
+    }
 }
 
 private struct FaceZoomScroll: NSViewRepresentable {
     @Binding var zoom: Double
+    @Binding var index: Int
+    let faceCount: Int
 
     func makeNSView(context: Context) -> FaceZoomView { FaceZoomView() }
 
     func updateNSView(_ view: FaceZoomView, context: Context) {
         view.zoom = $zoom
+        view.index = $index
+        view.faceCount = faceCount
     }
 }
 
@@ -513,18 +641,18 @@ struct FaceCloseUp: View {
     var body: some View {
         let face = faces[index]
 
-        PeopleSheetScaffold {
+        PeopleSheetScaffold(showFooter: false) {
             HStack(spacing: Theme.Space.s8) {
                 Button { index -= 1 } label: { Image(systemName: "chevron.left") }
                     .disabled(index == 0)
-                    .help("Previous face")
+                    .help("Previous face (←)")
                 Text("Face \(index + 1) of \(faces.count)")
                     .font(Theme.Font.headline)
                     .foregroundStyle(Theme.Color.textPrimary)
                     .monospacedDigit()
                 Button { index += 1 } label: { Image(systemName: "chevron.right") }
                     .disabled(index + 1 == faces.count)
-                    .help("Next face")
+                    .help("Next face (→)")
 
                 Spacer()
 
@@ -538,6 +666,11 @@ struct FaceCloseUp: View {
                 Image(systemName: "plus.magnifyingglass")
                     .font(Theme.Font.caption)
                     .foregroundStyle(Theme.Color.textSecondary)
+
+                PeopleSheetCloseButton(helpText: "Close Face Close-Up") {
+                    dismiss()
+                }
+                .padding(.leading, Theme.Space.s6)
             }
         } content: {
             VStack(spacing: Theme.Space.s14) {
@@ -566,7 +699,7 @@ struct FaceCloseUp: View {
                     RoundedRectangle(cornerRadius: Theme.Radius.m)
                         .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
                 )
-                .overlay { FaceZoomScroll(zoom: $zoom) }
+                .overlay { FaceZoomScroll(zoom: $zoom, index: $index, faceCount: faces.count) }
 
                 FaceNameEditor(
                     face: face,
@@ -582,12 +715,9 @@ struct FaceCloseUp: View {
             .padding(.horizontal, Theme.Space.s24)
             .padding(.vertical, Theme.Space.s16)
         } footer: {
-            Button("Done") { dismiss() }
-                .buttonStyle(.bordered)
-                .keyboardShortcut(.cancelAction)
-            Spacer()
+            EmptyView()
         }
-        .frame(minWidth: 540, idealWidth: 560, minHeight: 735)
+        .frame(minWidth: 540, idealWidth: 560, minHeight: 620)
         .tint(preferences.customAccent.color)
         .task(id: url) {
             source = nil
@@ -614,16 +744,26 @@ struct FaceExampleTransfer: View {
 
     var body: some View {
         let counts = pack.counts
+        let showsCommitFooter = receipt == nil
 
-        PeopleSheetScaffold {
-            VStack(alignment: .leading, spacing: Theme.Space.s4) {
-                Text(importing ? "Import Face Examples" : "Export Confirmed Faces")
-                    .font(Theme.Font.title)
-                    .foregroundStyle(Theme.Color.textPrimary)
-                Text("\(pack.examples.count) examples · \(counts.count) distinct names")
-                    .font(Theme.Font.body)
-                    .foregroundStyle(Theme.Color.textSecondary)
-                    .monospacedDigit()
+        PeopleSheetScaffold(showFooter: showsCommitFooter) {
+            HStack(alignment: .center, spacing: Theme.Space.s12) {
+                VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                    Text(importing ? "Import Face Examples" : "Export Confirmed Faces")
+                        .font(Theme.Font.title)
+                        .foregroundStyle(Theme.Color.textPrimary)
+                    Text("\(pack.examples.count) examples · \(counts.count) distinct names")
+                        .font(Theme.Font.body)
+                        .foregroundStyle(Theme.Color.textSecondary)
+                        .monospacedDigit()
+                }
+                Spacer()
+                PeopleSheetCloseButton(
+                    helpText: "Close",
+                    handlesCancelShortcut: !showsCommitFooter
+                ) {
+                    dismiss()
+                }
             }
         } content: {
             VStack(alignment: .leading, spacing: Theme.Space.s12) {
@@ -712,17 +852,15 @@ struct FaceExampleTransfer: View {
             .padding(.horizontal, Theme.Space.s24)
             .padding(.vertical, Theme.Space.s16)
         } footer: {
-            Button(receipt == nil ? "Cancel" : "Done") { dismiss() }
+            Button("Cancel") { dismiss() }
                 .buttonStyle(.bordered)
                 .keyboardShortcut(.cancelAction)
 
             Spacer()
 
-            if receipt == nil {
-                Button(importing ? "Import" : "Save As…", action: transfer)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-            }
+            Button(importing ? "Import" : "Save As…", action: transfer)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
         }
         .frame(minWidth: 560, idealWidth: 600, minHeight: 500, idealHeight: 560)
         .tint(preferences.customAccent.color)
@@ -748,7 +886,35 @@ struct FaceExampleTransfer: View {
     }
 }
 
+private struct PeopleSheetCloseButton: View {
+    let helpText: String
+    var disabled: Bool = false
+    var handlesCancelShortcut: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(Theme.Color.overlaySoft)
+                    .frame(width: 28, height: 28)
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.Color.textSecondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(helpText)
+        .accessibilityLabel(helpText)
+        .ifTrue(handlesCancelShortcut) { view in
+            view.keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
 private struct PeopleSheetScaffold<Header: View, Content: View, Footer: View>: View {
+    var showFooter: Bool = true
     @ViewBuilder let header: () -> Header
     @ViewBuilder let content: () -> Content
     @ViewBuilder let footer: () -> Footer
@@ -767,15 +933,17 @@ private struct PeopleSheetScaffold<Header: View, Content: View, Footer: View>: V
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider()
-                .background(Theme.Color.separator)
+            if showFooter {
+                Divider()
+                    .background(Theme.Color.separator)
 
-            HStack(spacing: Theme.Space.s10) {
-                footer()
+                HStack(spacing: Theme.Space.s10) {
+                    footer()
+                }
+                .padding(.horizontal, Theme.Space.s24)
+                .padding(.vertical, Theme.Space.s14)
+                .background(Theme.Color.footerBackground)
             }
-            .padding(.horizontal, Theme.Space.s24)
-            .padding(.vertical, Theme.Space.s14)
-            .background(Theme.Color.footerBackground)
         }
         .background(Theme.Color.background)
     }

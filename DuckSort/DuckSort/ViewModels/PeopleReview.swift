@@ -262,14 +262,37 @@ private func peopleKey(_ parts: String...) -> String {
     return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
+enum PeoplePhotoFilter: Hashable, Sendable {
+    case allWithFaces
+    case noneConfirmed
+    case hasUnconfirmed
+    case person(String)
+}
+
 @MainActor
 final class PeopleReview: ObservableObject {
     @Published private(set) var faces: [UUID: [ReviewFace]] = [:]
     @Published private(set) var failures: [UUID: String] = [:]
     @Published private(set) var confirmed: [UUID: String] = [:]
-    @Published var person: String?
+    @Published var photoFilter: PeoplePhotoFilter = .allWithFaces
+    var person: String? {
+        get {
+            if case .person(let name) = photoFilter { return name }
+            return nil
+        }
+        set {
+            photoFilter = newValue.map { .person($0) } ?? .allWithFaces
+        }
+    }
     @Published private(set) var ignored: Set<UUID> = []
-    @Published var focused: UUID?
+    @Published var focused: UUID? {
+        didSet {
+            if focused != inspectedPhotoID {
+                inspectedPhotoID = nil
+            }
+        }
+    }
+    private(set) var inspectedPhotoID: UUID?
     @Published var message: String?
     @Published private(set) var running = false
     @Published private(set) var pass: FacePass?
@@ -570,8 +593,55 @@ final class PeopleReview: ObservableObject {
     }
 
     func inspect(_ id: UUID) {
-        person = nil
+        inspectedPhotoID = id
+        photoFilter = .allWithFaces
         focused = id
+    }
+
+    func selectFilter(_ filter: PeoplePhotoFilter, in photos: [PhotoSet], groups: [String: Set<UUID>]) {
+        inspectedPhotoID = nil
+        photoFilter = filter
+        let visible = reviewablePhotos(in: photos, groups: groups)
+        if !visible.contains(where: { $0.id == focused }) {
+            focused = visible.first?.id
+        }
+    }
+
+    func hasDetectedFaces(for id: UUID) -> Bool {
+        !(faces[id]?.isEmpty ?? true)
+    }
+
+    func matches(_ filter: PeoplePhotoFilter, photoID id: UUID, groups: [String: Set<UUID>]) -> Bool {
+        guard hasDetectedFaces(for: id) else { return false }
+        switch filter {
+        case .allWithFaces:
+            return true
+        case .noneConfirmed:
+            if case .unreviewed = photoProgress(for: id) { return true }
+            return false
+        case .hasUnconfirmed:
+            switch photoProgress(for: id) {
+            case .unreviewed, .partial:
+                return true
+            default:
+                return false
+            }
+        case .person(let name):
+            return groups[name]?.contains(id) == true
+        }
+    }
+
+    private func autoFocusCandidate(in photos: [PhotoSet]) -> UUID? {
+        switch photoFilter {
+        case .allWithFaces, .noneConfirmed, .hasUnconfirmed:
+            return photos.first { matches(photoFilter, photoID: $0.id, groups: [:]) }?.id
+        case .person:
+            return nil
+        }
+    }
+
+    func reviewablePhotos(in photos: [PhotoSet], groups: [String: Set<UUID>]) -> [PhotoSet] {
+        photos.filter { matches(photoFilter, photoID: $0.id, groups: groups) }
     }
 
     func people(in photos: [PhotoSet], tags: TagStore) -> [String: Set<UUID>] {
@@ -710,7 +780,8 @@ final class PeopleReview: ObservableObject {
         confirmed.removeAll()
         references.removeAll()
         ignored.removeAll()
-        if !ids.contains(focused ?? UUID()) { focused = photos.first?.id }
+        if let inspected = inspectedPhotoID, !ids.contains(inspected) { inspectedPhotoID = nil }
+        if let currentFocused = focused, !ids.contains(currentFocused) { focused = nil }
         failures.removeAll()
         message = groupError
         running = !paused
@@ -767,6 +838,13 @@ final class PeopleReview: ObservableObject {
                             ignored.insert(face.id)
                         }
                     }
+                }
+                if let currentFocused = focused {
+                    if currentFocused != inspectedPhotoID && !hasDetectedFaces(for: currentFocused) {
+                        focused = autoFocusCandidate(in: photos)
+                    }
+                } else {
+                    focused = autoFocusCandidate(in: photos)
                 }
                 // Older libraries get indexed when opened. Only confirmed photos need to be read across shoots.
                 if previous != index { try JSONEncoder().encode(index).write(to: catalog, options: .atomic) }
@@ -837,6 +915,11 @@ final class PeopleReview: ObservableObject {
                         timing.record(start.duration(to: .now))
                         passRemaining -= 1
                         faces[photo.id] = merged
+                        if focused == nil, case .person = photoFilter {
+                            // PeopleWorkspace selects the first TagStore-aware match via photos.first?.id.
+                        } else if focused == nil && matches(photoFilter, photoID: photo.id, groups: [:]) {
+                            focused = photo.id
+                        }
                     } catch {
                         guard !Task.isCancelled, token == generation else { return }
                         passRemaining -= 1

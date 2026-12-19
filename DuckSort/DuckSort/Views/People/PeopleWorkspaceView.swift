@@ -14,8 +14,7 @@ struct PeopleWorkspace: View {
     @State private var transferPack: FaceExamples?
     @State private var importingExamples = false
     @State private var importError: String?
-    @State private var isAllPhotosHovered = false
-    @State private var hoveredPerson: String?
+    @State private var hoveredFilter: PeoplePhotoFilter?
     @State private var prefetchTask: Task<Void, Never>?
 
     @AppStorage("people.modelDirectory") private var directory = ""
@@ -31,9 +30,9 @@ struct PeopleWorkspace: View {
     }
 
     var body: some View {
-        let groups = review.people(in: library.photoSets, tags: tags)
-        let filter = review.person.map { groups[$0] ?? [] }
-        let photos = library.photoSets.filter { filter?.contains($0.id) ?? true }
+        let photosWithFaces = library.photoSets.filter { review.hasDetectedFaces(for: $0.id) }
+        let groups = review.people(in: photosWithFaces, tags: tags)
+        let photos = review.reviewablePhotos(in: library.photoSets, groups: groups)
 
         let activeZoomedFace = Binding<ReviewFace?>(
             get: { zoomedFaceTargetValid ? zoomedFace : nil },
@@ -41,7 +40,7 @@ struct PeopleWorkspace: View {
         )
 
         NavigationSplitView {
-            peopleList(groups)
+            peopleList(groups, photosWithFaces: photosWithFaces)
                 .navigationSplitViewColumnWidth(min: 185, ideal: 215, max: 280)
         } content: {
             photoList(photos)
@@ -57,10 +56,10 @@ struct PeopleWorkspace: View {
         .tint(preferences.customAccent.color)
         .navigationTitle("People")
         .navigationSubtitle(navigationSubtitle)
-        .toolbar { peopleToolbar }
-        .onChange(of: review.person) {
-            if !photos.contains(where: { $0.id == review.focused }) {
-                review.focused = photos.first?.id
+        .toolbar { peopleToolbar(hasDetectedFaces: !photosWithFaces.isEmpty) }
+        .onChange(of: photos.first?.id, initial: true) { _, firstID in
+            if review.focused == nil, let firstID {
+                review.focused = firstID
             }
         }
         .onChange(of: zoomedFaceTargetValid) { _, isValid in
@@ -73,7 +72,7 @@ struct PeopleWorkspace: View {
             prefetchTask = nil
         }
         .sheet(isPresented: $showingSets) {
-            SimilarFaces(review: review, photos: library.photoSets)
+            SimilarFaces(review: review, tags: tags, photos: library.photoSets)
         }
         .sheet(item: activeZoomedFace) { face in
             if let context = resolvedZoomedFaceContext(for: face) {
@@ -221,14 +220,14 @@ struct PeopleWorkspace: View {
     // MARK: - Toolbar
 
     @ToolbarContentBuilder
-    private var peopleToolbar: some ToolbarContent {
+    private func peopleToolbar(hasDetectedFaces: Bool) -> some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             Button {
                 showingSets = true
             } label: {
                 Label("Similar Faces", systemImage: "person.2.crop.square.stack")
             }
-            .disabled(review.faces.isEmpty)
+            .disabled(!hasDetectedFaces)
             .help("Review similar faces across this library")
         }
 
@@ -286,56 +285,50 @@ struct PeopleWorkspace: View {
 
     // MARK: - Sidebar
 
-    private func peopleList(_ groups: [String: Set<UUID>]) -> some View {
+    private func peopleList(_ groups: [String: Set<UUID>], photosWithFaces: [PhotoSet]) -> some View {
         let sortedNames = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        let noneConfirmedCount = photosWithFaces.reduce(into: 0) { count, photo in
+            if case .unreviewed = review.photoProgress(for: photo.id) { count += 1 }
+        }
+        let hasUnconfirmedCount = photosWithFaces.reduce(into: 0) { count, photo in
+            switch review.photoProgress(for: photo.id) {
+            case .unreviewed, .partial: count += 1
+            default: break
+            }
+        }
         return List {
-            Button {
-                review.person = nil
-            } label: {
-                sidebarRow(
-                    title: "All Photos",
-                    systemImage: "photo.on.rectangle",
-                    count: library.photoSets.count,
-                    isSelected: review.person == nil
+            Section("Photos") {
+                filterRow(
+                    .allWithFaces,
+                    title: "With Faces",
+                    systemImage: "person.crop.rectangle.stack",
+                    count: photosWithFaces.count,
+                    groups: groups
+                )
+                filterRow(
+                    .noneConfirmed,
+                    title: "No Confirmed Faces",
+                    systemImage: "person.crop.circle.badge.questionmark",
+                    count: noneConfirmedCount,
+                    groups: groups
+                )
+                filterRow(
+                    .hasUnconfirmed,
+                    title: "Has Unconfirmed",
+                    systemImage: "person.crop.circle.badge.exclamationmark",
+                    count: hasUnconfirmedCount,
+                    groups: groups
                 )
             }
-            .buttonStyle(.plain)
-            .onHover { hovering in
-                withAnimation(Theme.Motion.snappy) {
-                    isAllPhotosHovered = hovering
-                }
-            }
-            .listRowBackground(
-                LiquidGlassRowBackground(
-                    isSelected: review.person == nil,
-                    isHovered: isAllPhotosHovered
-                )
-            )
 
             Section("People") {
                 ForEach(sortedNames, id: \.self) { name in
-                    let isSelected = review.person == name
-                    Button {
-                        review.person = name
-                    } label: {
-                        sidebarRow(
-                            title: name,
-                            systemImage: "person.crop.circle",
-                            count: groups[name]?.count ?? 0,
-                            isSelected: isSelected
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        withAnimation(Theme.Motion.snappy) {
-                            hoveredPerson = hovering ? name : (hoveredPerson == name ? nil : hoveredPerson)
-                        }
-                    }
-                    .listRowBackground(
-                        LiquidGlassRowBackground(
-                            isSelected: isSelected,
-                            isHovered: hoveredPerson == name
-                        )
+                    filterRow(
+                        .person(name),
+                        title: name,
+                        systemImage: "person.crop.circle",
+                        count: groups[name]?.count ?? 0,
+                        groups: groups
                     )
                 }
 
@@ -348,6 +341,38 @@ struct PeopleWorkspace: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    private func filterRow(
+        _ filter: PeoplePhotoFilter,
+        title: String,
+        systemImage: String,
+        count: Int,
+        groups: [String: Set<UUID>]
+    ) -> some View {
+        let isSelected = review.photoFilter == filter
+        return Button {
+            review.selectFilter(filter, in: library.photoSets, groups: groups)
+        } label: {
+            sidebarRow(
+                title: title,
+                systemImage: systemImage,
+                count: count,
+                isSelected: isSelected
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(Theme.Motion.snappy) {
+                hoveredFilter = hovering ? filter : (hoveredFilter == filter ? nil : hoveredFilter)
+            }
+        }
+        .listRowBackground(
+            LiquidGlassRowBackground(
+                isSelected: isSelected,
+                isHovered: hoveredFilter == filter
+            )
+        )
     }
 
     private func sidebarRow(
@@ -388,47 +413,82 @@ struct PeopleWorkspace: View {
 
     // MARK: - Content Column
 
-    private func photoList(_ photos: [PhotoSet]) -> some View {
-        ScrollViewReader { proxy in
-            List(selection: $review.focused) {
-                Section("\(review.person ?? "Photos") · \(photos.count)") {
-                    ForEach(photos) { photo in
-                        HStack(spacing: Theme.Space.s10) {
-                            ThumbnailView(
-                                url: photo.preferredPreviewURL,
-                                size: Self.listThumbnailSize,
-                                cornerRadius: Theme.Radius.s,
-                                contentMode: .fit
-                            )
-                            .frame(width: Self.listThumbnailSize.width, height: Self.listThumbnailSize.height)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Theme.Radius.s)
-                                    .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
-                            )
+    private var activeFilterTitle: String {
+        switch review.photoFilter {
+        case .allWithFaces: return "With Faces"
+        case .noneConfirmed: return "No Confirmed Faces"
+        case .hasUnconfirmed: return "Has Unconfirmed"
+        case .person(let name): return name
+        }
+    }
 
-                            VStack(alignment: .leading, spacing: Theme.Space.s4) {
-                                Text(photo.baseName)
-                                    .font(Theme.Font.callout)
-                                    .foregroundStyle(Theme.Color.textPrimary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                progressStatusLine(for: photo.id)
-                                    .lineLimit(1)
+    @ViewBuilder
+    private func photoList(_ photos: [PhotoSet]) -> some View {
+        if photos.isEmpty {
+            let emptyTitle: String = {
+                if review.running { return "Scanning for faces…" }
+                switch review.photoFilter {
+                case .noneConfirmed: return "No unconfirmed-only photos"
+                case .hasUnconfirmed: return "All faces reviewed"
+                case .allWithFaces, .person: return "No photos with faces"
+                }
+            }()
+            let emptyDescription: String = {
+                if review.running { return "Photos appear here as soon as faces are detected." }
+                switch review.photoFilter {
+                case .noneConfirmed: return "Every photo with faces has at least one confirmed or all faces ignored."
+                case .hasUnconfirmed: return "Every detected face has been confirmed or ignored."
+                case .allWithFaces, .person: return "Only photos with detected faces appear in People."
+                }
+            }()
+            ContentUnavailableView(
+                emptyTitle,
+                systemImage: review.photoFilter == .hasUnconfirmed && !review.running ? "checkmark.circle" : "person.crop.rectangle",
+                description: Text(emptyDescription)
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { proxy in
+                List(selection: $review.focused) {
+                    Section("\(activeFilterTitle) · \(photos.count)") {
+                        ForEach(photos) { photo in
+                            HStack(spacing: Theme.Space.s10) {
+                                ThumbnailView(
+                                    url: photo.preferredPreviewURL,
+                                    size: Self.listThumbnailSize,
+                                    cornerRadius: Theme.Radius.s,
+                                    contentMode: .fit
+                                )
+                                .frame(width: Self.listThumbnailSize.width, height: Self.listThumbnailSize.height)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: Theme.Radius.s)
+                                        .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
+                                )
+
+                                VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                                    Text(photo.baseName)
+                                        .font(Theme.Font.callout)
+                                        .foregroundStyle(Theme.Color.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    progressStatusLine(for: photo.id)
+                                        .lineLimit(1)
+                                }
                             }
+                            .padding(.vertical, 3)
+                            .tag(photo.id)
+                            .id(photo.id)
                         }
-                        .padding(.vertical, 3)
-                        .tag(photo.id)
-                        .id(photo.id)
                     }
                 }
-            }
-            .listStyle(.inset)
-            .onChange(of: review.focused, initial: true) { _, newID in
-                if let newID { proxy.scrollTo(newID) }
-                if !zoomedFaceTargetValid {
-                    zoomedFace = nil
+                .listStyle(.inset)
+                .onChange(of: review.focused, initial: true) { _, newID in
+                    if let newID { proxy.scrollTo(newID) }
+                    if !zoomedFaceTargetValid {
+                        zoomedFace = nil
+                    }
+                    prefetchNeighbors(around: newID, in: photos)
                 }
-                prefetchNeighbors(around: newID, in: photos)
             }
         }
     }
