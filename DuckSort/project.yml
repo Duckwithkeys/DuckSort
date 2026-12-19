@@ -16,8 +16,16 @@ settings:
     STRING_CATALOG_GENERATE_SYMBOLS: YES
     SWIFT_VERSION: "6.0"
 
+packages:
+  zstd:
+    url: https://github.com/facebook/zstd.git
+    exactVersion: 1.6.0
+
 targets:
   DuckSort:
+    dependencies:
+      - package: zstd
+        product: libzstd
     type: application
     platform: macOS
     deploymentTarget: "27.0"

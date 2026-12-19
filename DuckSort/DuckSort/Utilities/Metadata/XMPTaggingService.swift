@@ -64,6 +64,21 @@ struct XMPTaggingService: Sendable {
         }
     }
 
+    /// Review may span a whole shoot. Check every variant before writing so an
+    /// external keyword edit cannot be silently replaced by an old selection.
+    func addPeopleKeywords(_ names: Set<String>, existing: Set<String>, to photo: PhotoSet,
+                           metadata: MetadataSnapshot) throws {
+        let urls = try Self.writableSidecars(for: photo)
+        guard !urls.isEmpty, photo.mediaFiles.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) })
+        else { throw CocoaError(.fileNoSuchFile) }
+        for url in urls {
+            if let packet = try Self.readExistingSidecar(url), !packet.keywords.isSubset(of: existing) {
+                throw SidecarError.unsupportedXMP(url, reason: "has new keywords. Rescan before applying names")
+            }
+        }
+        try applyTagNames(existing.union(names), to: photo, metadata: metadata)
+    }
+
     /// Remove tag keywords (<dc:subject>) from the XMP sidecars without unlinking sidecars containing other metadata.
     func clear(for photoSet: PhotoSet) throws {
         let urls = try Self.writableSidecars(for: photoSet)

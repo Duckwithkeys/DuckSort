@@ -39,7 +39,60 @@ Automatically groups RAW + HEIF + JPEG variants and sidecar files (`.photo-edit`
 - **Routing Rules**: Build export rules that route photos into nested folder hierarchies based on camera model, lens, date, tag category, EXIF data (ISO, aperture, shutter speed), star rating, pick status, or custom text. Apply "Copy" or "Move" to bulk-organize hundreds of files at once.
 
 ### AI Auto-Tagging
-On-device image classification and face detection run directly on the Apple Neural Engine — no network calls, no API keys. Clustering suggestions appear inline for one-click import into your active tag pack.
+Image classification uses Apple Vision on your Mac. For face review, open **People** and click **Download YuNet 1280 + AuraFace** (about 242 MB). Allow about 800 MB of free space during installation. DuckSort downloads two model archives from GitHub and verifies them before activating the pair. Photos and face examples stay on your Mac. You can review offline after installation.
+
+In **Settings → Mode Switching → People**, use **Verify and Repair Models** to check a managed installation. DuckSort downloads only missing or damaged models. Existing manual installations keep their selected folder and models. Use **Choose Folder** to select a [prepared Core ML folder](DuckSort/scripts/README.md) and **Advanced** to change manual model choices. Release maintainers can follow the [model publishing instructions](DuckSort/scripts/people-models/README.md).
+
+### People workspace
+
+Once a model folder is configured, DuckSort scans the loaded library in the background. Open **People** from the toolbar or People menu to pause or resume. New photos get a quick Apple Vision pass first. YuNet then checks them for additional faces. The rate and remaining time apply to the current pass. For an existing YuNet library, DuckSort runs only the missing Vision pass.
+
+Each photo keeps one list of faces. The second pass appends new detections without moving existing boxes, renumbering them or changing their confirmations. DuckSort compares box positions and, when available, the eye and nose positions. These checks are approximate, especially for nearby faces. Each completed pass is saved so reopening skips that work.
+
+For a post-edit shoot, open **Similar Faces** in the People toolbar. DuckSort compares unresolved faces from different photos and shows the largest proposed sets first. Click mismatches to exclude them, then choose **Save Unnamed** or enter a name and choose **Confirm Name**. **Undo Last Set** reverses a batch decision until a rescan or individual face edit clears the history. These actions leave photo keywords alone.
+
+For a mismatched pair, choose **Different People** to keep those faces apart. If you later confirm a name for one face, DuckSort won't suggest that name for the other face in People or the viewer. **P** respects the same decision.
+
+Named suggestions appear first. Only confirmations on individual faces supply examples. A photo keyword alone never counts. Review sets can combine different views when a face matches one confirmed example at 0.60 or two examples of the same name at 0.45 each. These experimental cutoffs are cosine similarities. Check for people who share a name before confirming.
+
+Reopen the review with all photos from a saved unnamed set loaded to name it later. Use **Refresh** in Similar Faces to include new detections while scanning continues.
+
+1. Choose a person to see photos with a confirmed face for that name, or choose **With Faces** to see every photo with detections. Select a photo to inspect its numbered face boxes. The People list and name autocomplete use confirmed faces in the open library. Photo keywords stay in the main window.
+2. Click a numbered face box or the magnifier beside a face to open a close-up from the source image. Use the zoom slider and previous or next face buttons to review the photo. Confirm a name to use that face as a reference, or ignore an incorrect match. Reviewing faces leaves photo metadata untouched.
+3. Check **Suggested People** directly under **Tags** in the large viewer’s right inspector. The grid keeps suggestions hidden. In either view, **P** adds all new suggestions to the focused photo’s XMP sidecars, even when several photos are selected. Existing keywords stay in place. Use Undo to reverse the addition.
+4. **Shift-P** opens that photo in People for corrections. **Review Faces in People** and **Apply People Tags** are also in the People menu and beside **Reveal in Finder** when you right-click a photo. Right-click actions target the clicked photo. Custom tag shortcuts take precedence.
+
+#### Rename or merge people
+
+Right-click a name in the People sidebar, or select it and open **More**. Choose **Rename** to correct a spelling or **Merge** to move the confirmed faces to an existing name. Check the destination and counts before confirming. A photo containing both names counts once in the merged total.
+
+Changes apply to confirmed faces in the open library. Group memberships stay with the faces. Existing photo tags and XMP sidecars stay unchanged, so an old spelling may still appear in the main window.
+
+#### Apply confirmed names
+
+In the main window, open the arrow beside **People** in the toolbar and choose **Apply Confirmed Tags…**. Choose **All confirmed people** or one person in the preview. Check the proposed names and uncheck any photos to skip. Skipped photos stay unchecked when you switch people. Apply adds only the displayed, checked names to XMP and leaves the grid selection unchanged. Undo reverses the batch and keeps the face confirmations. The separate **P** shortcut also includes predictions.
+
+#### Use confirmed examples on another Mac
+
+1. Choose **People → More → Export Confirmed Faces…**. Check the model version, names and counts before saving. This exports all confirmed faces from the open library across all filters. Imported references, predictions and unnamed faces are excluded.
+2. Treat the Zstandard-compressed JSON file (`.json.zst`) as **unencrypted biometric data**. It stores a file format version, a model version and each example’s name, random face ID and numerical face embedding. It contains no photos, crops, paths, keywords, group memberships or model weights. DuckSort does not send it anywhere. Use a private location and share only with a trusted recipient.
+3. On the receiving Mac, install the matching detector and recognizer, open a shoot, then choose **People → More → Import Face Examples…**. Review the contents before importing. The app skips duplicate IDs and stops on conflicting examples. Imported examples support suggestions in **Global** and **Prefer Groups**. They have no group memberships and do not create confirmations or tags on new photos.
+
+#### Recognition groups
+
+In People, use **Groups** to create a group and select one or more groups for matching. Use **Add** next to a group for all confirmed faces in the open library or those of the selected name. The **Groups** menu beside each confirmed face lets you add or remove individual references. Membership belongs to specific face examples. A new confirmation needs to be added explicitly, even when it shares a name with someone in a group. Group names never become keywords.
+
+| Recognition mode | Which references are used |
+| --- | --- |
+| **Global** | All compatible confirmed faces across previously opened folders. Reopen older folders once to include their confirmations. |
+| **Group Only** | Members of any selected group. Selecting none stops automatic matches. |
+| **Prefer Groups** | All compatible faces. A selected member can win a close call if its cosine similarity is at least 0.60 and within 0.03 of the best outside match. |
+
+Explicit confirmations always count. Other suggestions require a cosine similarity of at least 0.60. The cutoff and preference margin are experimental. Check names before applying, especially in group photos. The recognition mode and group selection persist across launches and folders. Check them when switching events.
+
+DuckSort saves face boxes, embeddings, confirmed names and ignored faces in `~/Library/Application Support/DuckSort/People`. Treat these local files as sensitive. They use an owner-only directory without separate encryption. Applied names are ordinary keywords and can travel with exports.
+
+Reopening a source restores completed photos even when analysis is paused. DuckSort checks the preview path, size, modification time, model contents and model version. Identical compiled models can share a review across folders. Open existing shoots once with the original manual folder selected before switching to a managed installation so DuckSort can recover older path-based reviews. Changing the model contents starts a separate analysis. Returning to the original inputs restores the previous review. To clear face reviews, quit DuckSort and remove the People folder. This leaves applied keywords and downloaded models intact.
 
 ### Insights Dashboard
 Camera & lens pairing stats, focal-length / aperture / ISO distributions, and shutter-speed histograms — all drawn with SwiftUI Canvas (no Charts framework). See which gear combinations produce the most picks.

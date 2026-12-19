@@ -19,6 +19,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     // MARK: - Stores
     
     let tagStore: TagStore
+    lazy var peopleReview = PeopleReview(store: tagStore.peopleDirectory)
     let ruleStore: ExportRuleStore
     let packLibrary: TagPackLibrary
     
@@ -316,6 +317,10 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var sidecarWarning: [URL] = []
 
     private func canEdit(_ id: UUID) -> Bool {
+        !isApplyingPeople && hasEditableSidecars(id)
+    }
+
+    private func hasEditableSidecars(_ id: UUID) -> Bool {
         guard let index = photoSetIndex[id] else { return false }
         return photoSets[index].sidecarConflicts.isEmpty
     }
@@ -539,8 +544,10 @@ final class PhotoLibraryViewModel: ObservableObject {
             let event = source.data
             if event.contains(.warning) || event.contains(.critical) {
                 ThumbnailCache.global.evictAll()
+                LargeImageLoader.evictAll()
                 Task { await DiskThumbnailCache.shared.evictAll() }
-                AppLogger.ui.warning("Memory pressure event received — thumbnail cache evicted")
+                Task { await FaceCropLoader.shared.evictAll() }
+                AppLogger.ui.warning("Memory pressure event received — image caches evicted")
             }
         }
         source.resume()
@@ -1565,10 +1572,11 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
-    var canUndo: Bool { undoManager.canUndo }
-    var canRedo: Bool { undoManager.canRedo }
+    var canUndo: Bool { !isApplyingPeople && undoManager.canUndo }
+    var canRedo: Bool { !isApplyingPeople && undoManager.canRedo }
 
     func undo() {
+        guard !isApplyingPeople else { return }
         guard let before = undoManager.popUndo(pushingRedo: { ids in captureState(for: ids) }) else {
             statusMessage = "Nothing to undo."
             return
@@ -1579,6 +1587,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func redo() {
+        guard !isApplyingPeople else { return }
         guard let after = undoManager.popRedo(pushingUndo: { ids in captureState(for: ids) }) else {
             statusMessage = "Nothing to redo."
             return
@@ -2048,6 +2057,156 @@ final class PhotoLibraryViewModel: ObservableObject {
     func applyTagToSelection(_ tag: CustomTag) {
         let targets = batchTargetPhotoSets
         applyTag(tag, toPhotoSets: targets)
+    }
+
+    struct PeopleApplyResult {
+        var changed: Set<UUID> = []
+        var failures: [UUID: String] = [:]
+    }
+
+    private(set) var peopleApplyTask: Task<Void, Never>?
+    @Published private(set) var isApplyingPeople = false
+
+    func proposedPeople(for id: UUID) -> Set<String> {
+        let assigned = Set(tagStore.assignedTags(for: id).map { $0.name.lowercased() })
+        return peopleReview.names(for: id).filter { !assigned.contains($0.lowercased()) }
+    }
+
+    func applyPeople(to id: UUID, advance: Bool = false) {
+        guard peopleApplyTask == nil, !isApplyingPeople else { return }
+        let names = proposedPeople(for: id)
+        guard !names.isEmpty else {
+            setStatusMessage("No new People tags. Review faces in People.")
+            return
+        }
+        let operation = enqueuePeopleKeywords([id: names], selected: [id], requireConfirmation: false)
+        peopleApplyTask = Task { [self] in
+            defer { peopleApplyTask = nil }
+            let result = await operation.value
+            if let failure = result.failures[id] {
+                errorMessage = failure
+            } else if result.changed.contains(id) {
+                setStatusMessage("Added " + names.sorted().joined(separator: ", "))
+                if advance && currentFocusedPhotoSet?.id == id { advanceToNext() }
+            }
+        }
+    }
+
+    func confirmedTagPlan() -> [UUID: Set<String>] {
+        var plan: [UUID: Set<String>] = [:]
+        for photo in photoSets {
+            let names = confirmedNames(for: photo.id)
+            guard !names.isEmpty else { continue }
+            let assigned = Set(tagStore.assignedTags(for: photo.id).map { $0.name.lowercased() })
+            let additions = names.filter { !assigned.contains($0.lowercased()) }
+            if !additions.isEmpty { plan[photo.id] = additions }
+        }
+        return plan
+    }
+
+    func pendingConfirmedTagCount() -> Int {
+        guard !peopleReview.confirmed.isEmpty else { return 0 }
+        var count = 0
+        for photo in photoSets {
+            guard let faces = peopleReview.faces[photo.id] else { continue }
+            var assignedTags: [CustomTag]?
+            for face in faces {
+                guard let name = peopleReview.confirmed[face.id] else { continue }
+                let tags = assignedTags ?? tagStore.assignedTags(for: photo.id)
+                assignedTags = tags
+                let normalized = name.lowercased()
+                if !tags.contains(where: { $0.name.lowercased() == normalized }) {
+                    count += 1
+                    break
+                }
+            }
+        }
+        return count
+    }
+
+    private func confirmedNames(for id: UUID) -> Set<String> {
+        Set((peopleReview.faces[id] ?? []).compactMap { peopleReview.confirmed[$0.id] })
+    }
+
+    func applyConfirmedTags(_ plan: [UUID: Set<String>], selected: Set<UUID>) async -> PeopleApplyResult {
+        await applyPeopleKeywords(plan, selected: selected, requireConfirmation: true)
+    }
+
+    /// Never expand the caller's explicit targets to the current grid selection.
+    func applyPeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>,
+                             requireConfirmation: Bool = false) async -> PeopleApplyResult {
+        guard !isApplyingPeople else {
+            return PeopleApplyResult(failures: Dictionary(uniqueKeysWithValues: selected.map {
+                ($0, "People tags are already being saved. Try again when the save finishes.")
+            }))
+        }
+        return await enqueuePeopleKeywords(names, selected: selected, requireConfirmation: requireConfirmation).value
+    }
+
+    private func enqueuePeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>,
+                                       requireConfirmation: Bool) -> Task<PeopleApplyResult, Never> {
+        // Ordinary edits snapshot keywords immediately. Keep them out until the
+        // sidecars, in-memory tags and undo entry all describe the same change.
+        isApplyingPeople = true
+        let previous = tagTask
+        let operation = Task { @MainActor [self] in
+            defer { isApplyingPeople = false }
+            await previous?.value
+            var result = PeopleApplyResult()
+            var before: [CullingState] = []
+            for id in selected {
+                guard let requested = names[id], !requested.isEmpty else { continue }
+                if requireConfirmation && !requested.isSubset(of: confirmedNames(for: id)) {
+                    result.failures[id] = "Face confirmations changed. Review this photo again."
+                    continue
+                }
+                guard !isScanning, !isTransferring, hasEditableSidecars(id), let index = photoSetIndex[id],
+                      let metadata = photoMetadata[id] else {
+                    result.failures[id] = "Photo unavailable, still loading or has conflicting sidecars."
+                    continue
+                }
+                let photo = photoSets[index]
+                let existing = Set(tagStore.assignedTags(for: id).map(\.name))
+                var seen = Set(existing.map { $0.lowercased() })
+                var additions = Set<String>()
+                for name in requested.sorted() {
+                    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
+                    let tag = tagStore.tags.first { $0.name.lowercased() == trimmed.lowercased() }
+                    additions.insert(tag?.name ?? trimmed)
+                }
+                guard !additions.isEmpty else { continue }
+                do {
+                    try await Task.detached(priority: .utility) { [xmpTagging, additions] in
+                        try xmpTagging.addPeopleKeywords(additions, existing: existing, to: photo, metadata: metadata)
+                    }.value
+                } catch {
+                    result.failures[id] = error.localizedDescription
+                    continue
+                }
+                guard hasEditableSidecars(id) else {
+                    result.failures[id] = "The library changed while saving. Rescan to refresh keywords."
+                    continue
+                }
+                before += captureState(for: [id])
+                var tags = tagStore.assignedTagIDs(for: id)
+                for name in additions {
+                    if let tag = tagStore.tags.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                        tags.insert(tag.id)
+                    } else {
+                        let people = tagStore.categories.first { $0.name.lowercased() == "people" }
+                            ?? tagStore.addCategory(name: "People")
+                        tags.insert(tagStore.addTag(name: name, categoryID: people.id).id)
+                    }
+                }
+                tagStore.setTags(tags, for: id)
+                result.changed.insert(id)
+            }
+            registerUndo(beforeStates: before, actionName: "Apply People Keywords")
+            return result
+        }
+        tagTask = Task { _ = await operation.value }
+        return operation
     }
     
     @discardableResult
