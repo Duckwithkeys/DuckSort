@@ -104,6 +104,8 @@ private struct ShortcutsDetailContent: View {
 
                 Section {
                     ShortcutStaticRow(label: "Toggle Selection (Focused Photo)", shortcut: "S")
+                    ShortcutStaticRow(label: "Apply People Tags", shortcut: "P")
+                    ShortcutStaticRow(label: "Review Faces in People", shortcut: "⇧ P")
                     ShortcutStaticRow(label: "Select All Visible Photos", shortcut: "⌘ A")
                     ShortcutStaticRow(label: "Clear Active Selection", shortcut: "Esc / Delete")
                 } header: {

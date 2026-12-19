@@ -288,6 +288,8 @@ struct LargeImageViewerSidebar: View {
 
                     Divider()
 
+                    PeopleSuggestionsSection(library: viewModel, review: viewModel.peopleReview)
+
                     // Section 2: Metadata
                     VStack(alignment: .leading, spacing: Theme.Space.s12) {
                         sectionHeader("IMAGE METADATA")
@@ -632,7 +634,7 @@ struct LargeImageViewerSidebar: View {
 
             VStack(alignment: .leading, spacing: Theme.Space.s4) {
                 ForEach(breakdown) { entry in
-                    FileListRow(entry: entry)
+                    FileListRow(entry: entry, photoID: photo.id)
                 }
             }
             .padding(.leading, 22) // align with metadata values below the label
@@ -728,6 +730,7 @@ struct LargeImageViewerSidebar: View {
 
 private struct FileListRow: View {
     let entry: FileBreakdownEntry
+    let photoID: UUID
     @State private var isHovered = false
 
     private var chipColor: Color {
@@ -772,6 +775,8 @@ private struct FileListRow: View {
             withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) { isHovered = hovering }
         }
         .contextMenu {
+            PhotoPeopleActions(photoID: photoID)
+            Divider()
             Button("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([entry.url])
             }

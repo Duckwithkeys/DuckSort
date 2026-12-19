@@ -7,13 +7,28 @@ import SwiftUI
 import AppKit
 
 struct ContentView: View {
-    @StateObject private var viewModel = PhotoLibraryViewModel()
+    @StateObject private var viewModel = ContentView.makeLibrary()
+
+    private static func makeLibrary() -> PhotoLibraryViewModel {
+        #if DEBUG
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        if let path = ProcessInfo.processInfo.environment["DUCKSORT_PREVIEW_LIBRARY"]
+            ?? (arguments["DUCKSORT_PREVIEW_LIBRARY"] as? String) {
+            let root = URL(fileURLWithPath: path, isDirectory: true)
+            return PhotoLibraryViewModel(
+                tagStore: TagStore(storeURL: root.appendingPathComponent("tags.json")),
+                packLibrary: TagPackLibrary(storeURL: root.appendingPathComponent("tag-packs.json")))
+        }
+        #endif
+        return PhotoLibraryViewModel()
+    }
     @ObservedObject private var preferences = UserPreferences.shared
     @AppStorage("gridThumbnailWidth") private var gridItemWidth: Double = 180
     @State private var showOnboarding: Bool = false
     @State private var showFilterPopover: Bool = false
     @State private var showTagsPopover: Bool = false
     @State private var showInsights: Bool = false
+    @State private var showConfirmedTags = false
     @State private var hoverToolbarRating: Int? = nil
     @State private var hoverEdit: Bool = false
     @State private var hoverFlag: Bool = false
@@ -23,9 +38,14 @@ struct ContentView: View {
     var body: some View {
         ErrorBoundaryView(errorMessage: nil) {
             MainLayout(viewModel: viewModel)
+                .disabled(viewModel.isApplyingPeople)
         }
         .tint(preferences.customAccent.color)
-        .background(WindowConfigurator())
+        .background(WindowConfigurator { window in
+            FloatingWindowManager.shared.registerMainWindow(window, for: viewModel)
+        })
+        .background(PeopleAnalysis(library: viewModel))
+        .focusedSceneObject(viewModel)
         .frame(minWidth: 920, minHeight: 640)
         .navigationTitle("")
         .toolbar { mainToolbar }
@@ -45,6 +65,7 @@ struct ContentView: View {
                 .zIndex(100)
             }
         }
+        .environmentObject(viewModel)
         .animation(.spring(response: 0.25, dampingFraction: 1.0), value: showOnboarding)
         .animation(.smooth, value: viewModel.isLargeImageViewerOpen)
         .sheet(item: $viewModel.pendingRoutedPlan) { plan in
@@ -60,6 +81,10 @@ struct ContentView: View {
                     }
                 )
                 .frame(minWidth: 800, minHeight: 500)
+            }
+            .sheet(isPresented: $showConfirmedTags) {
+                ConfirmedTags(library: viewModel)
+                    .tint(preferences.customAccent.color)
             }
             .sheet(isPresented: $showInsights) {
                 InsightsView(
@@ -83,6 +108,13 @@ struct ContentView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .ducksortShowOnboarding)) { _ in
                 showOnboarding = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .ducksortShowConfirmedTags)) { note in
+                guard (note.object as? PhotoLibraryViewModel) === viewModel,
+                      !viewModel.isApplyingPeople,
+                      !viewModel.isScanning,
+                      !viewModel.isTransferring else { return }
+                showConfirmedTags = true
             }
     }
 
@@ -226,75 +258,88 @@ struct ContentView: View {
                 .help("Move originals to destination using selected rule")
             }
 
-            ToolbarItemGroup(placement: .primaryAction) {
+            trailingToolbarItems
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var trailingToolbarItems: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            PeopleToolbarMenu(
+                viewModel: viewModel,
+                review: viewModel.peopleReview,
+                showConfirmedTags: $showConfirmedTags
+            )
+
+            Button {
+                showInsights = true
+            } label: {
+                Label("Insights", systemImage: "chart.bar.xaxis")
+                    .foregroundStyle(Theme.Color.textSecondary)
+            }
+            .help("Camera & Lens Performance Insights")
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            HStack(spacing: Theme.Space.s6) {
                 Button {
-                    showInsights = true
+                    gridItemWidth = max(120, gridItemWidth - 20)
                 } label: {
-                    Label("Insights", systemImage: "chart.bar.xaxis")
+                    Image(systemName: "photo")
+                        .font(.system(size: 10))
                         .foregroundStyle(Theme.Color.textSecondary)
                 }
-                .help("Camera & Lens Performance Insights")
+                .buttonStyle(.plain)
+                .help("Smaller Thumbnails")
 
-                HStack(spacing: Theme.Space.s6) {
-                    Button {
-                        gridItemWidth = max(120, gridItemWidth - 20)
-                    } label: {
-                        Image(systemName: "photo")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.Color.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Smaller Thumbnails")
+                Slider(value: $gridItemWidth, in: 120...360)
+                    .frame(width: 96)
+                    .controlSize(.small)
+                    .help("Thumbnail Size")
 
-                    Slider(value: $gridItemWidth, in: 120...360)
-                        .frame(width: 96)
-                        .controlSize(.small)
-                        .help("Thumbnail Size")
-
-                    Button {
-                        gridItemWidth = min(360, gridItemWidth + 20)
-                    } label: {
-                        Image(systemName: "photo")
-                            .font(.system(size: 14))
-                            .foregroundStyle(Theme.Color.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Larger Thumbnails")
+                Button {
+                    gridItemWidth = min(360, gridItemWidth + 20)
+                } label: {
+                    Image(systemName: "photo")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.Color.textSecondary)
                 }
-                .padding(.horizontal, Theme.Space.s4)
+                .buttonStyle(.plain)
+                .help("Larger Thumbnails")
             }
+            .padding(.horizontal, Theme.Space.s4)
+        }
 
-            ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: Theme.Space.s6) {
-                    Image(systemName: "photo.stack")
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: Theme.Space.s6) {
+                Image(systemName: "photo.stack")
+                    .foregroundStyle(Theme.Color.textSecondary)
+
+                let total = viewModel.filteredPhotoSets.count
+                let selected = viewModel.selectedCount
+
+                Text("\(total)")
+                    .font(Theme.Font.callout)
+                    .foregroundStyle(Theme.Color.textSecondary)
+
+                if selected > 0 {
+                    Text("•")
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.Color.textSecondary)
 
-                    let total = viewModel.filteredPhotoSets.count
-                    let selected = viewModel.selectedCount
-
-                    Text("\(total)")
-                        .font(Theme.Font.callout)
-                        .foregroundStyle(Theme.Color.textSecondary)
-
-                    if selected > 0 {
-                        Text("•")
-                            .font(Theme.Font.caption)
-                            .foregroundStyle(Theme.Color.textSecondary)
-
-                        HStack(spacing: 3) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Theme.Color.success)
-                            Text("\(selected)")
-                                .font(Theme.Font.callout)
-                                .foregroundStyle(Theme.Color.textPrimary)
-                        }
+                    HStack(spacing: 3) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Theme.Color.success)
+                        Text("\(selected)")
+                            .font(Theme.Font.callout)
+                            .foregroundStyle(Theme.Color.textPrimary)
                     }
                 }
-                .fixedSize(horizontal: true, vertical: true)
-                .padding(.trailing, 16)
-                .help("Library status (\(viewModel.filterRule.rawValue))")
             }
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(.trailing, 16)
+            .help("Library status (\(viewModel.filterRule.rawValue))")
         }
     }
 }
@@ -332,7 +377,8 @@ struct PhotoKeyboardShortcuts {
         guard let keyWindow = NSApp.keyWindow else { return false }
         // Ignore key events when a floating panel, secondary window (Settings / Console),
         // or modal sheet (Pre-Flight / Insights / Onboarding) is active.
-        if keyWindow.isFloatingPanel
+        if keyWindow.identifier == FloatingWindowManager.peopleWindowID
+            || keyWindow.isFloatingPanel
             || keyWindow.sheetParent != nil
             || keyWindow.attachedSheet != nil
             || keyWindow != NSApp.mainWindow {
@@ -345,6 +391,7 @@ struct PhotoKeyboardShortcuts {
 
     func handle(_ event: NSEvent, firstResponder: NSResponder?,
                 toggleShortcut: String? = nil, editorShortcut: String? = nil) -> Bool {
+        guard !viewModel.isApplyingPeople else { return false }
         guard !isEditingText(firstResponder) else { return false }
 
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -474,6 +521,15 @@ struct PhotoKeyboardShortcuts {
         } else {
             guard modifiers.subtracting(.shift).isEmpty else { return false }
             switch char.lowercased() {
+            case "p":
+                guard let photo = viewModel.currentFocusedPhotoSet else { return false }
+                if event.isARepeat { return true }
+                if modifiers.contains(.shift) {
+                    FloatingWindowManager.shared.showPeople(viewModel: viewModel, photoID: photo.id)
+                } else {
+                    viewModel.applyPeople(to: photo.id, advance: autoAdvance)
+                }
+                return true
             case "s":
                 if let photo = viewModel.currentFocusedPhotoSet {
                     viewModel.toggleSelection(for: photo.id)
@@ -734,8 +790,41 @@ struct PulsingDropTargetOverlay: View {
     }
 }
 
+// MARK: - People Toolbar Menu
+private struct PeopleToolbarMenu: View {
+    @ObservedObject var viewModel: PhotoLibraryViewModel
+    @ObservedObject var review: PeopleReview
+    @Binding var showConfirmedTags: Bool
+
+    var body: some View {
+        let scanStatus = review.scanStatus(total: viewModel.photoSets.count)
+        let pendingCount = viewModel.pendingConfirmedTagCount()
+        Menu {
+            if let scanStatus {
+                Button("Scanning: \(scanStatus)") {}
+                    .disabled(true)
+                Divider()
+            }
+            Button("Review Faces") {
+                FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+            }
+            Button(pendingCount > 0 ? "Apply Confirmed Tags (\(pendingCount))…" : "Apply Confirmed Tags…") {
+                showConfirmedTags = true
+            }
+            .disabled(viewModel.isApplyingPeople || viewModel.isScanning || viewModel.isTransferring)
+        } label: {
+            Label("People", systemImage: "person.2")
+        } primaryAction: {
+            FloatingWindowManager.shared.showPeople(viewModel: viewModel)
+        }
+        .help(scanStatus.map { "People — Scanning: \($0)" } ?? "Review faces or use the menu to apply confirmed tags")
+    }
+}
+
 // MARK: - Window Configurator
 struct WindowConfigurator: NSViewRepresentable {
+    var onAttach: ((NSWindow) -> Void)? = nil
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
@@ -756,6 +845,7 @@ struct WindowConfigurator: NSViewRepresentable {
         window.titleVisibility = .hidden
         window.styleMask.insert(.fullSizeContentView)
         window.backgroundColor = NSColor(Theme.Color.background)
+        onAttach?(window)
     }
 }
 

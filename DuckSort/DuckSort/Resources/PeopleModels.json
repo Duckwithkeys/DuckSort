@@ -1,0 +1,16 @@
+[
+  {
+    "name": "YuNet1280",
+    "id": "9028c17fc428f4ce6c9f715ffb7d5eda3fb91aeca37484f044009f24bdddf10b",
+    "archiveSHA256": "df45e4b392f1c15b747c053a422f3bd34b0dd39046735a1db2cf08f13c130c25",
+    "bytes": 209818,
+    "tarBytes": 327680
+  },
+  {
+    "name": "AuraFace",
+    "id": "88fa0382359af6eb1be84478d11600adfdd5b1a1a8ffe29b41a1e03695e41840",
+    "archiveSHA256": "c90186c4dbf7cdce61d3a3f6139571e16679cc6de5f1e665537562e7615ec8fc",
+    "bytes": 241425009,
+    "tarBytes": 260823040
+  }
+]
