@@ -1,9 +1,221 @@
 import Testing
 import Foundation
+import AppKit
 @testable import DuckSort
 
 @MainActor
 struct PeopleWorkspaceTests {
+    @Test func confirmedExamplesConnectDifferentViewsWithoutChaining() throws {
+        func face(_ values: [Float]) throws -> ReviewFace {
+            ReviewFace(box: .zero, aspect: 1, embedding: try FaceEmbedding(selection: .init(), values: values))
+        }
+        let seed = try face([1, 0]), second = try face([0.99, 0.01])
+        let left = try face([0.7, 0.71]), right = try face([0.7, -0.71])
+        let weaker = try face([0.5, 0.866]), unrelated = try face([0, 1])
+        let photos = [[left, weaker], [right], [unrelated]]
+        let examples = [seed.id: FaceReference(name: "Seth", embedding: seed.embedding),
+                        second.id: FaceReference(name: "Seth", embedding: second.embedding)]
+        let matches = FaceClusters.named(photos, references: examples, roster: PeopleGroups(), occupied: [])
+        #expect(matches["Seth"] == [left.id, right.id])
+        #expect(FaceClusters.named(photos, references: [:], roster: PeopleGroups(), occupied: []).isEmpty)
+        var roster = PeopleGroups()
+        roster.rejected = [right.id: [left.id], left.id: [right.id]]
+        #expect(FaceClusters.named(photos, references: examples, roster: roster, occupied: []).isEmpty)
+        roster.rejected = nil
+        #expect(FaceClusters.named(photos, references: examples, roster: roster, occupied: [["Seth"]]).isEmpty)
+        roster.scope = .groupOnly
+        #expect(FaceClusters.named(photos, references: examples, roster: roster, occupied: []).isEmpty)
+        roster.active = ["Soccer"]
+        roster.members = ["Soccer": [seed.id]]
+        #expect(FaceClusters.named(photos, references: examples, roster: roster, occupied: [])["Seth"] == [left.id, right.id])
+        #expect(FaceClusters.named([[weaker], [right]], references: examples, roster: roster, occupied: []).isEmpty)
+        roster.members["Soccer"]?.insert(second.id)
+        #expect(FaceClusters.named([[weaker], [right]], references: examples, roster: roster, occupied: [])["Seth"] == [weaker.id, right.id])
+    }
+
+    @Test func closeUpWheelUpdatesZoomWithinSliderLimits() throws {
+        let view = FaceZoomView()
+        var zoom = 2.4
+        view.zoom = .init(get: { zoom }, set: { zoom = $0 })
+        func scroll(_ delta: Int32, unit: CGScrollEventUnit = .line) throws {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: unit,
+                                             wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+            view.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        }
+        try scroll(1)
+        #expect(zoom > 2.4 && zoom < 4)
+        try scroll(100)
+        #expect(zoom == 4)
+        try scroll(-1, unit: .pixel)
+        #expect(zoom < 4 && zoom > 3.9)
+        try scroll(-100)
+        #expect(zoom == 1)
+    }
+
+    @Test func scanTimingUsesRecentWorkAndWaitsForEnoughSamples() {
+        var timing = FaceScanTiming()
+        #expect(timing.status(remaining: 40) == nil)
+        for _ in 0..<4 { timing.record(.seconds(8)) }
+        #expect(timing.status(remaining: 36) == nil)
+        timing.record(.seconds(8))
+        #expect(timing.photosPerMinute == 7.5)
+        #expect(timing.status(remaining: 1000) == "\(7.5.formatted()) photos/min · About 2 hr 14 min left")
+        #expect(timing.status(remaining: 450) == "\(7.5.formatted()) photos/min · About 1 hr left")
+        for _ in 0..<30 { timing.record(.milliseconds(1250)) }
+        #expect(timing.photosPerMinute == 48)
+        #expect(timing.status(remaining: 1392) == "48 photos/min · About 29 min left")
+        #expect(timing.status(remaining: 1) == "48 photos/min · Under 1 min left")
+        #expect(timing.status(remaining: 0) == nil)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func batchReviewRestoresUnnamedPeopleAndUndoesNaming() async throws {
+        let fixtures = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+        let models = fixtures.appendingPathComponent("PeopleModels")
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = try (1...3).map { i in
+            let url = root.appendingPathComponent("\(i).png")
+            try FileManager.default.copyItem(at: fixtures.appendingPathComponent("astronaut.png"), to: url)
+            return PhotoSet(baseName: "\(i)", mediaFiles: [url], editPath: nil)
+        }
+        let review = PeopleReview(store: root)
+        await review.scan(photos, selection: .init(), directory: models)
+        let ids = try photos.map { try #require(review.faces[$0.id]?.first?.id) }
+        let selected = Set(ids.prefix(2))
+        let order = photos.map(\.id)
+        review.confirm("Seth", for: try #require(review.faces[photos[0].id]?.first))
+        let named = await review.faceSets(in: order)
+        #expect(named.map(\.suggestedName) == ["Seth"])
+        #expect(named.first?.ids == Array(ids.dropFirst()))
+        #expect(review.confirmed == [ids[0]: "Seth"])
+        review.confirm("", for: try #require(review.faces[photos[0].id]?.first))
+        let suggestions = await review.faceSets(in: order)
+        #expect(suggestions.map(\.ids) == [ids])
+        #expect(suggestions.first?.person == nil)
+        #expect(review.linkFaces(selected, name: "Sam") != nil)
+        review.undoLink()
+        #expect(review.linkedFaces.isEmpty && review.confirmed.isEmpty)
+        let all = try #require(review.linkFaces(Set(ids), name: ""))
+        #expect(review.linkFaces(selected, name: "", person: all) == all)
+        #expect(review.linkedFaces[all] == selected)
+        review.undoLink()
+        #expect(review.linkedFaces[all] == Set(ids))
+        review.undoLink()
+        review.separateFaces(selected, person: nil)
+        #expect(await review.faceSets(in: Array(order.prefix(2))).isEmpty)
+        review.undoLink()
+        #expect(await review.faceSets(in: Array(order.prefix(2))).count == 1)
+        let person = try #require(review.linkFaces(selected, name: ""))
+        #expect(review.confirmed.isEmpty)
+        let next = PeopleReview(store: root)
+        await next.scan(photos, selection: .init(), directory: models, paused: true)
+        #expect(next.linkedFaces[person] == selected)
+        let saved = await next.faceSets(in: order)
+        #expect(saved.map(\.person) == [person])
+        #expect(saved.first?.ids == Array(ids.prefix(2)))
+        next.separateFaces(selected, person: person)
+        #expect(next.linkedFaces.isEmpty)
+        #expect(await next.faceSets(in: Array(order.prefix(2))).isEmpty)
+        next.undoLink()
+        #expect(next.linkedFaces[person] == selected)
+        #expect(await next.faceSets(in: Array(order.suffix(2))).isEmpty)
+        #expect(next.linkFaces(Set(ids), name: "Sam") == nil)
+        #expect(next.linkFaces(selected, name: " Sam ", person: person) == person)
+        #expect(next.confirmed == [ids[0]: "Sam", ids[1]: "Sam"])
+        #expect(await next.faceSets(in: order).isEmpty)
+        next.undoLink()
+        #expect(next.confirmed.isEmpty)
+        #expect(next.linkedFaces[person] == selected)
+        let reopened = PeopleReview(store: root)
+        await reopened.scan(photos, selection: .init(), directory: models, paused: true)
+        #expect(reopened.confirmed.isEmpty)
+        reopened.separateFaces(selected, person: person)
+        let corrected = PeopleReview(store: root)
+        await corrected.scan(photos, selection: .init(), directory: models, paused: true)
+        let regrouped = await corrected.faceSets(in: order)
+        #expect(!regrouped.contains { selected.isSubset(of: $0.ids) })
+        #expect(regrouped.count == 1)
+        reopened.undoLink()
+        reopened.ignore(try #require(reopened.faces[photos[0].id]?.first))
+        #expect(reopened.linkedFaces[person]?.contains(ids[0]) != true)
+        #expect(reopened.linkFaces(Set(ids), name: "") == nil)
+    }
+
+    @Test func clustersRequireAgreementAcrossDifferentPhotos() throws {
+        func face(_ values: [Float]) throws -> ReviewFace {
+            ReviewFace(box: .zero, aspect: 1, embedding: try FaceEmbedding(selection: .init(), values: values))
+        }
+        let a = try face([1, 0]), b = try face([0.8, 0.6]), c = try face([0.28, 0.96])
+        let other = try face([1, 0])
+        let d = try face([-1, 0]), e = try face([-1, 0]), f = try face([-1, 0])
+        let groups = FaceClusters.suggest([[a, other, d], [b, e], [c, f]])
+        #expect(groups == [[d.id, e.id, f.id], [a.id, b.id]])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func previewClusterCoverage() throws {
+        struct Record: Decodable {
+            let faces: [ReviewFace]
+            let confirmed: [UUID: String]
+            let ignored: Set<UUID>
+        }
+        let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+        let directory = ProcessInfo.processInfo.environment["DUCKSORT_REVIEW_RECORDS"].map {
+            URL(fileURLWithPath: $0)
+        } ?? root.appendingPathComponent("PeopleSoccer/People")
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let records = try files.sorted { $0.path < $1.path }.filter { $0.pathExtension == "plist" }.map { file in
+            try PropertyListDecoder().decode(Record.self, from: Data(contentsOf: file))
+        }
+        let photos = records.map { record in
+            record.faces.filter { record.confirmed[$0.id] == nil && !record.ignored.contains($0.id) }
+        }
+        let labels = records.reduce(into: [UUID: String]()) { $0.merge($1.confirmed) { a, _ in a } }
+        let rosterURL = directory.appendingPathComponent("groups.json")
+        let roster = FileManager.default.fileExists(atPath: rosterURL.path)
+            ? try JSONDecoder().decode(PeopleGroups.self, from: Data(contentsOf: rosterURL)) : PeopleGroups()
+        let linked = Set((roster.people ?? [:]).values.joined())
+        var examples: [UUID: FaceReference] = [:]
+        for face in records.flatMap(\.faces) {
+            if let name = labels[face.id] {
+                examples[face.id] = FaceReference(name: name, embedding: face.embedding)
+            }
+        }
+        let candidates = photos.map { $0.filter { !linked.contains($0.id) } }
+        let named = FaceClusters.named(candidates, references: examples, roster: roster,
+                                       occupied: records.map { Set($0.confirmed.values) })
+        let suggestions = named.values.flatMap { $0 }
+        #expect(Set(suggestions).isDisjoint(with: labels.keys))
+        #expect(Set(suggestions).count == suggestions.count)
+        print("Suggested \(suggestions.count) faces in \(named.count) named sets, largest \(named.values.map(\.count).max() ?? 0) from \(examples.count) confirmed examples")
+        if ProcessInfo.processInfo.environment["DUCKSORT_REVIEW_RECORDS"] != nil { return }
+        for cutoff: Float in [0.6, 0.5, 0.45, 0.4, 0.35] {
+            let sets = FaceClusters.suggest(records.map { $0.faces }, cutoff: cutoff)
+            let known = sets.map { group in group.compactMap { labels[$0] } }.filter { $0.count > 1 }
+            let mixed = known.filter { Set($0).count > 1 }
+            print("Suggested at \(cutoff): \(FaceClusters.suggest(photos, cutoff: cutoff).flatMap { $0 }.count) faces, \(mixed.count) mixed names in \(known.count) checkable sets")
+        }
+        let groups = FaceClusters.suggest(photos)
+        let ids = groups.flatMap { $0 }
+        #expect(Set(ids).count == ids.count)
+        for group in groups {
+            #expect(photos.filter { photo in photo.contains { group.contains($0.id) } }.count == group.count)
+        }
+        print("Suggested \(groups.count) sets covering \(ids.count) of \(photos.flatMap { $0 }.count) unresolved faces")
+        if !photos.isEmpty {
+            let replay = (0..<3000).map { i in
+                photos[i % photos.count].map { ReviewFace(box: $0.box, aspect: $0.aspect, embedding: $0.embedding) }
+            }
+            let start = ContinuousClock.now
+            let result = FaceClusters.suggest(replay)
+            print("Suggested \(result.count) sets in \(start.duration(to: .now)) for 3000 replayed photos")
+            let members = result.flatMap { $0 }
+            #expect(Set(members).count == members.count)
+        }
+    }
+
     @Test func groupPreferenceUsesCloseMatchesWithoutBoostingWeakScores() {
         let mode = PeopleScope.prefer
         #expect(mode.prefersMember(member: 0.71, outsider: 0.73))
@@ -98,6 +310,8 @@ struct PeopleWorkspaceTests {
         try invalid.write(to: file)
         await review.scan([photo], selection: .init(), directory: models)
         #expect(review.failures[photo.id]?.hasPrefix("Couldn’t restore face analysis.") == true)
+        #expect(review.remainingPhotos(total: 2) == 1)
+        #expect(review.scanStatus(total: 2) == nil)
         #expect(review.faces[photo.id] == nil)
         #expect(try Data(contentsOf: file) == invalid)
     }
@@ -123,6 +337,8 @@ struct PeopleWorkspaceTests {
         let reopened = PhotoSet(baseName: "game", mediaFiles: [image], editPath: nil)
         await next.scan([reopened], selection: .init(), directory: models, paused: true)
         let restored = try #require(next.faces[reopened.id])
+        #expect(next.remainingPhotos(total: 3) == 2)
+        #expect(next.scanStatus(total: 3) == nil)
         try #require(restored.map(\.id) == found.map(\.id))
         #expect(restored[0].box == found[0].box)
         #expect(restored[0].embedding.values == found[0].embedding.values)
@@ -170,6 +386,8 @@ struct PeopleWorkspaceTests {
         #expect(review.faces[photos[2].id]?.isEmpty == true)
         let face = try #require(review.faces[photos[0].id]?.first)
         let original = try FacePipeline.orientedImage(at: try #require(photos[0].preferredPreviewURL))
+        let tile = try await FaceCropLoader.shared.crop(face.box, at: try #require(photos[0].preferredPreviewURL))
+        #expect(tile.width == 224 && tile.height == 224)
         let crop = try #require(FacePipeline.closeUp(face.box, in: original, padding: 1.5))
         #expect(crop.width < original.width && crop.width == crop.height)
         #expect(CGRect(x: 0, y: 0, width: 1, height: 1).contains(face.box))

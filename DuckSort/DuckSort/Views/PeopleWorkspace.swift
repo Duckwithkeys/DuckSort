@@ -58,6 +58,7 @@ struct PeopleWorkspace: View {
     @ObservedObject var review: PeopleReview
     @ObservedObject var tags: TagStore
     @State private var zoomedFace: ReviewFace?
+    @State private var showingSets = false
     @AppStorage("people.modelDirectory") private var directory = ""
     @AppStorage("people.paused") private var paused = false
 
@@ -73,6 +74,12 @@ struct PeopleWorkspace: View {
             Divider()
             HSplitView {
                 VStack(spacing: 0) {
+                    Button("Review Similar Faces…") { showingSets = true }
+                        .disabled(review.faces.isEmpty)
+                        .padding(.top, 12)
+                        .sheet(isPresented: $showingSets) {
+                            SimilarFaces(review: review, photos: library.photoSets)
+                        }
                     PeopleGroupPicker(review: review)
                     Divider()
                     peopleList(groups)
@@ -91,7 +98,12 @@ struct PeopleWorkspace: View {
         HStack(spacing: 16) {
             Image(systemName: "person.2.fill").font(.title2).foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 4) {
-                Text("People").font(.title2.bold())
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("People").font(.title2.bold())
+                    if let status = review.scanStatus(total: library.photoSets.count) {
+                        Text(status).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
                 Text("\(review.faces.count) of \(library.photoSets.count) photos analyzed · \(review.confirmed.count) faces confirmed")
                     .foregroundStyle(.secondary)
             }
@@ -295,6 +307,177 @@ private struct PeopleGroupPicker: View {
     }
 }
 
+// Serialize source decodes and keep only the small crop alive in the grid.
+actor FaceCropLoader {
+    static let shared = FaceCropLoader()
+
+    func crop(_ box: CGRect, at url: URL) throws -> CGImage {
+        try Task.checkCancellation()
+        let image = try FacePipeline.orientedImage(at: url)
+        guard let crop = FacePipeline.closeUp(box, in: image, padding: 1.8),
+              let context = CGContext(data: nil, width: 224, height: 224, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { throw FaceModelError.unreadable }
+        context.interpolationQuality = .high
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: 224, height: 224))
+        guard let result = context.makeImage() else { throw FaceModelError.unreadable }
+        return result
+    }
+}
+
+private struct SimilarFaces: View {
+    @ObservedObject var review: PeopleReview
+    let photos: [PhotoSet]
+    @Environment(\.dismiss) private var dismiss
+    @State private var sets: [PeopleReview.FaceSet]?
+    @State private var sources: [UUID: (ReviewFace, URL)] = [:]
+    @State private var refresh = UUID()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Similar Faces").font(.title2.bold())
+                Spacer()
+                Button("Undo Last Set") {
+                    review.undoLink()
+                    refresh = UUID()
+                }.disabled(!review.canUndoLink)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text("Suggested names come from confirmed faces. Click mismatches to exclude them. Photo keywords stay unchanged.")
+                .foregroundStyle(.secondary)
+            if let message = review.message { Text(message).foregroundStyle(.orange) }
+            Divider()
+            if let sets {
+                if sets.isEmpty {
+                    ContentUnavailableView("No matching sets", systemImage: "person.2",
+                                           description: Text("Individual faces are still available in People."))
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 18) {
+                            ForEach(sets) { set in
+                                FaceSetRow(set: set, sources: sources) { ids, name in
+                                    if review.linkFaces(ids, name: name, person: set.person) != nil {
+                                        refresh = UUID()
+                                    }
+                                } separate: {
+                                    review.separateFaces(Set(set.ids), person: set.person)
+                                    refresh = UUID()
+                                }
+                                .id(set.ids)
+                                Divider()
+                            }
+                        }
+                    }
+                }
+            } else {
+                ProgressView("Finding similar faces…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(20).frame(width: 790, height: 550)
+        .task(id: refresh) {
+            var lookup: [UUID: (ReviewFace, URL)] = [:]
+            for photo in photos {
+                guard let url = photo.preferredPreviewURL else { continue }
+                for face in review.faces[photo.id] ?? [] { lookup[face.id] = (face, url) }
+            }
+            let results = await review.faceSets(in: photos.map(\.id))
+            guard !Task.isCancelled else { return }
+            sources = lookup
+            sets = results
+        }
+    }
+}
+
+private struct FaceSetRow: View {
+    let set: PeopleReview.FaceSet
+    let sources: [UUID: (ReviewFace, URL)]
+    let save: (Set<UUID>, String) -> Void
+    let separate: () -> Void
+    @State private var excluded = Set<UUID>()
+    @State private var editedName: String?
+
+    var body: some View {
+        let selected = Set(set.ids).subtracting(excluded)
+        let name = editedName ?? set.suggestedName ?? ""
+        let unnamed = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        VStack(alignment: .leading) {
+            HStack {
+                Text(set.suggestedName.map { "Possible \($0)" } ?? (set.person == nil ? "Possible match" : "Saved unnamed"))
+                    .font(.headline).lineLimit(1)
+                Text("\(selected.count) faces").foregroundStyle(.secondary)
+                if set.ids.count == 2 {
+                    Button("Different People", action: separate)
+                }
+                Spacer()
+                TextField("Name", text: Binding(get: { name }, set: { editedName = $0 })).frame(width: 180)
+                Button(unnamed ? "Save Unnamed" : "Confirm Name") {
+                    save(selected, name)
+                }.disabled(selected.count < 2 || (set.person != nil && unnamed && excluded.isEmpty))
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 108))]) {
+                ForEach(set.ids, id: \.self) { id in
+                    if let (face, url) = sources[id] {
+                        Button {
+                            if !excluded.insert(id).inserted { excluded.remove(id) }
+                        } label: {
+                            FacePortrait(face: face, url: url)
+                                .opacity(excluded.contains(id) ? 0.35 : 1)
+                                .overlay(alignment: .topTrailing) {
+                                    if excluded.contains(id) { Image(systemName: "xmark.circle.fill").padding(5) }
+                                }
+                        }.buttonStyle(.plain)
+                            .help(url.lastPathComponent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct FacePortrait: View {
+    let face: ReviewFace
+    let url: URL
+    @State private var image: CGImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image { Image(decorative: image, scale: 2).resizable() }
+            else if failed { Text("Unavailable") }
+            else { ProgressView().controlSize(.small) }
+        }
+        .frame(width: 108, height: 108).clipShape(RoundedRectangle(cornerRadius: 8))
+        .task(id: face.id) {
+            do { image = try await FaceCropLoader.shared.crop(face.box, at: url) }
+            catch is CancellationError { return }
+            catch { failed = true }
+        }
+    }
+}
+
+final class FaceZoomView: NSView {
+    static let limits = 1.0...4.0
+    var zoom: Binding<Double> = .constant(1)
+
+    override func scrollWheel(with event: NSEvent) {
+        let step = event.hasPreciseScrollingDeltas ? 0.01 : 0.2
+        let value = zoom.wrappedValue + event.scrollingDeltaY * step
+        zoom.wrappedValue = min(Self.limits.upperBound, max(Self.limits.lowerBound, value))
+    }
+}
+
+private struct FaceZoomScroll: NSViewRepresentable {
+    @Binding var zoom: Double
+
+    func makeNSView(context: Context) -> FaceZoomView { FaceZoomView() }
+
+    func updateNSView(_ view: FaceZoomView, context: Context) {
+        view.zoom = $zoom
+    }
+}
+
 private struct FaceCloseUp: View {
     let url: URL
     let faces: [ReviewFace]
@@ -317,7 +500,7 @@ private struct FaceCloseUp: View {
                     .disabled(index + 1 == faces.count).help("Next face")
                 Spacer()
                 Image(systemName: "minus.magnifyingglass")
-                Slider(value: $zoom, in: 1...4).frame(width: 125).accessibilityLabel("Face zoom")
+                Slider(value: $zoom, in: FaceZoomView.limits).frame(width: 125).accessibilityLabel("Face zoom")
                 Image(systemName: "plus.magnifyingglass")
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -330,6 +513,7 @@ private struct FaceCloseUp: View {
                     ProgressView()
                 }
             }.frame(width: 470, height: 405)
+                .overlay { FaceZoomScroll(zoom: $zoom) }
             FaceNameEditor(face: face, number: index + 1, review: review, existing: existing)
                 .id(face.id)
         }

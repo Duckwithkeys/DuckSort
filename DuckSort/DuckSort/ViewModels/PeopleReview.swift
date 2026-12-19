@@ -1,6 +1,131 @@
 import Foundation
 import Combine
 import CryptoKit
+import Accelerate
+
+struct FaceScanTiming {
+    private var samples: [Duration] = []
+
+    mutating func record(_ duration: Duration) {
+        guard duration > .zero else { return }
+        samples.append(duration)
+        if samples.count > 30 { samples.removeFirst() }
+    }
+
+    var photosPerMinute: Double? {
+        guard samples.count >= 5 else { return nil }
+        return .seconds(60) / (samples.reduce(Duration.zero, +) / samples.count)
+    }
+
+    func status(remaining: Int) -> String? {
+        guard remaining > 0, let rate = photosPerMinute else { return nil }
+        let minutes = Double(remaining) / rate
+        let rounded = Int(ceil(minutes))
+        let estimate: String
+        if minutes < 1 {
+            estimate = "Under 1 min left"
+        } else if rounded < 60 {
+            estimate = "About \(rounded) min left"
+        } else {
+            let extra = rounded % 60
+            let remainder = extra == 0 ? "" : " \(extra) min"
+            estimate = "About \(rounded / 60) hr\(remainder) left"
+        }
+        let speed = rate.formatted(.number.precision(.fractionLength(0...(rate < 10 ? 1 : 0))))
+        return "\(speed) photos/min · \(estimate)"
+    }
+}
+
+enum FaceClusters {
+    @concurrent static func proposals(_ photos: [[ReviewFace]], references: [UUID: FaceReference],
+                                     roster: PeopleGroups, occupied: [Set<String>]) async -> [PeopleReview.FaceSet] {
+        let matches = named(photos, references: references, roster: roster, occupied: occupied)
+        let proposed = Set(matches.values.joined())
+        let rest = photos.map { $0.filter { !proposed.contains($0.id) } }
+        let namedSets = matches.sorted {
+            $0.value.count == $1.value.count ? $0.key < $1.key : $0.value.count > $1.value.count
+        }.map { PeopleReview.FaceSet(person: nil, ids: $0.value, suggestedName: $0.key) }
+        return namedSets + suggest(rest, rejected: roster.rejected ?? [:]).map {
+            PeopleReview.FaceSet(person: nil, ids: $0)
+        }
+    }
+
+    static func named(_ photos: [[ReviewFace]], references: [UUID: FaceReference],
+                      roster: PeopleGroups, occupied: [Set<String>]) -> [String: [UUID]] {
+        let members = Set(roster.active.flatMap { roster.members[$0] ?? [] })
+        let eligible = references.filter { roster.scope != .groupOnly || members.contains($0.key) }
+        guard !eligible.isEmpty else { return [:] }
+        var groups: [String: [UUID]] = [:]
+        for (index, photo) in photos.enumerated() {
+            if Task.isCancelled { return [:] }
+            var best: [String: (id: UUID, score: Float)] = [:]
+            for face in photo {
+                var scores: [String: Float] = [:]
+                var preferred: [String: Float] = [:]
+                var votes: [String: Int] = [:]
+                let rejected = roster.rejected?[face.id] ?? []
+                let blocked = Set(rejected.compactMap { references[$0]?.name })
+                for (id, ref) in eligible {
+                    guard ref.embedding.selection == face.embedding.selection,
+                          ref.embedding.values.count == face.embedding.values.count else { continue }
+                    let score = vDSP.dot(ref.embedding.values, face.embedding.values)
+                    guard score >= 0.45 else { continue }
+                    votes[ref.name, default: 0] += 1
+                    scores[ref.name] = max(scores[ref.name] ?? 0, score)
+                    if members.contains(id) { preferred[ref.name] = max(preferred[ref.name] ?? 0, score) }
+                }
+                // Only direct matches to confirmed faces vote. A proposed match cannot recruit more faces.
+                guard let strongest = scores.values.max() else { continue }
+                let options = preferred.filter { roster.scope.prefersMember(member: $0.value, outsider: strongest) }
+                let ranking = options.isEmpty ? scores : options
+                guard let match = ranking.max(by: { $0.value < $1.value }),
+                      ranking.values.filter({ $0 == match.value }).count == 1,
+                      match.value >= 0.60 || votes[match.key, default: 0] >= 2,
+                      !blocked.contains(match.key),
+                      !occupied.indices.contains(index) || !occupied[index].contains(match.key),
+                      rejected.isDisjoint(with: groups[match.key] ?? []),
+                      match.value > (best[match.key]?.score ?? 0) else { continue }
+                best[match.key] = (face.id, match.value)
+            }
+            for (name, candidate) in best { groups[name, default: []].append(candidate.id) }
+        }
+        return groups.filter { $0.value.count >= 2 }
+    }
+
+    static func suggest(_ photos: [[ReviewFace]], cutoff: Float = 0.45,
+                        rejected: [UUID: Set<UUID>] = [:]) -> [[UUID]] {
+        var sets: [[ReviewFace]] = []
+        for photo in photos {
+            if Task.isCancelled { return [] }
+            var used = Set<Int>()
+            for face in photo {
+                let excluded = rejected[face.id]
+                var best: Int?
+                var minimum = cutoff
+                // Require every example to agree so a single lookalike can't bridge two people.
+                candidates: for i in sets.indices where !used.contains(i) {
+                    var weakest: Float = 1
+                    for member in sets[i] {
+                        if excluded?.contains(member.id) == true { continue candidates }
+                        let a = face.embedding, b = member.embedding
+                        guard a.selection == b.selection, a.values.count == b.values.count else { continue candidates }
+                        weakest = min(weakest, vDSP.dot(a.values, b.values))
+                        if weakest < minimum { continue candidates }
+                    }
+                    if best == nil || weakest > minimum {
+                        best = i
+                        minimum = weakest
+                    }
+                }
+                let index = best ?? sets.count
+                if best == nil { sets.append([]) }
+                sets[index].append(face)
+                used.insert(index)
+            }
+        }
+        return sets.filter { $0.count > 1 }.sorted { $0.count > $1.count }.map { $0.map(\.id) }
+    }
+}
 
 enum PeopleScope: String, Codable, CaseIterable {
     case groupOnly = "Group Only"
@@ -13,13 +138,15 @@ enum PeopleScope: String, Codable, CaseIterable {
     }
 }
 
-private struct PeopleGroups: Codable {
+struct PeopleGroups: Codable, Sendable {
+    var people: [UUID: Set<UUID>]?
+    var rejected: [UUID: Set<UUID>]?
     var members: [String: Set<UUID>] = [:]
     var active: Set<String> = []
     var scope = PeopleScope.global
 }
 
-private struct FaceReference: Sendable {
+struct FaceReference: Sendable {
     let name: String
     let embedding: FaceEmbedding
 }
@@ -39,12 +166,118 @@ final class PeopleReview: ObservableObject {
     @Published var focused: UUID?
     @Published var message: String?
     @Published private(set) var running = false
+    private var timing = FaceScanTiming()
+
+    func remainingPhotos(total: Int) -> Int {
+        max(0, total - faces.count - failures.count)
+    }
+
+    func scanStatus(total: Int) -> String? {
+        running ? timing.status(remaining: remainingPhotos(total: total)) : nil
+    }
     @Published private var roster = PeopleGroups()
     @Published private var references: [UUID: FaceReference] = [:]
     private var index: [String: String] = [:]
     private var indexURL: URL?
     private var sources: [UUID: String] = [:]
     private var groupError: String?
+    var linkedFaces: [UUID: Set<UUID>] { roster.people ?? [:] }
+    private struct LinkEdit {
+        let person: UUID
+        let previous: Set<UUID>?
+        let named: [ReviewFace]
+        var rejected: [UUID: Set<UUID>]?
+    }
+    @Published private var edits: [LinkEdit] = []
+    var canUndoLink: Bool { !edits.isEmpty }
+
+    struct FaceSet: Identifiable {
+        let person: UUID?
+        let ids: [UUID]
+        var suggestedName: String?
+        var id: UUID { person ?? ids[0] }
+    }
+
+    func faceSets(in order: [UUID]) async -> [FaceSet] {
+        let unresolved = order.map { photo in
+            (faces[photo] ?? []).filter { confirmed[$0.id] == nil && !ignored.contains($0.id) }
+        }
+        let linked = Set(linkedFaces.values.joined())
+        let available = unresolved.flatMap { $0.map(\.id) }
+        let visible = Set(available)
+        let saved = linkedFaces.compactMap { person, ids -> FaceSet? in
+            guard ids.count > 1, ids.isSubset(of: visible) else { return nil }
+            return FaceSet(person: person, ids: available.filter(ids.contains))
+        }.sorted { $0.ids.count > $1.ids.count }
+        let occupied = order.map { photo in Set((faces[photo] ?? []).compactMap { confirmed[$0.id] }) }
+        let candidates = unresolved.map { $0.filter { !linked.contains($0.id) } }
+        let proposals = await FaceClusters.proposals(candidates, references: references, roster: roster, occupied: occupied)
+        return proposals + saved
+    }
+
+    func linkFaces(_ ids: Set<UUID>, name: String, person: UUID? = nil) -> UUID? {
+        let key = person ?? UUID()
+        let previous = linkedFaces[key]
+        let selected = faces.values.flatMap { $0.filter { ids.contains($0.id) } }
+        guard ids.count >= 2, selected.count == ids.count,
+              ids.isDisjoint(with: ignored), ids.isDisjoint(with: confirmed.keys),
+              person == nil || previous?.isSuperset(of: ids) == true,
+              !linkedFaces.contains(where: { $0.key != key && !$0.value.isDisjoint(with: ids) }),
+              faces.values.allSatisfy({ $0.filter { ids.contains($0.id) }.count <= 1 })
+        else { return nil }
+        var people = linkedFaces
+        people[key] = ids
+        guard savePeople(people) else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let named = trimmed.isEmpty ? [] : selected
+        edits.append(LinkEdit(person: key, previous: previous, named: named))
+        for face in named { setName(trimmed, for: face) }
+        return key
+    }
+
+    func separateFaces(_ ids: Set<UUID>, person: UUID?) {
+        guard ids.count == 2, let first = ids.first, let second = ids.first(where: { $0 != first }),
+              ids.isDisjoint(with: confirmed.keys), ids.isDisjoint(with: ignored) else { return }
+        if let person, linkedFaces[person] != ids { return }
+        let old = roster.rejected ?? [:]
+        var rejected = old
+        rejected[first, default: []].insert(second)
+        rejected[second, default: []].insert(first)
+        roster.rejected = rejected
+        var people = linkedFaces
+        if let person { people[person] = nil }
+        guard savePeople(people) else { roster.rejected = old; return }
+        edits.append(LinkEdit(person: person ?? UUID(), previous: person == nil ? nil : ids,
+                              named: [], rejected: old))
+    }
+
+    func undoLink() {
+        guard let last = edits.last else { return }
+        var people = linkedFaces
+        people[last.person] = last.previous
+        let rejected = roster.rejected
+        if let previous = last.rejected { roster.rejected = previous }
+        guard savePeople(people) else { roster.rejected = rejected; return }
+        edits.removeLast()
+        for face in last.named { setName("", for: face) }
+    }
+
+    private func savePeople(_ people: [UUID: Set<UUID>]) -> Bool {
+        let previous = roster.people
+        roster.people = people
+        if saveGroups() { return true }
+        roster.people = previous
+        return false
+    }
+
+    private func detach(_ face: ReviewFace) -> Bool {
+        edits.removeAll()
+        var people = linkedFaces
+        guard let key = people.first(where: { $0.value.contains(face.id) })?.key else { return true }
+        people[key]?.remove(face.id)
+        if people[key]?.count == 1 { people[key] = nil }
+        return savePeople(people)
+    }
     var groups: [String: Set<UUID>] { roster.members }
     var scope: PeopleScope { roster.scope }
     var activeGroups: Set<String> { roster.active }
@@ -85,13 +318,18 @@ final class PeopleReview: ObservableObject {
         saveGroups()
     }
 
-    private func saveGroups() {
-        guard let store, groupError == nil else { return }
+    @discardableResult private func saveGroups() -> Bool {
+        guard let store else { return true }
+        guard groupError == nil else { return false }
         do {
             try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             try JSONEncoder().encode(roster).write(to: store.appendingPathComponent("groups.json"), options: .atomic)
-        } catch { message = "Couldn’t save People groups. " + error.localizedDescription }
+            return true
+        } catch {
+            message = "Couldn’t save People groups. " + error.localizedDescription
+            return false
+        }
     }
 
     func inspect(_ id: UUID) {
@@ -136,6 +374,7 @@ final class PeopleReview: ObservableObject {
     }
 
     func ignore(_ face: ReviewFace) {
+        guard detach(face) else { return }
         confirmed[face.id] = nil
         references[face.id] = nil
         ignored.insert(face.id)
@@ -143,6 +382,11 @@ final class PeopleReview: ObservableObject {
     }
 
     func confirm(_ name: String, for face: ReviewFace) {
+        guard detach(face) else { return }
+        setName(name, for: face)
+    }
+
+    private func setName(_ name: String, for face: ReviewFace) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         ignored.remove(face.id)
         confirmed[face.id] = trimmed.isEmpty ? nil : trimmed
@@ -194,6 +438,8 @@ final class PeopleReview: ObservableObject {
     func scan(_ photos: [PhotoSet], selection: FaceModelSelection, directory: URL, paused: Bool = false) async {
         let token = UUID()
         generation = token
+        timing = FaceScanTiming()
+        edits.removeAll()
         let ids = Set(photos.map(\.id))
         if model != selection || folder != directory {
             person = nil
@@ -270,6 +516,7 @@ final class PeopleReview: ObservableObject {
             for photo in remaining {
                 guard !Task.isCancelled, token == generation else { return }
                 do {
+                    let start = SuspendingClock.now
                     let result = try await worker.analyze(photo.preferredPreviewURL)
                     guard !Task.isCancelled, token == generation else { return }
                     if let file = records[photo.id] {
@@ -277,6 +524,7 @@ final class PeopleReview: ObservableObject {
                         catch { if token == generation { message = "Couldn’t save face analysis. " + error.localizedDescription } }
                         guard !Task.isCancelled, token == generation else { return }
                     }
+                    timing.record(start.duration(to: .now))
                     faces[photo.id] = result
                 } catch {
                     guard !Task.isCancelled, token == generation else { return }
