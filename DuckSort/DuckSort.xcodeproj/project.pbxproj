@@ -69,6 +69,7 @@
 		6CA9ED2180E4AFB7CCC2D0F3 /* PeopleWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08FB83D7F10934FCA827512B /* PeopleWorkspaceTests.swift */; };
 		6F4556FF0C70B041CA77FE96 /* FaceClusteringService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09E55EA8AE27FEEB586D07D0 /* FaceClusteringService.swift */; };
 		6F6C5ECAC8EF26AAAC1DAE61 /* PhotoSet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4768E6492C50488CA80B5DBF /* PhotoSet.swift */; };
+		6F7436B8FEDD4628DA821807 /* libzstd in Frameworks */ = {isa = PBXBuildFile; productRef = CC595129ED27EECDA4038E90 /* libzstd */; };
 		6F7AE843C2B3541971E6D207 /* FilmstripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCFDAC493AC50CAC92FC3B22 /* FilmstripView.swift */; };
 		7066AD45377D810415E28555 /* AppUpdateServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A9B5268A34A377C59FDE300 /* AppUpdateServiceTests.swift */; };
 		74A159FBA50B336B299C24C6 /* CullingWriteBenchmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A9D15F6787110D79E836A13 /* CullingWriteBenchmark.swift */; };
@@ -84,6 +85,7 @@
 		7F682DF85FC0943EB7B02AA5 /* PeopleWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = D53BC93B069A585D7E9D2755 /* PeopleWorkspace.swift */; };
 		800ACE8CCE0A2F0FA6BB16BA /* LargeImageViewerSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7003BD43733CFB7442895129 /* LargeImageViewerSidebar.swift */; };
 		81C375496ED6182277DE15FD /* AppIcon-Dark.icns in Resources */ = {isa = PBXBuildFile; fileRef = 735BDDAC839800009261A314 /* AppIcon-Dark.icns */; };
+		81E4FB1825D163FD29EC669D /* Zstandard-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 54B5BB7023F708E4D0273115 /* Zstandard-LICENSE.txt */; };
 		891E066CCACA503894FC149C /* HeaderFilterBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EAAE1E175D05AE80E50297E /* HeaderFilterBar.swift */; };
 		89218225AD02CF59A803C405 /* ThumbnailCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8599F79D43BF35A14433EF9B /* ThumbnailCacheTests.swift */; };
 		8EC0315BC66BEE75ACBD8CD6 /* ImageFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3043D3661F3552AEE624F94A /* ImageFixture.swift */; };
@@ -198,6 +200,7 @@
 		4E2D82FBB1499652691B819F /* SettingsRulesPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRulesPaneView.swift; sourceTree = "<group>"; };
 		4EC5B7910C6FFBE1009F8969 /* RoutedTransferService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutedTransferService.swift; sourceTree = "<group>"; };
 		52872DAC1CEF1D9EED356390 /* SettingsTagsPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTagsPaneView.swift; sourceTree = "<group>"; };
+		54B5BB7023F708E4D0273115 /* Zstandard-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Zstandard-LICENSE.txt"; sourceTree = "<group>"; };
 		55D00720C8C6C4935B9F201B /* PeopleReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeopleReview.swift; sourceTree = "<group>"; };
 		58B6DAB2F320B99A86F7F085 /* LargeImagePane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LargeImagePane.swift; sourceTree = "<group>"; };
 		615AF5CECEA89BAAE5034CE3 /* EmptyLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmptyLibraryView.swift; sourceTree = "<group>"; };
@@ -295,6 +298,17 @@
 		FE017BE0830BF044CE0605F2 /* AppIcon-Light.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-Light.png"; sourceTree = "<group>"; };
 		FFA8E2D1217407B4DDD77C5A /* SidecarCorpusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidecarCorpusTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F68E82F86117D06BE46FD0FE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6F7436B8FEDD4628DA821807 /* libzstd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		02AA05B5994335D05C258953 /* Tests */ = {
@@ -415,6 +429,7 @@
 				735BDDAC839800009261A314 /* AppIcon-Dark.icns */,
 				A0C1D116B9C1DB53ABA7695A /* AppIcon-Light.icns */,
 				201718935F5CA21CAD9C2160 /* AppIcon.icon */,
+				54B5BB7023F708E4D0273115 /* Zstandard-LICENSE.txt */,
 				5FE4FBC7B13EEBD1DE82288A /* AppIcons */,
 			);
 			path = Resources;
@@ -661,6 +676,7 @@
 				FCB80467F5E37499338841D8 /* Sources */,
 				56D60CCE1014A710049B3909 /* Resources */,
 				96DA30A88C0C8CD70AAF8920 /* CopyFiles */,
+				F68E82F86117D06BE46FD0FE /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -668,6 +684,7 @@
 			);
 			name = DuckSort;
 			packageProductDependencies = (
+				CC595129ED27EECDA4038E90 /* libzstd */,
 			);
 			productName = DuckSort;
 			productReference = 6FCEE31E04BD53A2EFFFC382 /* DuckSort.app */;
@@ -711,6 +728,9 @@
 			);
 			mainGroup = C56DA10A21EBC92935CF183D;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				37C6D6C266A71BD4D1475DA2 /* XCRemoteSwiftPackageReference "zstd" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A25ED7C1436F6F96CA2318C0 /* Products */;
 			projectDirPath = "";
@@ -735,6 +755,7 @@
 				3A8852B34CB9A27B310020C2 /* AppIcon-Light.png in Resources */,
 				565AE73B066AF3B2DE2CC612 /* AppIcon.icon in Resources */,
 				C2C24D07BB9C94D4A8549974 /* Stamping in Resources */,
+				81E4FB1825D163FD29EC669D /* Zstandard-LICENSE.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1128,6 +1149,25 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		37C6D6C266A71BD4D1475DA2 /* XCRemoteSwiftPackageReference "zstd" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/facebook/zstd.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.6.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		CC595129ED27EECDA4038E90 /* libzstd */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 37C6D6C266A71BD4D1475DA2 /* XCRemoteSwiftPackageReference "zstd" */;
+			productName = libzstd;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 3B66BB8E44A0759DA14284AC /* Project object */;
 }

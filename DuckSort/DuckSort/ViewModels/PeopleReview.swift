@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import CryptoKit
 import Accelerate
+import libzstd
 
 struct FaceScanTiming {
     private var samples: [Duration] = []
@@ -151,6 +152,102 @@ struct FaceReference: Sendable {
     let embedding: FaceEmbedding
 }
 
+enum FaceExampleCompression {
+    // Bound allocations before trusting the content size in an imported frame.
+    private static let limit = 64 * 1024 * 1024
+
+    static func compress(_ json: Data) throws -> Data {
+        guard json.count <= limit else { throw FaceExamples.Problem.tooLarge }
+        var bytes = Data(count: ZSTD_compressBound(json.count))
+        let size = bytes.withUnsafeMutableBytes { output in
+            json.withUnsafeBytes { input in
+                ZSTD_compress(output.baseAddress, output.count, input.baseAddress, input.count, 3)
+            }
+        }
+        guard ZSTD_isError(size) == 0 else { throw FaceExamples.Problem.invalid }
+        bytes.count = size
+        return bytes
+    }
+
+    static func read(_ url: URL) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let maxBytes = ZSTD_compressBound(limit)
+        guard let bytes = try file.read(upToCount: maxBytes + 1), !bytes.isEmpty else {
+            throw FaceExamples.Problem.invalid
+        }
+        guard bytes.count <= maxBytes else { throw FaceExamples.Problem.tooLarge }
+        return try bytes.withUnsafeBytes { input in
+            guard ZSTD_findFrameCompressedSize(input.baseAddress, input.count) == input.count,
+                  let size = Int(exactly: ZSTD_getFrameContentSize(input.baseAddress, input.count)),
+                  size > 0 else { throw FaceExamples.Problem.invalid }
+            guard size <= limit else { throw FaceExamples.Problem.tooLarge }
+            var json = Data(count: size)
+            let written = json.withUnsafeMutableBytes { output in
+                ZSTD_decompress(output.baseAddress, output.count, input.baseAddress, input.count)
+            }
+            guard written == size else { throw FaceExamples.Problem.invalid }
+            return json
+        }
+    }
+}
+
+struct FaceExamples: Codable, Sendable, Identifiable {
+    struct Example: Codable, Sendable, Equatable {
+        let id: UUID
+        let name: String
+        let values: [Float]
+    }
+
+    enum Problem: LocalizedError, Equatable {
+        case incompatible, invalid, conflict, unavailable, tooLarge
+
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: "Face example files are limited to 64 MiB of uncompressed data."
+            case .incompatible: "Choose the same detector and recognizer as the exported file."
+            case .invalid: "This file contains invalid face examples or an unsupported format."
+            case .conflict: "A face already has a different name or embedding. Nothing was imported."
+            case .unavailable: "Open a library and select face models before importing."
+            }
+        }
+    }
+
+    let format: Int
+    let model: String
+    let examples: [Example]
+    var id: String { model }
+    var counts: [String: Int] { Dictionary(grouping: examples, by: \.name).mapValues(\.count) }
+
+    static func read(_ url: URL) throws -> Self {
+        let pack = try JSONDecoder().decode(Self.self, from: FaceExampleCompression.read(url))
+        guard pack.format == 1, let selection = FaceModelSelection.all.first(where: { $0.indexKey == pack.model }),
+              !pack.examples.isEmpty, Set(pack.examples.map(\.id)).count == pack.examples.count else { throw Problem.invalid }
+        let dimension = selection.recognizer == .auraFace ? 512 : 128
+        for example in pack.examples {
+            guard !example.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  example.values.count == dimension,
+                  abs(vDSP.dot(example.values, example.values) - 1) < 0.001 else { throw Problem.invalid }
+        }
+        return pack
+    }
+
+    func write(to url: URL) throws {
+        try FaceExampleCompression.compress(JSONEncoder().encode(self)).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    func references(for selection: FaceModelSelection) throws -> [UUID: FaceReference] {
+        guard model == selection.indexKey else { throw Problem.incompatible }
+        var result: [UUID: FaceReference] = [:]
+        for example in examples {
+            let embedding = try FaceEmbedding(selection: selection, values: example.values)
+            result[example.id] = FaceReference(name: example.name, embedding: embedding)
+        }
+        return result
+    }
+}
+
 private func peopleKey(_ parts: String...) -> String {
     let data = Data(parts.joined(separator: "\0").utf8)
     return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -181,6 +278,47 @@ final class PeopleReview: ObservableObject {
     private var indexURL: URL?
     private var sources: [UUID: String] = [:]
     private var groupError: String?
+
+    func exportExamples() -> FaceExamples? {
+        guard let model else { return nil }
+        let rows = confirmed.compactMap { id, name -> FaceExamples.Example? in
+            guard let ref = references[id] else { return nil }
+            return .init(id: id, name: name, values: ref.embedding.values)
+        }
+        guard !rows.isEmpty else { return nil }
+        return FaceExamples(format: 1, model: model.indexKey, examples: rows)
+    }
+
+    private func importedFile(in store: URL, model: FaceModelSelection) -> URL {
+        store.appendingPathComponent("imported-\(model.indexKey).json.zst")
+    }
+
+    func importExamples(_ pack: FaceExamples) throws -> Int {
+        guard let model, let store else { throw FaceExamples.Problem.unavailable }
+        let incoming = try pack.references(for: model)
+        let file = importedFile(in: store, model: model)
+        let existing = FileManager.default.fileExists(atPath: file.path) ? try FaceExamples.read(file).examples : []
+        var rows = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+        let local = Set(faces.values.joined().map(\.id))
+        for example in pack.examples {
+            if let previous = rows[example.id] {
+                guard previous == example else { throw FaceExamples.Problem.conflict }
+            } else if let ref = references[example.id] {
+                guard ref.name == example.name, ref.embedding.values == example.values else { throw FaceExamples.Problem.conflict }
+            } else {
+                guard !local.contains(example.id) else { throw FaceExamples.Problem.conflict }
+                rows[example.id] = example
+            }
+        }
+        let added = rows.count - existing.count
+        guard added > 0 else { return 0 }
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try FaceExamples(format: 1, model: pack.model, examples: Array(rows.values)).write(to: file)
+        references.merge(incoming) { local, _ in local }
+        return added
+    }
+
     var linkedFaces: [UUID: Set<UUID>] { roster.people ?? [:] }
     private struct LinkEdit {
         let person: UUID
@@ -506,6 +644,15 @@ final class PeopleReview: ObservableObject {
                 let external = try await worker.references(others, in: store, selection: selection)
                 guard !Task.isCancelled, token == generation else { return }
                 references.merge(external.matches) { local, _ in local }
+                let imported = importedFile(in: store, model: selection)
+                if FileManager.default.fileExists(atPath: imported.path) {
+                    do {
+                        let examples = try FaceExamples.read(imported)
+                        let local = Set(faces.values.joined().map(\.id))
+                        let matches = try examples.references(for: selection).filter { !local.contains($0.key) }
+                        references.merge(matches) { local, _ in local }
+                    } catch { message = "Couldn’t load imported faces. " + error.localizedDescription }
+                }
                 if external.failures > 0 {
                     message = "Couldn’t read \(external.failures) saved photos from other folders."
                 }

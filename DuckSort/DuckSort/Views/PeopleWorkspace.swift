@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PhotoPeopleActions: View {
     @EnvironmentObject var library: PhotoLibraryViewModel
@@ -87,6 +88,7 @@ struct PeopleWorkspace: View {
                         .sheet(isPresented: $showingTags) {
                             ConfirmedTags(library: library, person: review.person)
                         }
+                    FaceExampleMenu(review: review).padding(.horizontal, 12).padding(.top, 6)
                     PeopleGroupPicker(review: review)
                     Divider()
                     peopleList(groups)
@@ -330,6 +332,96 @@ actor FaceCropLoader {
         context.draw(crop, in: CGRect(x: 0, y: 0, width: 224, height: 224))
         guard let result = context.makeImage() else { throw FaceModelError.unreadable }
         return result
+    }
+}
+
+private extension UTType {
+    static let faceExamples = UTType(filenameExtension: "zst") ?? .data
+}
+
+private struct FaceExampleMenu: View {
+    @ObservedObject var review: PeopleReview
+    @State private var pack: FaceExamples?
+    @State private var importing = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Menu("Face Examples") {
+            Button("Export Confirmed Faces…") {
+                importing = false
+                pack = review.exportExamples()
+            }.disabled(review.confirmed.isEmpty)
+            Button("Import Face Examples…") {
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.faceExamples]
+                panel.allowsMultipleSelection = false
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                importing = true
+                do { pack = try FaceExamples.read(url) }
+                catch { errorMessage = error.localizedDescription }
+            }
+        }
+        .sheet(item: $pack) { examples in
+            FaceExampleTransfer(review: review, pack: examples, importing: importing)
+        }
+        .alert("Couldn’t read face examples", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
+        )) { Button("OK") {} } message: { Text(errorMessage ?? "") }
+    }
+}
+
+private struct FaceExampleTransfer: View {
+    let review: PeopleReview
+    let pack: FaceExamples
+    let importing: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var errorMessage: String?
+    @State private var receipt: String?
+
+    var body: some View {
+        let counts = pack.counts
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(importing ? "Import Face Examples" : "Export Confirmed Faces").font(.title2.bold())
+                Spacer()
+                Button(receipt == nil ? "Cancel" : "Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                if receipt == nil {
+                    Button(importing ? "Import" : "Save As…", action: transfer)
+                }
+            }
+            Label("Unencrypted biometric data", systemImage: "lock.open").font(.headline)
+            Text("Each entry contains a name, a random face ID and a numerical description of that face (an embedding). The Zstandard-compressed JSON file (.json.zst) also records the file format and model version.")
+            Text("No photos, crops, file paths, photo keywords, group memberships or model weights are included.")
+            if importing {
+                Text("Only import files you trust. Examples are saved locally for suggestions with matching models. Use Global or Prefer Groups. Importing leaves photo tags and confirmations unchanged.")
+            } else {
+                Text("Includes all confirmed faces in the open library, across all filters. Imported examples and predictions are excluded. DuckSort saves a file locally. Share it only with a trusted recipient who has the same models.")
+            }
+            Text(pack.model).font(.caption.monospaced()).textSelection(.enabled)
+            Text("\(pack.examples.count) examples · \(counts.count) distinct names").font(.headline)
+            List(counts.keys.sorted(), id: \.self) { name in
+                HStack { Text(name); Spacer(); Text("\(counts[name] ?? 0)").monospacedDigit() }
+            }
+            if let errorMessage { Text(errorMessage).foregroundStyle(.orange) }
+            if let receipt { Text(receipt).textSelection(.enabled) }
+        }.padding(20).frame(width: 570, height: 560)
+    }
+
+    private func transfer() {
+        errorMessage = nil
+        do {
+            if importing {
+                let count = try review.importExamples(pack)
+                receipt = "Added \(count) new examples. Skipped \(pack.examples.count - count) already present."
+            } else {
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.faceExamples]
+                panel.nameFieldStringValue = "DuckSort Face Examples.json.zst"
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                try pack.write(to: url)
+                receipt = "Saved \(pack.examples.count) examples to \(url.path)"
+            }
+        } catch { errorMessage = error.localizedDescription }
     }
 }
 

@@ -5,6 +5,83 @@ import AppKit
 
 @MainActor
 struct PeopleWorkspaceTests {
+    @Test func faceTransferRequiresACompleteZstandardFrame() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("examples.json.zst")
+        let row = FaceExamples.Example(id: UUID(), name: "Alex", values: [1] + Array(repeating: 0, count: 127))
+        let pack = FaceExamples(format: 1, model: FaceModelSelection().indexKey, examples: [row])
+        try pack.write(to: url)
+        let bytes = try Data(contentsOf: url)
+        #expect(bytes.prefix(4) == Data([0x28, 0xb5, 0x2f, 0xfd]))
+        #expect(try FaceExamples.read(url).examples == [row])
+        for invalid in [Data(), Data(bytes.dropLast()), try JSONEncoder().encode(pack), bytes + bytes] {
+            try invalid.write(to: url)
+            #expect(throws: FaceExamples.Problem.invalid) { try FaceExamples.read(url) }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func portableExamplesRecognizeNewPhotosWithoutTransferringReviews() async throws {
+        let fixtures = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let models = fixtures.appendingPathComponent("PeopleModels")
+        let portrait = PhotoSet(baseName: "private", mediaFiles: [fixtures.appendingPathComponent("astronaut.png")], editPath: nil)
+        let pair = PhotoSet(baseName: "other", mediaFiles: [fixtures.appendingPathComponent("pair.png")], editPath: nil)
+        let source = PeopleReview(store: root.appendingPathComponent("source"))
+        await source.scan([portrait, pair], selection: .init(), directory: models)
+        let face = try #require(source.faces[portrait.id]?.first)
+        source.confirm("Alex", for: face)
+        source.ignore(try #require(source.faces[pair.id]?.first))
+        let pack = try #require(source.exportExamples())
+        #expect(pack.counts == ["Alex": 1])
+        let file = root.appendingPathComponent("people.json.zst")
+        try pack.write(to: file)
+        let permissions = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(permissions[.posixPermissions] as? Int == 0o600)
+        let data = try FaceExampleCompression.read(file)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(Set(json.keys) == ["format", "model", "examples"])
+        let rows = try #require(json["examples"] as? [[String: Any]])
+        #expect(rows.count == 1)
+        #expect(Set(try #require(rows.first).keys) == ["id", "name", "values"])
+        let imported = try FaceExamples.read(file)
+        let destination = root.appendingPathComponent("destination")
+        let recipient = PeopleReview(store: destination)
+        await recipient.scan([pair], selection: .init(), directory: models)
+        #expect(recipient.names(for: pair.id).isEmpty)
+        #expect(try recipient.importExamples(imported) == 1)
+        #expect(try recipient.importExamples(imported) == 0)
+        let conflict = FaceExamples(format: 1, model: pack.model, examples: [
+            .init(id: UUID(), name: "New", values: face.embedding.values),
+            .init(id: face.id, name: "Different", values: face.embedding.values)
+        ])
+        #expect(throws: FaceExamples.Problem.conflict) { try recipient.importExamples(conflict) }
+        #expect(recipient.names(for: pair.id) == ["Alex"])
+        #expect(recipient.confirmed.isEmpty && recipient.ignored.isEmpty)
+        #expect(recipient.exportExamples() == nil)
+        let reopened = PeopleReview(store: destination)
+        await reopened.scan([pair], selection: .init(), directory: models, paused: true)
+        #expect(reopened.names(for: pair.id) == ["Alex"])
+        reopened.setContext(.groupOnly, active: [])
+        #expect(reopened.names(for: pair.id).isEmpty)
+        await reopened.scan([], selection: .init(recognizer: .auraFace), directory: models)
+        #expect(throws: FaceExamples.Problem.incompatible) { try reopened.importExamples(imported) }
+        var bad = json
+        bad["examples"] = [["id": UUID().uuidString, "name": "Alex", "values": [1.0]]]
+        try FaceExampleCompression.compress(JSONSerialization.data(withJSONObject: bad)).write(to: file)
+        #expect(throws: FaceExamples.Problem.invalid) { try FaceExamples.read(file) }
+        bad = json
+        bad["examples"] = rows + rows
+        try FaceExampleCompression.compress(JSONSerialization.data(withJSONObject: bad)).write(to: file)
+        #expect(throws: FaceExamples.Problem.invalid) { try FaceExamples.read(file) }
+        bad = json
+        bad["format"] = 2
+        try FaceExampleCompression.compress(JSONSerialization.data(withJSONObject: bad)).write(to: file)
+        #expect(throws: FaceExamples.Problem.invalid) { try FaceExamples.read(file) }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
     func confirmedTagsExcludePredictionsAndRecheckDecisionsBeforeWriting() async throws {
         let fixtures = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
@@ -226,6 +303,13 @@ struct PeopleWorkspaceTests {
         #expect(Set(suggestions).isDisjoint(with: labels.keys))
         #expect(Set(suggestions).count == suggestions.count)
         print("Suggested \(suggestions.count) faces in \(named.count) named sets, largest \(named.values.map(\.count).max() ?? 0) from \(examples.count) confirmed examples")
+        if let model = examples.values.first?.embedding.selection, examples.count >= 10 {
+            let rows = examples.map { FaceExamples.Example(id: $0.key, name: $0.value.name, values: $0.value.embedding.values) }
+            let data = try JSONEncoder().encode(FaceExamples(format: 1, model: model.indexKey, examples: rows))
+            let compressed = try FaceExampleCompression.compress(data)
+            #expect(compressed.count < data.count)
+            print("Face transfer for \(rows.count) examples: \(data.count) JSON bytes, \(compressed.count) Zstandard bytes")
+        }
         if ProcessInfo.processInfo.environment["DUCKSORT_REVIEW_RECORDS"] != nil { return }
         for cutoff: Float in [0.6, 0.5, 0.45, 0.4, 0.35] {
             let sets = FaceClusters.suggest(records.map { $0.faces }, cutoff: cutoff)
