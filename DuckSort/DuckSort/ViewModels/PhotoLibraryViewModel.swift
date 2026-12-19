@@ -2049,6 +2049,70 @@ final class PhotoLibraryViewModel: ObservableObject {
         let targets = batchTargetPhotoSets
         applyTag(tag, toPhotoSets: targets)
     }
+
+    struct PeopleApplyResult {
+        var changed: Set<UUID> = []
+        var failures: [UUID: String] = [:]
+    }
+
+    /// People owns its selection. Library focus, filters and culling selection
+    /// must never expand the set of photos authorized for this operation.
+    func applyPeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>) async -> PeopleApplyResult {
+        let previous = tagTask
+        let operation = Task { @MainActor [self] in
+            await previous?.value
+            var result = PeopleApplyResult()
+            var before: [CullingState] = []
+            for id in selected {
+                guard let requested = names[id], !requested.isEmpty else { continue }
+                guard !isScanning, !isTransferring, canEdit(id), let index = photoSetIndex[id],
+                      let metadata = photoMetadata[id] else {
+                    result.failures[id] = "Photo unavailable, still loading or has conflicting sidecars."
+                    continue
+                }
+                let photo = photoSets[index]
+                let existing = Set(tagStore.assignedTags(for: id).map(\.name))
+                var seen = Set(existing.map { $0.lowercased() })
+                var additions = Set<String>()
+                for name in requested.sorted() {
+                    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
+                    let tag = tagStore.tags.first { $0.name.lowercased() == trimmed.lowercased() }
+                    additions.insert(tag?.name ?? trimmed)
+                }
+                guard !additions.isEmpty else { continue }
+                do {
+                    try await Task.detached(priority: .utility) { [xmpTagging, additions] in
+                        try xmpTagging.addPeopleKeywords(additions, existing: existing, to: photo, metadata: metadata)
+                    }.value
+                } catch {
+                    result.failures[id] = error.localizedDescription
+                    continue
+                }
+                guard canEdit(id) else {
+                    result.failures[id] = "The library changed while saving. Rescan to refresh keywords."
+                    continue
+                }
+                before += captureState(for: [id])
+                var tags = tagStore.assignedTagIDs(for: id)
+                for name in additions {
+                    if let tag = tagStore.tags.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                        tags.insert(tag.id)
+                    } else {
+                        let people = tagStore.categories.first { $0.name.lowercased() == "people" }
+                            ?? tagStore.addCategory(name: "People")
+                        tags.insert(tagStore.addTag(name: name, categoryID: people.id).id)
+                    }
+                }
+                tagStore.setTags(tags, for: id)
+                result.changed.insert(id)
+            }
+            registerUndo(beforeStates: before, actionName: "Apply People Keywords")
+            return result
+        }
+        tagTask = Task { _ = await operation.value }
+        return await operation.value
+    }
     
     @discardableResult
     func createAndApplyTag(named name: String, categoryID: UUID? = nil, to photoSetID: UUID) -> CustomTag? {
