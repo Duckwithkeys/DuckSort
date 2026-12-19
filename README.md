@@ -39,7 +39,9 @@ Automatically groups RAW + HEIF + JPEG variants and sidecar files (`.photo-edit`
 - **Routing Rules**: Build export rules that route photos into nested folder hierarchies based on camera model, lens, date, tag category, EXIF data (ISO, aperture, shutter speed), star rating, pick status, or custom text. Apply "Copy" or "Move" to bulk-organize hundreds of files at once.
 
 ### AI Auto-Tagging
-Image classification uses Apple Vision on your Mac. For local face review, open **Settings → Mode Switching → People → Advanced** and select a [prepared Core ML model folder](DuckSort/scripts/README.md). Model files are separate from the app.
+Image classification uses Apple Vision on your Mac. For face review, open **People** and click **Download YuNet 1280 + AuraFace** (about 242 MB). Allow about 800 MB of free space during installation. DuckSort downloads two model archives from GitHub and verifies them before activating the pair. Photos and face examples stay on your Mac. You can review offline after installation.
+
+In **Settings → Mode Switching → People**, use **Verify and Repair Models** to check a managed installation. DuckSort downloads only missing or damaged models. Existing manual installations keep their selected folder and models. Use **Choose Folder** to select a [prepared Core ML folder](DuckSort/scripts/README.md) and **Advanced** to change manual model choices. Release maintainers can follow the [model publishing instructions](DuckSort/scripts/people-models/README.md).
 
 ### People workspace
 
@@ -90,7 +92,7 @@ Explicit confirmations always count. Other suggestions require a cosine similari
 
 DuckSort saves face boxes, embeddings, confirmed names and ignored faces in `~/Library/Application Support/DuckSort/People`. Treat these local files as sensitive. They use an owner-only directory without separate encryption. Applied names are ordinary keywords and can travel with exports.
 
-Reopening a source restores completed photos even when analysis is paused. DuckSort checks the preview path, size, modification time, model folder and model version. Changing those inputs starts a separate analysis. Returning to the original inputs restores the previous review. To clear all face data, quit DuckSort and remove the People folder. This leaves applied keywords intact.
+Reopening a source restores completed photos even when analysis is paused. DuckSort checks the preview path, size, modification time, model contents and model version. Identical compiled models can share a review across folders. Open existing shoots once with the original manual folder selected before switching to a managed installation so DuckSort can recover older path-based reviews. Changing the model contents starts a separate analysis. Returning to the original inputs restores the previous review. To clear face reviews, quit DuckSort and remove the People folder. This leaves applied keywords and downloaded models intact.
 
 ### Insights Dashboard
 Camera & lens pairing stats, focal-length / aperture / ISO distributions, and shutter-speed histograms — all drawn with SwiftUI Canvas (no Charts framework). See which gear combinations produce the most picks.

@@ -1,5 +1,26 @@
 # Preparing local People models
 
+For a normal installation, use **Download YuNet 1280 + AuraFace** in People.
+To publish the prebuilt assets, follow the [release README](people-models/README.md).
+The remaining steps are for developers preparing a new model release or comparing variants.
+
+## Build the release archives
+
+After compiling the models below, run from `DuckSort/` with Python 3.11+ and the zstd CLI (v1 was built with 1.6.0).
+
+```sh
+python3 -B scripts/test_package_people_models.py
+python3 -B scripts/package_people_models.py .build/PeopleModels .build/people-models-v1
+cmp .build/people-models-v1/PeopleModels.json DuckSort/Resources/PeopleModels.json
+DUCKSORT_FACE_FIXTURES="$PWD/.build" DUCKSORT_MODEL_RELEASE="file://$PWD/.build/people-models-v1" swift test --filter PeopleModelStoreTests
+```
+
+The catalog ships in DuckSort. Each model ID hashes sorted relative paths, a NUL separator per path and the raw SHA-256 digest of each file. The separate archive digest covers the exact zstd bytes including notices. Core ML compiler versions and generated metadata may change those bytes. Keep the original assets for each release. If the catalog differs, prepare a new model tag, review model compatibility and update the pinned catalog, installer URL and release instructions together. A change to the embedding space also requires a new recognition version.
+
+DuckSort installs each model under `~/Library/Application Support/DuckSort/Models/<id>/`. It updates `active.json` atomically after loading both models. The application uses its linked zstd library, so users do not need the zstd CLI.
+
+## Convert source models
+
 Run these commands from DuckSort/ on a development Mac. This optional experiment
 uses Python 3.11, uv and Xcode. The app and its normal builds use none of
 the Python packages. Conversion replaces the generated packages in .build.
