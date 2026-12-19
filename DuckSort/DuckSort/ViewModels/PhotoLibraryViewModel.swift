@@ -2082,8 +2082,29 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    func confirmedTagPlan(person: String? = nil) -> [UUID: Set<String>] {
+        var plan: [UUID: Set<String>] = [:]
+        for photo in photoSets {
+            let names = confirmedNames(for: photo.id)
+            guard !names.isEmpty else { continue }
+            let assigned = Set(tagStore.assignedTags(for: photo.id).map { $0.name.lowercased() })
+            let additions = names.filter { (person == nil || person == $0) && !assigned.contains($0.lowercased()) }
+            if !additions.isEmpty { plan[photo.id] = additions }
+        }
+        return plan
+    }
+
+    private func confirmedNames(for id: UUID) -> Set<String> {
+        Set((peopleReview.faces[id] ?? []).compactMap { peopleReview.confirmed[$0.id] })
+    }
+
+    func applyConfirmedTags(_ plan: [UUID: Set<String>], selected: Set<UUID>) async -> PeopleApplyResult {
+        await applyPeopleKeywords(plan, selected: selected, requireConfirmation: true)
+    }
+
     /// Never expand the caller's explicit targets to the current grid selection.
-    func applyPeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>) async -> PeopleApplyResult {
+    func applyPeopleKeywords(_ names: [UUID: Set<String>], selected: Set<UUID>,
+                             requireConfirmation: Bool = false) async -> PeopleApplyResult {
         let previous = tagTask
         let operation = Task { @MainActor [self] in
             await previous?.value
@@ -2091,6 +2112,10 @@ final class PhotoLibraryViewModel: ObservableObject {
             var before: [CullingState] = []
             for id in selected {
                 guard let requested = names[id], !requested.isEmpty else { continue }
+                if requireConfirmation && !requested.isSubset(of: confirmedNames(for: id)) {
+                    result.failures[id] = "Face confirmations changed. Review this photo again."
+                    continue
+                }
                 guard !isScanning, !isTransferring, canEdit(id), let index = photoSetIndex[id],
                       let metadata = photoMetadata[id] else {
                     result.failures[id] = "Photo unavailable, still loading or has conflicting sidecars."

@@ -5,6 +5,42 @@ import AppKit
 
 @MainActor
 struct PeopleWorkspaceTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"] != nil))
+    func confirmedTagsExcludePredictionsAndRecheckDecisionsBeforeWriting() async throws {
+        let fixtures = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DUCKSORT_FACE_FIXTURES"]))
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try library(at: root)
+        let photos = model.photoSets
+        for photo in photos {
+            try Data(contentsOf: fixtures.appendingPathComponent("astronaut.png")).write(to: try #require(photo.preferredPreviewURL))
+        }
+        let review = model.peopleReview
+        await review.scan(photos, selection: .init(), directory: fixtures.appendingPathComponent("PeopleModels"))
+        let first = try #require(review.faces[photos[0].id]?.first)
+        let second = try #require(review.faces[photos[1].id]?.first)
+        review.confirm("Alex", for: first)
+        review.confirm("Sam", for: second)
+        #expect(!model.proposedPeople(for: photos[2].id).isEmpty)
+        let plan = model.confirmedTagPlan()
+        #expect(plan == [photos[0].id: ["Alex"], photos[1].id: ["Sam"]])
+        #expect(model.confirmedTagPlan(person: "Alex") == [photos[0].id: ["Alex"]])
+        review.confirm("Pat", for: second)
+        let result = await model.applyConfirmedTags(plan, selected: Set(photos.map(\.id)))
+        #expect(result.changed == [photos[0].id])
+        #expect(result.failures[photos[1].id] != nil)
+        #expect(model.confirmedTagPlan() == [photos[1].id: ["Pat"]])
+        let xmp = XMPTaggingService()
+        #expect(xmp.readSidecarData(from: photos[0]).tags == ["Alex"])
+        #expect(xmp.readSidecarData(from: photos[1]).tags.isEmpty)
+        #expect(xmp.readSidecarData(from: photos[2]).tags.isEmpty)
+        model.undo()
+        await model.waitForPendingEdits()
+        #expect(xmp.readSidecarData(from: photos[0]).tags.isEmpty)
+        #expect(review.confirmed[first.id] == "Alex")
+        await model.tagStore.waitForSave()
+    }
+
     @Test func confirmedExamplesConnectDifferentViewsWithoutChaining() throws {
         func face(_ values: [Float]) throws -> ReviewFace {
             ReviewFace(box: .zero, aspect: 1, embedding: try FaceEmbedding(selection: .init(), values: values))

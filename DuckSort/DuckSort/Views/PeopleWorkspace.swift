@@ -59,6 +59,7 @@ struct PeopleWorkspace: View {
     @ObservedObject var tags: TagStore
     @State private var zoomedFace: ReviewFace?
     @State private var showingSets = false
+    @State private var showingTags = false
     @AppStorage("people.modelDirectory") private var directory = ""
     @AppStorage("people.paused") private var paused = false
 
@@ -79,6 +80,12 @@ struct PeopleWorkspace: View {
                         .padding(.top, 12)
                         .sheet(isPresented: $showingSets) {
                             SimilarFaces(review: review, photos: library.photoSets)
+                        }
+                    Button("Apply Confirmed Tags…") { showingTags = true }
+                        .disabled(review.confirmed.isEmpty)
+                        .padding(.top, 6)
+                        .sheet(isPresented: $showingTags) {
+                            ConfirmedTags(library: library, person: review.person)
                         }
                     PeopleGroupPicker(review: review)
                     Divider()
@@ -323,6 +330,73 @@ actor FaceCropLoader {
         context.draw(crop, in: CGRect(x: 0, y: 0, width: 224, height: 224))
         guard let result = context.makeImage() else { throw FaceModelError.unreadable }
         return result
+    }
+}
+
+private struct ConfirmedTags: View {
+    let library: PhotoLibraryViewModel
+    let person: String?
+    private let plan: [UUID: Set<String>]
+    private let photos: [PhotoSet]
+    @State private var selected: Set<UUID>
+    @State private var saving = false
+    @State private var result: PhotoLibraryViewModel.PeopleApplyResult?
+    @Environment(\.dismiss) private var dismiss
+
+    init(library: PhotoLibraryViewModel, person: String?) {
+        self.library = library
+        self.person = person
+        let plan = library.confirmedTagPlan(person: person)
+        self.plan = plan
+        photos = library.photoSets.filter { plan[$0.id] != nil }
+        _selected = State(initialValue: Set(plan.keys))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Apply Confirmed Tags").font(.title2.bold())
+                Spacer()
+                Button(result == nil && !photos.isEmpty ? "Cancel" : "Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction).disabled(saving)
+                if result == nil && !photos.isEmpty {
+                    Button(saving ? "Applying…" : "Apply to \(selected.count) Photos") {
+                        saving = true
+                        Task {
+                            result = await library.applyConfirmedTags(plan, selected: selected)
+                            saving = false
+                        }
+                    }.disabled(saving || selected.isEmpty)
+                }
+            }
+            if let result {
+                Text("Updated \(result.changed.count) photos · \(result.failures.count) failed")
+                List(photos.filter { result.failures[$0.id] != nil }) { photo in
+                    Text("\(photo.baseName) · \(result.failures[photo.id] ?? "")")
+                }
+            } else if photos.isEmpty {
+                ContentUnavailableView("No new confirmed names", systemImage: "checkmark.circle")
+            } else {
+                Text("Add confirmed names to the checked photos’ XMP sidecars. Existing keywords stay in place. You can undo this batch.")
+                HStack {
+                    Text(person ?? "All confirmed people").font(.headline)
+                    Spacer()
+                    Button("Select All") { selected = Set(plan.keys) }
+                    Button("Clear Selection") { selected.removeAll() }
+                }.disabled(saving)
+                List(photos) { photo in
+                    Toggle(isOn: Binding(get: { selected.contains(photo.id) }, set: { checked in
+                        if checked { selected.insert(photo.id) } else { selected.remove(photo.id) }
+                    })) {
+                        HStack {
+                            Text(photo.baseName).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text((plan[photo.id] ?? []).sorted().joined(separator: ", "))
+                        }
+                    }.toggleStyle(.checkbox)
+                }.disabled(saving)
+            }
+        }.padding(20).frame(width: 610, height: 440).interactiveDismissDisabled(saving)
     }
 }
 
