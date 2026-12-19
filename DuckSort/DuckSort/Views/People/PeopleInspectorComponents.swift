@@ -128,7 +128,6 @@ enum PeopleCanvasPreviewState: Equatable {
 struct PeoplePhotoCanvas: View {
     let photo: PhotoSet
     let faces: [ReviewFace]
-    let existingKeywords: [String]
     @ObservedObject var review: PeopleReview
     let onSelectFace: (ReviewFace) -> Void
 
@@ -206,40 +205,14 @@ struct PeoplePhotoCanvas: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s6) {
-            HStack(spacing: Theme.Space.s8) {
-                Text(photo.baseName)
-                    .font(Theme.Font.headline)
-                    .foregroundStyle(Theme.Color.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                formatBadge(photo.formatLabel)
-                Spacer(minLength: 0)
-            }
-
-            if !existingKeywords.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Theme.Space.s6) {
-                        ForEach(existingKeywords, id: \.self) { keyword in
-                            HStack(spacing: Theme.Space.s4) {
-                                Image(systemName: "tag")
-                                    .font(Theme.Font.badgeTiny)
-                                    .foregroundStyle(Theme.Color.textTertiary)
-                                Text(keyword)
-                                    .font(Theme.Font.caption2)
-                                    .foregroundStyle(Theme.Color.textSecondary)
-                            }
-                            .padding(.horizontal, Theme.Space.s8)
-                            .padding(.vertical, 3)
-                            .background(Theme.Color.cellBackground, in: Capsule())
-                            .overlay(
-                                Capsule()
-                                    .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
-                            )
-                        }
-                    }
-                }
-            }
+        HStack(spacing: Theme.Space.s8) {
+            Text(photo.baseName)
+                .font(Theme.Font.headline)
+                .foregroundStyle(Theme.Color.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            formatBadge(photo.formatLabel)
+            Spacer(minLength: 0)
         }
     }
 
@@ -313,8 +286,6 @@ struct FaceNameEditor: View {
     let face: ReviewFace
     let number: Int
     @ObservedObject var review: PeopleReview
-    @ObservedObject var tags: TagStore
-    let existing: [String]
     var zoom: (() -> Void)? = nil
 
     @ObservedObject private var preferences = UserPreferences.shared
@@ -372,14 +343,6 @@ struct FaceNameEditor: View {
                     TextField("Name", text: $name)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(submitName)
-                    if !existing.isEmpty {
-                        Menu("Keywords") {
-                            ForEach(existing, id: \.self) { text in
-                                Button(text) { name = text }
-                            }
-                        }
-                        .fixedSize()
-                    }
                     if editing {
                         Button("Cancel") { editing = false }
                         Button("Clear") {
@@ -397,7 +360,7 @@ struct FaceNameEditor: View {
             }
 
             if isEditingInput {
-                let suggestions = review.autocompleteNames(matching: name, tags: tags)
+                let suggestions = review.autocompleteNames(matching: name)
                 if !suggestions.isEmpty {
                     PeopleNameAutocompleteList(
                         suggestions: suggestions,

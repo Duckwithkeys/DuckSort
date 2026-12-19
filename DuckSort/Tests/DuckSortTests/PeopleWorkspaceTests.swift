@@ -603,15 +603,13 @@ struct PeopleWorkspaceTests {
         #expect(review.suggestion(for: other) == nil)
         review.confirm("Sam", for: other)
         #expect(review.names(for: photos[1].id).contains("Sam"))
-        let tags = TagStore(storeURL: directory.appendingPathComponent("tags.json"))
-        #expect(review.people(in: photos, tags: tags)["Sam"] == [photos[1].id])
-        await tags.waitForSave()
+        #expect(review.people(in: photos)["Sam"] == [photos[1].id])
         review.confirm("", for: other)
         #expect(!review.names(for: photos[1].id).contains("Sam"))
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).allSatisfy { !$0.hasSuffix(".xmp") })
     }
 
-    @Test func peopleListUsesPeopleTagsAndOpensSpecificPhoto() async throws {
+    @Test func peopleListIgnoresPhotoTagsAndOpensSpecificPhoto() async throws {
         let root = try TempDir.make()
         defer { try? FileManager.default.removeItem(at: root) }
         let model = try library(at: root)
@@ -622,7 +620,7 @@ struct PeopleWorkspaceTests {
         let sport = model.tagStore.ensureTag(named: "Soccer")
         model.tagStore.setTags([alex.id, sport.id, group.id], for: photos[1].id)
         let review = model.peopleReview
-        #expect(review.people(in: photos, tags: model.tagStore) == ["Alex": [photos[1].id]])
+        #expect(review.people(in: photos).isEmpty)
         review.person = "Alex"
         review.inspect(photos[2].id)
         #expect(review.focused == photos[2].id)
@@ -1215,7 +1213,7 @@ struct PeopleWorkspaceTests {
         #expect(clampedHigh?.completed == 4 && clampedHigh?.total == 4)
     }
 
-    @Test func autocompleteNamesDeduplicatesConfirmedAndPeopleTags() async throws {
+    @Test func autocompleteNamesUsesConfirmedSpellingAndIgnoresPhotoTags() async throws {
         let root = try TempDir.make()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = root.appendingPathComponent("People")
@@ -1247,18 +1245,20 @@ struct PeopleWorkspaceTests {
         let review = PeopleReview(store: store)
         await review.scan([photo1, photo2], selection: selection, directory: models, paused: true)
 
-        #expect(review.autocompleteNames(matching: "al", tags: tags) == ["Alex", "Alicia"])
-        #expect(review.autocompleteNames(matching: "   ", tags: tags).isEmpty)
-        #expect(review.autocompleteNames(matching: "alex", tags: tags) == ["Alex"])
-        #expect(review.autocompleteNames(matching: "soc", tags: tags).isEmpty)
-        #expect(review.autocompleteNames(matching: "te", tags: tags).isEmpty)
+        #expect(review.autocompleteNames(matching: "al") == ["alex", "Alicia"])
+        #expect(review.autocompleteNames(matching: "   ").isEmpty)
+        #expect(review.autocompleteNames(matching: "alex") == ["alex"])
+        #expect(review.autocompleteNames(matching: "soc").isEmpty)
+        #expect(review.autocompleteNames(matching: "te").isEmpty)
 
         _ = tags.addTag(name: "Callum", categoryID: peopleCategory.id)
         _ = tags.addTag(name: "Alan", categoryID: peopleCategory.id)
         _ = tags.addTag(name: "Albert", categoryID: peopleCategory.id)
         _ = tags.addTag(name: "Alice", categoryID: peopleCategory.id)
-        #expect(review.autocompleteNames(matching: "al", tags: tags) == ["Alan", "Albert", "Alex", "Alice", "Alicia"])
-        #expect(review.autocompleteNames(matching: "al", tags: tags, limit: 6) == ["Alan", "Albert", "Alex", "Alice", "Alicia", "Callum"])
+        #expect(review.autocompleteNames(matching: "al") == ["alex", "Alicia"])
+        let names = ["Callum", "Alan", "Albert", "Alice", "alex", "Alicia"]
+        #expect(PeopleReview.matchingNames(names, query: "al") == ["Alan", "Albert", "alex", "Alice", "Alicia"])
+        #expect(PeopleReview.matchingNames(names, query: "al", limit: 6) == ["Alan", "Albert", "alex", "Alice", "Alicia", "Callum"])
         await tags.waitForSave()
     }
 
@@ -1609,7 +1609,7 @@ struct PeopleWorkspaceTests {
         #expect(!review.hasDetectedFaces(for: photos[2].id))
 
         let photosWithFaces = photos.filter { review.hasDetectedFaces(for: $0.id) }
-        let groups = review.people(in: photosWithFaces, tags: model.tagStore)
+        let groups = review.people(in: photosWithFaces)
         #expect(groups["Alex"] == [photos[1].id])
         #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[1].id])
 
@@ -1669,7 +1669,7 @@ struct PeopleWorkspaceTests {
         await review.scan(photos, selection: selection, directory: models, paused: true)
 
         let photosWithFaces = photos.filter { review.hasDetectedFaces(for: $0.id) }
-        let groups = review.people(in: photosWithFaces, tags: store)
+        let groups = review.people(in: photosWithFaces)
 
         review.photoFilter = .allWithFaces
         #expect(review.reviewablePhotos(in: photos, groups: groups).map(\.id) == [photos[1].id, photos[2].id, photos[3].id, photos[4].id])
@@ -1725,5 +1725,157 @@ struct PeopleWorkspaceTests {
         // Single-face photo and unrelated keys do not navigate.
         #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 124, modifiers: [], isEditingText: false, index: 0, count: 1) == nil)
         #expect(FaceCloseUpKeyNavigation.targetIndex(keyCode: 36, modifiers: [], isEditingText: false, index: 0, count: 3) == nil)
+    }
+
+    @Test func renamePersonFixesSpellingMergesAndPersistsAcrossReload() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try library(at: root)
+        let photos = model.photoSets
+        let peopleDir = model.tagStore.peopleDirectory
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+        let scanner = PeopleScanner()
+
+        let url0 = try #require(photos[0].preferredPreviewURL)
+        let url1 = try #require(photos[1].preferredPreviewURL)
+        let url2 = try #require(photos[2].preferredPreviewURL)
+        let (file0, _) = try await scanner.lookup(url0, in: peopleDir, selection: selection, directory: models)
+        let (file1, _) = try await scanner.lookup(url1, in: peopleDir, selection: selection, directory: models)
+        let (file2, _) = try await scanner.lookup(url2, in: peopleDir, selection: selection, directory: models)
+
+        let f0 = try syntheticFace()
+        let f1 = try syntheticFace()
+        let f2 = try syntheticFace()
+        try PhotoReview(faces: [f0], confirmed: [f0.id: "Alxe"], completed: [.vision, .yuNet]).write(to: file0)
+        try PhotoReview(faces: [f1], confirmed: [f1.id: "Alxe"], completed: [.vision, .yuNet]).write(to: file1)
+        try PhotoReview(faces: [f2], confirmed: [f2.id: "Alex"], completed: [.vision, .yuNet]).write(to: file2)
+
+        let review = model.peopleReview
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+        review.addGroup("Varsity")
+        review.setMembers([f0.id], in: "Varsity", included: true)
+
+        #expect(review.confirmedFaceCount(for: "Alxe") == (faces: 2, photos: 2))
+        #expect(review.confirmedFaceCount(for: "Alex") == (faces: 1, photos: 1))
+
+        // Fix spelling into a new name first while filtering on the old name.
+        review.person = "Alxe"
+        let renamed = review.renamePerson(from: "Alxe", to: "Alexx")
+        #expect(renamed == 2)
+        #expect(review.person == "Alexx")
+        #expect(review.confirmed[f0.id] == "Alexx")
+        #expect(review.confirmed[f1.id] == "Alexx")
+        #expect(review.groups["Varsity"]?.contains(f0.id) == true)
+
+        // Merge "Alexx" into existing "Alex".
+        let merged = review.renamePerson(from: "Alexx", to: "Alex")
+        #expect(merged == 2)
+        #expect(review.person == "Alex")
+        #expect(review.confirmedFaceCount(for: "Alexx") == (faces: 0, photos: 0))
+        #expect(review.confirmedFaceCount(for: "Alex") == (faces: 3, photos: 3))
+
+        // Case-only spelling fix ("Alex" -> "ALEX") updates exact casing.
+        let recased = review.renamePerson(from: "Alex", to: "ALEX")
+        #expect(recased == 3)
+        #expect(review.person == "ALEX")
+        #expect(review.confirmed[f2.id] == "ALEX")
+
+        // Verify persistence across reload and that XMP sidecars were untouched.
+        let reloaded = PeopleReview(store: peopleDir)
+        await reloaded.scan(photos, selection: selection, directory: models, paused: true)
+        #expect(reloaded.confirmed[f0.id] == "ALEX")
+        #expect(reloaded.confirmed[f1.id] == "ALEX")
+        #expect(reloaded.confirmed[f2.id] == "ALEX")
+        #expect(reloaded.groups["Varsity"]?.contains(f0.id) == true)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).allSatisfy { !$0.hasSuffix(".xmp") })
+
+        await model.tagStore.waitForSave()
+    }
+
+    @Test func renamePersonPreviewsOnlyConfirmedNamesAndCountsSharedPhotosOnce() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try library(at: root)
+        let photo = model.photoSets[0]
+        let models = root.appendingPathComponent("Models")
+        let url = try #require(photo.preferredPreviewURL)
+        let (file, _) = try await PeopleScanner().lookup(url, in: model.tagStore.peopleDirectory,
+                                                        selection: .init(), directory: models)
+        let first = try syntheticFace(), second = try syntheticFace()
+        try PhotoReview(faces: [first, second], confirmed: [first.id: "Alxe", second.id: "Alex"],
+                        completed: [.vision, .yuNet]).write(to: file)
+        let category = model.tagStore.addCategory(name: "People")
+        let tag = model.tagStore.addTag(name: "Alexandra", categoryID: category.id)
+        model.tagStore.setTags([tag.id], for: photo.id)
+        let review = model.peopleReview
+        await review.scan([photo], selection: .init(), directory: models, paused: true)
+        #expect(review.people(in: [photo])["Alexandra"] == nil)
+        #expect(review.confirmedPersonNames == ["Alex", "Alxe"])
+        #expect(review.renameDestination(from: "Alxe", to: " alex ") == "Alex")
+        #expect(review.renameDestination(from: "Alex", to: "ALEX") == "ALEX")
+        #expect(review.confirmedFaceCount(for: "Alxe", including: "Alex") == (faces: 2, photos: 1))
+        #expect(review.renamePerson(from: "Alxe", to: " alex ") == 1)
+        #expect(review.confirmedPersonNames == ["Alex"])
+        #expect(review.confirmed[first.id] == "Alex")
+        #expect(review.confirmed[second.id] == "Alex")
+        await model.tagStore.waitForSave()
+    }
+
+    @Test func renamePersonIgnoresNoOpsUpdatesSuggestionsAndLeavesTagsAlone() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try library(at: root)
+        let photos = model.photoSets
+        let peopleDir = model.tagStore.peopleDirectory
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+        let scanner = PeopleScanner()
+
+        let url0 = try #require(photos[0].preferredPreviewURL)
+        let url1 = try #require(photos[1].preferredPreviewURL)
+        let (file0, _) = try await scanner.lookup(url0, in: peopleDir, selection: selection, directory: models)
+        let (file1, _) = try await scanner.lookup(url1, in: peopleDir, selection: selection, directory: models)
+
+        // Two confirmed faces of the same misspelled person on one photo, plus an unconfirmed matching face on photo 1.
+        let f0a = try syntheticFace()
+        let f0b = try syntheticFace()
+        let unconfirmed = try syntheticFace()
+        try PhotoReview(faces: [f0a, f0b], confirmed: [f0a.id: "Alxe", f0b.id: "Alxe"], completed: [.vision, .yuNet]).write(to: file0)
+        try PhotoReview(faces: [unconfirmed], completed: [.vision, .yuNet]).write(to: file1)
+
+        // Existing People tag in TagStore should stay completely untouched by People rename.
+        let peopleCategory = model.tagStore.addCategory(name: "People")
+        let typoTag = model.tagStore.addTag(name: "Alxe", categoryID: peopleCategory.id)
+        model.tagStore.setTags([typoTag.id], for: photos[0].id)
+        let xmp = XMPTaggingService()
+        try xmp.applyTagNames(["Alxe"], to: photos[0])
+
+        let review = model.peopleReview
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+
+        #expect(review.confirmedFaceCount(for: "Alxe") == (faces: 2, photos: 1))
+        #expect(review.suggestion(for: unconfirmed)?.name == "Alxe")
+
+        // No-op inputs return 0 and preserve existing state.
+        #expect(review.renamePerson(from: "Alxe", to: "") == 0)
+        #expect(review.renamePerson(from: "Alxe", to: "   ") == 0)
+        #expect(review.renamePerson(from: "Alxe", to: " Alxe ") == 0)
+        #expect(review.renamePerson(from: "Nobody", to: "Alex") == 0)
+        #expect(review.confirmed[f0a.id] == "Alxe")
+
+        // Rename trims surrounding whitespace, updates suggestions immediately, and leaves TagStore tags alone.
+        #expect(review.renamePerson(from: "Alxe", to: "  Alex  ") == 2)
+        #expect(review.confirmedFaceCount(for: "Alxe") == (faces: 0, photos: 0))
+        #expect(review.confirmedFaceCount(for: "Alex") == (faces: 2, photos: 1))
+        #expect(review.suggestion(for: unconfirmed)?.name == "Alex")
+        #expect(model.tagStore.assignedTags(for: photos[0].id).map(\.name) == ["Alxe"])
+        #expect(xmp.readSidecarData(from: photos[0]).tags == ["Alxe"])
+        let reopened = PeopleReview(store: peopleDir)
+        await reopened.scan(photos, selection: selection, directory: models, paused: true)
+        #expect(reopened.people(in: photos) == ["Alex": [photos[0].id]])
+        #expect(reopened.autocompleteNames(matching: "Al") == ["Alex"])
+
+        await model.tagStore.waitForSave()
     }
 }

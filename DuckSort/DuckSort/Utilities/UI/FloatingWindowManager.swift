@@ -410,7 +410,7 @@ private struct PeopleWorkspaceWindowRoot: View {
     @ObservedObject private var preferences = UserPreferences.shared
 
     var body: some View {
-        PeopleWorkspace(library: library, review: library.peopleReview, tags: library.tagStore)
+        PeopleWorkspace(library: library, review: library.peopleReview)
             .tint(preferences.customAccent.color)
     }
 }

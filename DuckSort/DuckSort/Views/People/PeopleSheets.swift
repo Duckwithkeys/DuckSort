@@ -261,7 +261,6 @@ struct ConfirmedTags: View {
 
 struct SimilarFaces: View {
     @ObservedObject var review: PeopleReview
-    @ObservedObject var tags: TagStore
     let photos: [PhotoSet]
     @ObservedObject private var preferences = UserPreferences.shared
     @Environment(\.dismiss) private var dismiss
@@ -318,7 +317,7 @@ struct SimilarFaces: View {
                         ScrollView {
                             LazyVStack(spacing: Theme.Space.s16) {
                                 ForEach(sets) { set in
-                                    FaceSetRow(set: set, sources: sources, review: review, tags: tags) { ids, name in
+                                    FaceSetRow(set: set, sources: sources, review: review) { ids, name in
                                         if review.linkFaces(ids, name: name, person: set.person) != nil {
                                             refresh = UUID()
                                         }
@@ -361,7 +360,6 @@ private struct FaceSetRow: View {
     let set: PeopleReview.FaceSet
     let sources: [UUID: (ReviewFace, URL)]
     @ObservedObject var review: PeopleReview
-    @ObservedObject var tags: TagStore
     let save: (Set<UUID>, String) -> Void
     let separate: () -> Void
     @ObservedObject private var preferences = UserPreferences.shared
@@ -376,7 +374,7 @@ private struct FaceSetRow: View {
         let unnamed = trimmed.isEmpty
         let canSave = selected.count >= 2 && !(set.person != nil && unnamed && excluded.isEmpty)
         let suggestions: [String] = (editedName != nil && pickedSuggestion != name)
-            ? review.autocompleteNames(matching: name, tags: tags).filter {
+            ? review.autocompleteNames(matching: name).filter {
                 $0.localizedCaseInsensitiveCompare(trimmed) != .orderedSame
             }
             : []
@@ -630,8 +628,6 @@ struct FaceCloseUp: View {
     let faces: [ReviewFace]
     @State var index: Int
     @ObservedObject var review: PeopleReview
-    @ObservedObject var tags: TagStore
-    let existing: [String]
     @ObservedObject private var preferences = UserPreferences.shared
     @Environment(\.dismiss) private var dismiss
     @State private var source: CGImage?
@@ -704,9 +700,7 @@ struct FaceCloseUp: View {
                 FaceNameEditor(
                     face: face,
                     number: index + 1,
-                    review: review,
-                    tags: tags,
-                    existing: existing
+                    review: review
                 )
                 .id(face.id)
 
@@ -883,6 +877,160 @@ struct FaceExampleTransfer: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+struct PersonRenameRequest: Identifiable, Equatable {
+    let oldName: String
+    let initialNewName: String
+    var id: String { "\(oldName)\0\(initialNewName)" }
+}
+
+struct RenamePersonSheet: View {
+    let oldName: String
+    @ObservedObject var review: PeopleReview
+    @ObservedObject private var preferences = UserPreferences.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var newName: String
+    @State private var hasEdited = false
+    @State private var pickedSuggestion: String?
+    @FocusState private var nameFieldFocused: Bool
+
+    init(oldName: String, initialNewName: String, review: PeopleReview) {
+        self.oldName = oldName
+        self.review = review
+        _newName = State(initialValue: initialNewName)
+    }
+
+    var body: some View {
+        let trimmed = review.renameDestination(from: oldName, to: newName)
+        let sourceCounts = review.confirmedFaceCount(for: oldName)
+        let canSubmit = sourceCounts.faces > 0 && !trimmed.isEmpty && trimmed != oldName
+        let isMerge = canSubmit && review.confirmed.values.contains(trimmed)
+        let suggestions: [String] = (hasEdited && pickedSuggestion != newName)
+            ? review.autocompleteNames(matching: newName).filter {
+                $0 != oldName && $0 != trimmed
+            }
+            : []
+
+        PeopleSheetScaffold(showFooter: true) {
+            HStack(alignment: .center, spacing: Theme.Space.s12) {
+                VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                    Text(isMerge ? "Merge People" : "Rename Person")
+                        .font(Theme.Font.title)
+                        .foregroundStyle(Theme.Color.textPrimary)
+                    Text(
+                        isMerge
+                            ? "Combine “\(oldName)” into “\(trimmed)”"
+                            : "Fix spelling or type an existing person to merge “\(oldName)”"
+                    )
+                    .font(Theme.Font.body)
+                    .foregroundStyle(Theme.Color.textSecondary)
+                }
+                Spacer()
+                PeopleSheetCloseButton(helpText: "Close", handlesCancelShortcut: false) {
+                    dismiss()
+                }
+            }
+        } content: {
+            VStack(alignment: .leading, spacing: Theme.Space.s14) {
+                VStack(alignment: .leading, spacing: Theme.Space.s6) {
+                    Text("Name")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.Color.textSecondary)
+
+                    TextField("Person name", text: Binding(
+                        get: { newName },
+                        set: {
+                            newName = $0
+                            hasEdited = true
+                            pickedSuggestion = nil
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .focused($nameFieldFocused)
+                    .onSubmit {
+                        if canSubmit { commit() }
+                    }
+
+                    if !suggestions.isEmpty {
+                        PeopleNameAutocompleteList(
+                            suggestions: suggestions,
+                            accent: preferences.customAccent.color,
+                            actionSymbol: "checkmark"
+                        ) { candidate in
+                            newName = candidate
+                            hasEdited = true
+                            pickedSuggestion = candidate
+                        }
+                    }
+                }
+
+                HStack(alignment: .top, spacing: Theme.Space.s10) {
+                    Image(systemName: isMerge ? "arrow.triangle.merge" : "person.crop.circle")
+                        .font(Theme.Font.callout)
+                        .foregroundStyle(preferences.customAccent.color)
+                        .padding(.top, 1)
+
+                    Text(impactSummary(sourceCounts: sourceCounts, mergeTarget: isMerge ? trimmed : nil))
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(Theme.Space.s12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.Color.cellBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.m))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.m)
+                        .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
+                )
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.Space.s24)
+            .padding(.vertical, Theme.Space.s16)
+        } footer: {
+            Button("Cancel") { dismiss() }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+
+            Spacer()
+
+            Button(isMerge ? "Merge" : "Rename", action: commit)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSubmit)
+        }
+        .frame(minWidth: 460, idealWidth: 500, minHeight: 300, idealHeight: 460)
+        .tint(preferences.customAccent.color)
+        .onAppear {
+            nameFieldFocused = true
+        }
+    }
+
+    private func impactSummary(
+        sourceCounts: (faces: Int, photos: Int),
+        mergeTarget: String?
+    ) -> String {
+        guard sourceCounts.faces > 0 else {
+            return "“\(oldName)” has no confirmed faces in People."
+        }
+        let facesText = "\(sourceCounts.faces) confirmed \(sourceCounts.faces == 1 ? "face" : "faces")"
+        let photosText = "\(sourceCounts.photos) \(sourceCounts.photos == 1 ? "photo" : "photos")"
+        if let mergeTarget {
+            let combined = review.confirmedFaceCount(for: oldName, including: mergeTarget)
+            let totalPhotos = "\(combined.photos) \(combined.photos == 1 ? "photo" : "photos")"
+            return "Move \(facesText) to “\(mergeTarget)”. The merged person will have \(combined.faces) confirmed faces across \(totalPhotos) in this library. Photo tags stay unchanged."
+        }
+        return "Updates \(facesText) across \(photosText) in this library. Photo tags and XMP sidecars stay unchanged."
+    }
+
+    private func commit() {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != oldName else { return }
+        review.renamePerson(from: oldName, to: trimmed)
+        dismiss()
     }
 }
 

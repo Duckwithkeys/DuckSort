@@ -5,13 +5,13 @@ import UniformTypeIdentifiers
 struct PeopleWorkspace: View {
     @ObservedObject var library: PhotoLibraryViewModel
     @ObservedObject var review: PeopleReview
-    @ObservedObject var tags: TagStore
     @ObservedObject private var preferences = UserPreferences.shared
 
     @State private var zoomedFace: ReviewFace?
     @State private var showingSets = false
     @State private var showingGroups = false
     @State private var transferPack: FaceExamples?
+    @State private var renameRequest: PersonRenameRequest?
     @State private var importingExamples = false
     @State private var importError: String?
     @State private var hoveredFilter: PeoplePhotoFilter?
@@ -31,7 +31,8 @@ struct PeopleWorkspace: View {
 
     var body: some View {
         let photosWithFaces = library.photoSets.filter { review.hasDetectedFaces(for: $0.id) }
-        let groups = review.people(in: photosWithFaces, tags: tags)
+        let groups = review.people(in: photosWithFaces)
+        let sortedPeople = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         let photos = review.reviewablePhotos(in: library.photoSets, groups: groups)
 
         let activeZoomedFace = Binding<ReviewFace?>(
@@ -40,7 +41,7 @@ struct PeopleWorkspace: View {
         )
 
         NavigationSplitView {
-            peopleList(groups, photosWithFaces: photosWithFaces)
+            peopleList(groups, sortedNames: sortedPeople, photosWithFaces: photosWithFaces)
                 .navigationSplitViewColumnWidth(min: 185, ideal: 215, max: 280)
         } content: {
             photoList(photos)
@@ -56,7 +57,7 @@ struct PeopleWorkspace: View {
         .tint(preferences.customAccent.color)
         .navigationTitle("People")
         .navigationSubtitle(navigationSubtitle)
-        .toolbar { peopleToolbar(hasDetectedFaces: !photosWithFaces.isEmpty) }
+        .toolbar { peopleToolbar(hasDetectedFaces: !photosWithFaces.isEmpty, sortedPeople: sortedPeople) }
         .onChange(of: photos.first?.id, initial: true) { _, firstID in
             if review.focused == nil, let firstID {
                 review.focused = firstID
@@ -72,7 +73,7 @@ struct PeopleWorkspace: View {
             prefetchTask = nil
         }
         .sheet(isPresented: $showingSets) {
-            SimilarFaces(review: review, tags: tags, photos: library.photoSets)
+            SimilarFaces(review: review, photos: library.photoSets)
         }
         .sheet(item: activeZoomedFace) { face in
             if let context = resolvedZoomedFaceContext(for: face) {
@@ -80,14 +81,19 @@ struct PeopleWorkspace: View {
                     url: context.url,
                     faces: context.faces,
                     index: context.index,
-                    review: review,
-                    tags: tags,
-                    existing: context.existing
+                    review: review
                 )
             }
         }
         .sheet(item: $transferPack) { examples in
             FaceExampleTransfer(review: review, pack: examples, importing: importingExamples)
+        }
+        .sheet(item: $renameRequest) { request in
+            RenamePersonSheet(
+                oldName: request.oldName,
+                initialNewName: request.initialNewName,
+                review: review
+            )
         }
         .alert("Couldn’t read face examples", isPresented: Binding(
             get: { importError != nil },
@@ -220,7 +226,7 @@ struct PeopleWorkspace: View {
     // MARK: - Toolbar
 
     @ToolbarContentBuilder
-    private func peopleToolbar(hasDetectedFaces: Bool) -> some ToolbarContent {
+    private func peopleToolbar(hasDetectedFaces: Bool, sortedPeople: [String]) -> some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             Button {
                 showingSets = true
@@ -261,6 +267,11 @@ struct PeopleWorkspace: View {
 
         ToolbarItem(placement: .primaryAction) {
             Menu {
+                if let selectedPerson = review.person {
+                    personManagementMenuItems(for: selectedPerson, sortedNames: sortedPeople)
+                    Divider()
+                }
+
                 Button("Export Confirmed Faces…") {
                     importingExamples = false
                     transferPack = review.exportExamples()
@@ -279,14 +290,36 @@ struct PeopleWorkspace: View {
             } label: {
                 Label("More", systemImage: "ellipsis.circle")
             }
-            .help("Face examples and model settings")
+            .help("Manage people, face examples and model settings")
         }
     }
 
     // MARK: - Sidebar
 
-    private func peopleList(_ groups: [String: Set<UUID>], photosWithFaces: [PhotoSet]) -> some View {
-        let sortedNames = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    @ViewBuilder
+    private func personManagementMenuItems(for name: String, sortedNames: [String]) -> some View {
+        let mergeTargets = sortedNames.filter { $0 != name }
+
+        Button("Rename “\(name)”…") {
+            renameRequest = PersonRenameRequest(oldName: name, initialNewName: name)
+        }
+
+        if !mergeTargets.isEmpty {
+            Menu("Merge “\(name)” into") {
+                ForEach(mergeTargets, id: \.self) { target in
+                    Button(target) {
+                        renameRequest = PersonRenameRequest(oldName: name, initialNewName: target)
+                    }
+                }
+            }
+        }
+    }
+
+    private func peopleList(
+        _ groups: [String: Set<UUID>],
+        sortedNames: [String],
+        photosWithFaces: [PhotoSet]
+    ) -> some View {
         let noneConfirmedCount = photosWithFaces.reduce(into: 0) { count, photo in
             if case .unreviewed = review.photoProgress(for: photo.id) { count += 1 }
         }
@@ -330,6 +363,9 @@ struct PeopleWorkspace: View {
                         count: groups[name]?.count ?? 0,
                         groups: groups
                     )
+                    .contextMenu {
+                        personManagementMenuItems(for: name, sortedNames: sortedNames)
+                    }
                 }
 
                 if groups.isEmpty {
@@ -540,14 +576,11 @@ struct PeopleWorkspace: View {
     private var inspector: some View {
         if let photo = library.photoSets.first(where: { $0.id == review.focused }) {
             let faces = review.faces[photo.id] ?? []
-            let existing = tags.assignedTags(for: photo.id).map(\.name).sorted()
-            let personKeywords = existing.filter { $0.lowercased() != "team" }
 
             VSplitView {
                 PeoplePhotoCanvas(
                     photo: photo,
                     faces: faces,
-                    existingKeywords: existing,
                     review: review
                 ) {
                     if resolvedZoomedFaceContext(for: $0) != nil {
@@ -578,9 +611,7 @@ struct PeopleWorkspace: View {
                             FaceNameEditor(
                                 face: face,
                                 number: index + 1,
-                                review: review,
-                                tags: tags,
-                                existing: personKeywords
+                                review: review
                             ) {
                                 if resolvedZoomedFaceContext(for: face) != nil {
                                     zoomedFace = face
@@ -616,7 +647,7 @@ struct PeopleWorkspace: View {
         return (review.faces[photo.id] ?? []).contains(where: { $0.id == face.id })
     }
 
-    private func resolvedZoomedFaceContext(for face: ReviewFace) -> (url: URL, faces: [ReviewFace], index: Int, existing: [String])? {
+    private func resolvedZoomedFaceContext(for face: ReviewFace) -> (url: URL, faces: [ReviewFace], index: Int)? {
         guard let photo = library.photoSets.first(where: { $0.id == review.focused }),
               let url = photo.preferredPreviewURL else {
             return nil
@@ -625,11 +656,7 @@ struct PeopleWorkspace: View {
         guard let index = faces.firstIndex(where: { $0.id == face.id }) else {
             return nil
         }
-        let existing = tags.assignedTags(for: photo.id)
-            .map(\.name)
-            .sorted()
-            .filter { $0.lowercased() != "team" }
-        return (url: url, faces: faces, index: index, existing: existing)
+        return (url: url, faces: faces, index: index)
     }
 
     private func chooseModelFolder() {

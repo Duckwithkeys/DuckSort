@@ -353,25 +353,15 @@ final class PeopleReview: ObservableObject {
         )
     }
 
-    func autocompleteNames(matching query: String, tags: TagStore, limit: Int = 5) -> [String] {
+    func autocompleteNames(matching query: String, limit: Int = 5) -> [String] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        return Self.matchingNames(confirmedPersonNames, query: query, limit: limit)
+    }
+
+    static func matchingNames(_ names: [String], query: String, limit: Int = 5) -> [String] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, limit > 0 else { return [] }
-        let peopleCategories = Set(tags.categories.filter { $0.name.lowercased() == "people" }.map(\.id))
-        var candidates: [String: String] = [:]
-        // Insert People tags first so existing tag casing wins on case-insensitive collisions.
-        for tag in tags.tags where peopleCategories.contains(tag.categoryID) && tag.name.lowercased() != "team" {
-            let name = tag.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { continue }
-            let key = name.lowercased()
-            if candidates[key] == nil { candidates[key] = name }
-        }
-        for raw in confirmed.values.sorted() {
-            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { continue }
-            let key = name.lowercased()
-            if candidates[key] == nil { candidates[key] = name }
-        }
-        let matches = candidates.values.filter { $0.localizedCaseInsensitiveContains(trimmed) }
+        let matches = names.filter { $0.localizedCaseInsensitiveContains(trimmed) }
         let sorted = matches.sorted { lhs, rhs in
             let lhsPrefix = lhs.range(of: trimmed, options: [.anchored, .caseInsensitive]) != nil
             let rhsPrefix = rhs.range(of: trimmed, options: [.anchored, .caseInsensitive]) != nil
@@ -644,14 +634,9 @@ final class PeopleReview: ObservableObject {
         photos.filter { matches(photoFilter, photoID: $0.id, groups: groups) }
     }
 
-    func people(in photos: [PhotoSet], tags: TagStore) -> [String: Set<UUID>] {
+    func people(in photos: [PhotoSet]) -> [String: Set<UUID>] {
         var groups: [String: Set<UUID>] = [:]
-        let categories = Set(tags.categories.filter { $0.name.lowercased() == "people" }.map(\.id))
         for photo in photos {
-            for tag in tags.assignedTags(for: photo.id)
-            where categories.contains(tag.categoryID) && tag.name.lowercased() != "team" {
-                groups[tag.name, default: []].insert(photo.id)
-            }
             for face in faces[photo.id] ?? [] {
                 if let name = confirmed[face.id] { groups[name, default: []].insert(photo.id) }
             }
@@ -693,6 +678,97 @@ final class PeopleReview: ObservableObject {
         setName(name, for: face)
     }
 
+    var confirmedPersonNames: [String] {
+        Set(confirmed.values).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func renameDestination(from oldName: String, to input: String) -> String {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Allow a case-only correction to the source. An exact target always wins.
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare(oldName) != .orderedSame else { return trimmed }
+        let matches = Set(confirmed.values.filter { $0.caseInsensitiveCompare(trimmed) == .orderedSame })
+        return matches.count == 1 ? matches.first ?? trimmed : trimmed
+    }
+
+    func confirmedFaceCount(for person: String, including other: String? = nil) -> (faces: Int, photos: Int) {
+        var faceCount = 0
+        var photoCount = 0
+        for detected in faces.values {
+            let matches = detected.reduce(into: 0) { count, face in
+                if let name = confirmed[face.id], name == person || name == other { count += 1 }
+            }
+            if matches > 0 {
+                faceCount += matches
+                photoCount += 1
+            }
+        }
+        return (faces: faceCount, photos: photoCount)
+    }
+
+    @discardableResult
+    func renamePerson(from oldName: String, to newName: String) -> Int {
+        let trimmed = renameDestination(from: oldName, to: newName)
+        guard !trimmed.isEmpty, trimmed != oldName else { return 0 }
+
+        var renamedCount = 0
+        var writeFailures = 0
+        var lastError: Error?
+        var indexDirty = false
+
+        for (photoID, detected) in faces {
+            let matching = detected.filter { confirmed[$0.id] == oldName }
+            guard !matching.isEmpty else { continue }
+
+            if let file = records[photoID] {
+                var updatedRecord = record(for: photoID, faces: detected)
+                for face in matching {
+                    updatedRecord.confirmed[face.id] = trimmed
+                }
+                do {
+                    try updatedRecord.write(to: file)
+                } catch {
+                    writeFailures += 1
+                    lastError = error
+                    AppLogger.vision.error("Failed to persist person rename for photo \(photoID): \(error.localizedDescription)")
+                    continue
+                }
+                if let source = sources[photoID], index[source] != file.lastPathComponent {
+                    index[source] = file.lastPathComponent
+                    indexDirty = true
+                }
+            }
+
+            for face in matching {
+                confirmed[face.id] = trimmed
+                references[face.id] = FaceReference(name: trimmed, embedding: face.embedding)
+            }
+            renamedCount += matching.count
+        }
+
+        if indexDirty, let indexURL {
+            do {
+                try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
+            } catch {
+                message = "Couldn’t update People index. " + error.localizedDescription
+                AppLogger.vision.error("Failed to update People index after rename: \(error.localizedDescription)")
+            }
+        }
+
+        if writeFailures > 0 {
+            let photoWord = writeFailures == 1 ? "photo" : "photos"
+            message = "Couldn’t update \(writeFailures) \(photoWord). " + (lastError?.localizedDescription ?? "")
+        }
+
+        if renamedCount > 0 {
+            edits.removeAll()
+            if photoFilter == .person(oldName), confirmedFaceCount(for: oldName).faces == 0 {
+                photoFilter = .person(trimmed)
+            }
+        }
+
+        return renamedCount
+    }
+
     private func setName(_ name: String, for face: ReviewFace) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         ignored.remove(face.id)
@@ -707,9 +783,12 @@ final class PeopleReview: ObservableObject {
     }
 
     private func record(for id: UUID, faces detected: [ReviewFace]) -> PhotoReview {
-        let ids = Set(detected.map(\.id))
-        return PhotoReview(faces: detected, confirmed: confirmed.filter { ids.contains($0.key) },
-                           ignored: ignored.intersection(ids), completed: completedPasses[id])
+        var record = PhotoReview(faces: detected, completed: completedPasses[id])
+        for face in detected {
+            record.confirmed[face.id] = confirmed[face.id]
+            if ignored.contains(face.id) { record.ignored.insert(face.id) }
+        }
+        return record
     }
 
     private func saveReview(of face: ReviewFace) {
@@ -916,7 +995,7 @@ final class PeopleReview: ObservableObject {
                         passRemaining -= 1
                         faces[photo.id] = merged
                         if focused == nil, case .person = photoFilter {
-                            // PeopleWorkspace selects the first TagStore-aware match via photos.first?.id.
+                            // PeopleWorkspace focuses the first photo with a confirmed face for this person.
                         } else if focused == nil && matches(photoFilter, photoID: photo.id, groups: [:]) {
                             focused = photo.id
                         }
