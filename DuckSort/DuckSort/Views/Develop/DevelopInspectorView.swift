@@ -701,21 +701,76 @@ struct DevelopInspectorView: View {
                 }
             }
 
-            // 14. Vignette (incl. Inverted Vignette when > 0)
+            // 14. Vignette (incl. Inverted Vignette when > 0 + full shape/rotation/center/highlights controls)
             PhotomatorCard(
                 title: adj.wrappedValue.vignetteExposure > 0 ? "Vignette (Inverted)" : "Vignette",
                 isEnabled: adj.vignetteEnabled,
-                isModified: adj.wrappedValue.vignetteExposure != 0,
+                isModified: adj.wrappedValue.vignetteExposure != 0 || adj.wrappedValue.vignetteRoundness != 0 || adj.wrappedValue.vignetteRotation != 0 || adj.wrappedValue.vignetteSize != 100 || adj.wrappedValue.vignetteCenterX != 50 || adj.wrappedValue.vignetteCenterY != 50 || adj.wrappedValue.vignetteHighlights != 0 || adj.wrappedValue.vignetteBlackPoint != 0 || adj.wrappedValue.vignetteSoftness != 60,
                 onReset: {
                     var a = adj.wrappedValue
-                    a.vignetteExposure = 0; a.vignetteBlackPoint = 0; a.vignetteSoftness = 60
+                    a.vignetteExposure = 0
+                    a.vignetteBlackPoint = 0
+                    a.vignetteSoftness = 60
+                    a.vignetteSize = 100
+                    a.vignetteRoundness = 0
+                    a.vignetteRotation = 0
+                    a.vignetteCenterX = 50
+                    a.vignetteCenterY = 50
+                    a.vignetteHighlights = 0
                     adj.wrappedValue = a
                 }
             ) {
                 VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Button {
+                            var a = adj.wrappedValue
+                            a.vignetteRoundness = 0
+                            adj.wrappedValue = a
+                        } label: {
+                            Text("Oval")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(abs(adj.wrappedValue.vignetteRoundness) < 5 ? Color.accentColor : Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            var a = adj.wrappedValue
+                            a.vignetteRoundness = 100
+                            adj.wrappedValue = a
+                        } label: {
+                            Text("Circle")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(adj.wrappedValue.vignetteRoundness >= 95 ? Color.accentColor : Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            viewModel.showVignetteOnCanvas.toggle()
+                        } label: {
+                            Image(systemName: viewModel.showVignetteOnCanvas ? "scope" : "plus.viewfinder")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(viewModel.showVignetteOnCanvas ? .black : .white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(viewModel.showVignetteOnCanvas ? Color.accentColor : Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show interactive Vignette position, size, and rotation handle on canvas")
+                    }
+
                     PhotomatorGradientSlider(title: "Exposure", value: adj.vignetteExposure, range: EditSliderRange.bipolar)
                     PhotomatorGradientSlider(title: "Black Point", value: adj.vignetteBlackPoint, range: EditSliderRange.unipolar)
                     PhotomatorGradientSlider(title: "Softness", value: adj.vignetteSoftness, range: EditSliderRange.unipolar, resetValue: 60)
+                    PhotomatorGradientSlider(title: "Size", value: adj.vignetteSize, range: EditSliderRange.vignetteSize, resetValue: 100)
+                    PhotomatorGradientSlider(title: "Roundness", value: adj.vignetteRoundness, range: EditSliderRange.bipolar, resetValue: 0)
+                    PhotomatorGradientSlider(title: "Rotation", value: adj.vignetteRotation, range: EditSliderRange.rotationDegrees, suffix: "°", resetValue: 0)
+                    PhotomatorGradientSlider(title: "Highlights", value: adj.vignetteHighlights, range: EditSliderRange.unipolar, resetValue: 0)
+                    PhotomatorGradientSlider(title: "Center X", value: adj.vignetteCenterX, range: EditSliderRange.unipolar, resetValue: 50)
+                    PhotomatorGradientSlider(title: "Center Y", value: adj.vignetteCenterY, range: EditSliderRange.unipolar, resetValue: 50)
                 }
             }
 

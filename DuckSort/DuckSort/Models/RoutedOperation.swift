@@ -8,6 +8,57 @@
 //
 
 import Foundation
+import UniformTypeIdentifiers
+
+enum ExportImageFormat: String, Codable, CaseIterable, Identifiable, Sendable {
+    case jpeg = "JPEG"
+    case heic = "HEIC"
+    case heif = "HEIF"
+    case png  = "PNG"
+    case tiff = "TIFF"
+
+    var id: String { rawValue }
+
+    var displayName: String { rawValue }
+
+    var fileExtension: String {
+        switch self {
+        case .jpeg: return "jpg"
+        case .heic: return "heic"
+        case .heif: return "heif"
+        case .png:  return "png"
+        case .tiff: return "tiff"
+        }
+    }
+
+    /// macOS ImageIO destination UTI. Note: `public.heif` is not writable directly
+    /// in CGImageDestination, so `.heif` encodes using `UTType.heic` with a `.heif` extension.
+    var utType: UTType {
+        switch self {
+        case .jpeg: return .jpeg
+        case .heic, .heif: return .heic
+        case .png:  return .png
+        case .tiff: return .tiff
+        }
+    }
+
+    var supportsQuality: Bool {
+        switch self {
+        case .jpeg, .heic, .heif: return true
+        case .png, .tiff:         return false
+        }
+    }
+
+    var defaultSubfolderName: String {
+        switch self {
+        case .jpeg: return "Edited JPEGs"
+        case .heic: return "Edited HEICs"
+        case .heif: return "Edited HEIFs"
+        case .png:  return "Edited PNGs"
+        case .tiff: return "Edited TIFFs"
+        }
+    }
+}
 
 enum RoutedOperation: String, CaseIterable, Identifiable, Sendable {
     case copyOriginals
@@ -60,6 +111,7 @@ struct RoutedPlan: Identifiable, Sendable {
     let photos: [RoutedPhoto]
     let embedMetadata: Bool
     let exportEditedJPEGs: Bool
+    let exportFormat: ExportImageFormat
     let jpegQuality: Double
     let jpegSubfolderName: String?
 
@@ -70,6 +122,7 @@ struct RoutedPlan: Identifiable, Sendable {
         photos: [RoutedPhoto],
         embedMetadata: Bool = false,
         exportEditedJPEGs: Bool = false,
+        exportFormat: ExportImageFormat = .jpeg,
         jpegQuality: Double = 0.92,
         jpegSubfolderName: String? = "Edited JPEGs"
     ) {
@@ -82,6 +135,7 @@ struct RoutedPlan: Identifiable, Sendable {
         self.photos = photos
         self.embedMetadata = operation == .copyOriginals && embedMetadata
         self.exportEditedJPEGs = exportEditedJPEGs
+        self.exportFormat = exportFormat
         self.jpegQuality = jpegQuality
         self.jpegSubfolderName = jpegSubfolderName
     }

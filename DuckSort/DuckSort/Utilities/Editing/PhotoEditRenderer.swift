@@ -348,15 +348,41 @@ actor PhotoEditRenderer {
         return CIColorKernel(source: source)
     }()
 
-    private static let vignetteBlendKernel: CIColorKernel? = {
+    private static let vignetteParametricKernel: CIColorKernel? = {
         let source = """
-        kernel vec4 vignetteEffect(__sample s, __sample maskSample, float strength, float blackPoint) {
-            float m = clamp(maskSample.r, 0.0, 1.0);
+        kernel vec4 vignetteParametric(
+            __sample s,
+            vec4 extentRect,
+            vec4 shapeParams,
+            vec4 effectParams,
+            vec2 centerNorm
+        ) {
             vec3 c = clamp(s.rgb, 0.0, 1.0);
+            vec2 center = vec2(
+                extentRect.x + centerNorm.x * extentRect.z,
+                extentRect.y + centerNorm.y * extentRect.w
+            );
+            vec2 d = destCoord() - center;
+            vec2 rot = vec2(
+                d.x * shapeParams.z - d.y * shapeParams.w,
+                d.x * shapeParams.w + d.y * shapeParams.z
+            );
+            float dist = length(vec2(
+                rot.x / max(shapeParams.x, 1.0),
+                rot.y / max(shapeParams.y, 1.0)
+            ));
+            float soft = max(0.04, effectParams.z);
+            float inner = max(0.05, 0.85 - soft * 0.72);
+            float outer = inner + max(0.08, soft * 1.05);
+            float m = smoothstep(inner, outer, dist);
+            float strength = effectParams.x;
             if (strength < 0.0) {
-                float factor = max(1.0 + strength * 0.78 * m, 0.02);
+                float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                float hiProtect = 1.0 - effectParams.w * smoothstep(0.55, 0.98, L) * 0.85;
+                float effM = m * hiProtect;
+                float factor = max(1.0 + strength * 0.82 * effM, 0.02);
                 c *= factor;
-                c = max(c - vec3(blackPoint * 0.18 * m * abs(strength)), vec3(0.0));
+                c = max(c - vec3(effectParams.y * 0.18 * effM * abs(strength)), vec3(0.0));
             } else if (strength > 0.0) {
                 float lift = strength * 0.85 * m;
                 c = c + (vec3(1.0) - c) * (lift * 0.78);
@@ -366,6 +392,58 @@ actor PhotoEditRenderer {
         """
         return CIColorKernel(source: source)
     }()
+
+    nonisolated static func vignetteRadii(
+        width: CGFloat,
+        height: CGFloat,
+        size: Double,
+        roundness: Double
+    ) -> (rx: CGFloat, ry: CGFloat) {
+        let baseRx = max(width, 1) * 0.5
+        let baseRy = max(height, 1) * 0.5
+        let circleR = min(width, height) * 0.5
+        var rx: CGFloat
+        var ry: CGFloat
+        if roundness >= 0 {
+            let t = CGFloat(min(max(roundness / 100.0, 0), 1))
+            rx = baseRx + (circleR - baseRx) * t
+            ry = baseRy + (circleR - baseRy) * t
+        } else {
+            let t = CGFloat(min(max(-roundness / 100.0, 0), 1))
+            rx = baseRx * (1.0 + 0.55 * t)
+            ry = baseRy * (1.0 - 0.55 * t)
+        }
+        let scale = CGFloat(max(0.1, size / 100.0))
+        return (max(1.0, rx * scale), max(1.0, ry * scale))
+    }
+
+    nonisolated static func interpolatedBrushPoints(
+        from points: [NormalizedPoint],
+        spacing: Double
+    ) -> [NormalizedPoint] {
+        guard let first = points.first else { return [] }
+        guard points.count > 1 else { return [first] }
+        let step = max(0.002, spacing)
+        var result: [NormalizedPoint] = [first]
+        result.reserveCapacity(points.count * 3)
+        for i in 1..<points.count {
+            let a = points[i - 1]
+            let b = points[i]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let dist = hypot(dx, dy)
+            if dist > step {
+                let count = Int(ceil(dist / step))
+                for k in 1...count {
+                    let t = Double(k) / Double(count)
+                    result.append(NormalizedPoint(x: a.x + dx * t, y: a.y + dy * t))
+                }
+            } else {
+                result.append(b)
+            }
+        }
+        return result
+    }
 
     private static let bwMixerKernel: CIColorKernel? = {
         let source = """
@@ -716,6 +794,24 @@ actor PhotoEditRenderer {
         quality: Double = 0.92,
         tagNames: Set<String> = []
     ) throws -> Int {
+        try renderToFile(
+            sourceURL: sourceURL,
+            recipe: recipe,
+            destinationURL: destinationURL,
+            format: .jpeg,
+            quality: quality,
+            tagNames: tagNames
+        )
+    }
+
+    func renderToFile(
+        sourceURL: URL,
+        recipe: PhotoEditRecipe,
+        destinationURL: URL,
+        format: ExportImageFormat = .jpeg,
+        quality: Double = 0.92,
+        tagNames: Set<String> = []
+    ) throws -> Int {
         let clamped = recipe.clamped()
         guard let base = loadSourceImage(url: sourceURL, maxDimension: nil, hdrEnabled: clamped.hdrEnabled) else {
             throw PhotoEditRenderError.unreadableSource(sourceURL.lastPathComponent)
@@ -723,18 +819,21 @@ actor PhotoEditRenderer {
         let masks = resolveMasks(for: base, sourceURL: sourceURL, layers: clamped.masks, cacheKeyPrefix: "export")
         let output = apply(clamped, to: base, masks: masks)
         let extent = output.extent.integral
+        let pixelFormat: CIFormat = (format == .tiff) ? .RGBA16 : .RGBA8
         guard extent.width > 0, extent.height > 0,
-              let cgImage = ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: outputColorSpace) else {
+              let cgImage = ciContext.createCGImage(output, from: extent, format: pixelFormat, colorSpace: outputColorSpace) else {
             throw PhotoEditRenderError.renderFailed(sourceURL.lastPathComponent)
         }
 
         var properties: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: min(max(quality, 0.1), 1.0),
             kCGImagePropertyOrientation: 1
         ]
+        if format.supportsQuality {
+            properties[kCGImageDestinationLossyCompressionQuality] = min(max(quality, 0.1), 1.0)
+        }
         if let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
            let srcProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
-            for (k, v) in srcProps where k != kCGImagePropertyOrientation && k != kCGImagePropertyPixelWidth && k != kCGImagePropertyPixelHeight {
+            for (k, v) in srcProps where k != kCGImagePropertyOrientation && k != kCGImagePropertyPixelWidth && k != kCGImagePropertyPixelHeight && k != kCGImagePropertyDepth {
                 properties[k] = v
             }
         }
@@ -752,7 +851,7 @@ actor PhotoEditRenderer {
         let tempURL = destDir.appendingPathComponent(".\(destinationURL.lastPathComponent).tmp-\(UUID().uuidString)")
         guard let destination = CGImageDestinationCreateWithURL(
             tempURL as CFURL,
-            UTType.jpeg.identifier as CFString,
+            format.utType.identifier as CFString,
             1,
             nil
         ) else {
@@ -1254,25 +1353,33 @@ actor PhotoEditRenderer {
             if let out = sh.outputImage { img = clamp01(out) }
         }
 
-        // 17. Vignette (-100 dark ... +100 inverted bright vignette)
-        if adj.vignetteEnabled && adj.vignetteExposure != 0 {
+        // 17. Vignette (-100 dark ... +100 inverted bright vignette, parametric shape/rotation/center/highlights)
+        if adj.vignetteEnabled && adj.vignetteExposure != 0, let kernel = Self.vignetteParametricKernel {
             let extent = img.extent
-            let center = CGPoint(x: extent.midX, y: extent.midY)
-            let maxR = hypot(extent.width, extent.height) * 0.5
-            let softness = max(0.08, adj.vignetteSoftness / 100.0)
-            let innerR = maxR * max(0.15, 0.72 - softness * 0.42)
-            let grad = CIFilter.radialGradient()
-            grad.center = center
-            grad.radius0 = Float(innerR)
-            grad.radius1 = Float(maxR * (0.95 + softness * 0.18))
-            grad.color0 = CIColor(red: 0, green: 0, blue: 0, alpha: 1)
-            grad.color1 = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
-            if let mask = grad.outputImage?.cropped(to: extent),
-               let kernel = Self.vignetteBlendKernel,
-               let out = kernel.apply(
-                   extent: extent,
-                   arguments: [img, mask, Float(adj.vignetteExposure / 100.0), Float(adj.vignetteBlackPoint / 100.0)]
-               ) {
+            let (rx, ry) = Self.vignetteRadii(
+                width: extent.width,
+                height: extent.height,
+                size: adj.vignetteSize,
+                roundness: adj.vignetteRoundness
+            )
+            // Positive rotation turns clockwise on screen; CoreImage y-up flips sign.
+            let rotRad = adj.vignetteRotation * .pi / 180.0
+            let extentVec = CIVector(x: extent.minX, y: extent.minY, z: extent.width, w: extent.height)
+            let shapeVec = CIVector(x: rx, y: ry, z: CGFloat(cos(rotRad)), w: CGFloat(sin(rotRad)))
+            let effectVec = CIVector(
+                x: adj.vignetteExposure / 100.0,
+                y: adj.vignetteBlackPoint / 100.0,
+                z: adj.vignetteSoftness / 100.0,
+                w: adj.vignetteHighlights / 100.0
+            )
+            let centerVec = CIVector(
+                x: adj.vignetteCenterX / 100.0,
+                y: 1.0 - (adj.vignetteCenterY / 100.0)
+            )
+            if let out = kernel.apply(
+                extent: extent,
+                arguments: [img, extentVec, shapeVec, effectVec, centerVec]
+            ) {
                 img = out
             }
         }
@@ -1659,7 +1766,9 @@ actor PhotoEditRenderer {
             ] as CFArray
             let locations: [CGFloat] = [innerFrac, 1.0]
             guard let grad = CGGradient(colorsSpace: cs, colors: colors, locations: locations) else { continue }
-            for pt in stroke.points {
+            let spacing = max(0.002, stroke.radius * 0.22)
+            let smoothPoints = Self.interpolatedBrushPoints(from: stroke.points, spacing: spacing)
+            for pt in smoothPoints {
                 let cx = CGFloat(pt.x) * CGFloat(w)
                 // CoreGraphics context y=0 is bottom, normalized points use top-left y=0
                 let cy = (1.0 - CGFloat(pt.y)) * CGFloat(h)

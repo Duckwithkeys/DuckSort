@@ -13,16 +13,87 @@ import SwiftUI
 import ImageIO
 
 final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
+    static let minZoom: CGFloat = 0.5
+    static let maxZoom: CGFloat = 8.0
+
     @Published var zoomScale: CGFloat = 1.0
     @Published var currentAmount: CGFloat = 0.0
     @Published var panOffset: CGSize = .zero
     @Published var accumulatedPan: CGSize = .zero
+
+    static func clampedZoom(_ value: CGFloat) -> CGFloat {
+        max(minZoom, min(maxZoom, value))
+    }
+
+    static func clampedPanOffset(
+        _ offset: CGSize,
+        fittedSize: CGSize,
+        viewportSize: CGSize,
+        zoom: CGFloat
+    ) -> CGSize {
+        let maxX = max(0, (fittedSize.width * zoom - viewportSize.width) * 0.5 + 48)
+        let maxY = max(0, (fittedSize.height * zoom - viewportSize.height) * 0.5 + 48)
+        if zoom <= 1.0 { return .zero }
+        return CGSize(
+            width: min(max(offset.width, -maxX), maxX),
+            height: min(max(offset.height, -maxY), maxY)
+        )
+    }
+
+    var effectiveZoom: CGFloat {
+        Self.clampedZoom(zoomScale + currentAmount)
+    }
 
     func reset() {
         zoomScale = 1.0
         currentAmount = 0.0
         panOffset = .zero
         accumulatedPan = .zero
+    }
+
+    func zoomToFit() {
+        reset()
+    }
+
+    func zoomIn() {
+        let next = Self.clampedZoom(zoomScale * 1.25)
+        zoomScale = next
+        currentAmount = 0
+        if next <= 1.0 {
+            panOffset = .zero
+            accumulatedPan = .zero
+        }
+    }
+
+    func zoomOut() {
+        let next = Self.clampedZoom(zoomScale / 1.25)
+        zoomScale = next
+        currentAmount = 0
+        if next <= 1.0 {
+            panOffset = .zero
+            accumulatedPan = .zero
+        }
+    }
+
+    func toggleFitOrZoom() {
+        if zoomScale > 1.05 {
+            reset()
+        } else {
+            zoomScale = 2.0
+            currentAmount = 0
+            panOffset = .zero
+            accumulatedPan = .zero
+        }
+    }
+
+    func setZoom(_ value: CGFloat) {
+        let next = Self.clampedZoom(value)
+        zoomScale = next
+        currentAmount = 0
+        if next <= 1.0 {
+            panOffset = .zero
+            accumulatedPan = .zero
+        }
     }
 }
 
@@ -38,8 +109,30 @@ struct LargeImagePane: View {
     @State private var editedPreview: NSImage? = nil
     @State private var editedPreviewPhotoID: UUID? = nil
 
-    private let minZoom: CGFloat = 0.5
-    private let maxZoom: CGFloat = 5.0
+    private var hasInteractiveOverlayTool: Bool {
+        guard let vm = viewModel,
+              vm.isInspectorOpen,
+              vm.viewerInspectorTab == .adjust else { return false }
+        if vm.developToolMode == .crop { return true }
+        if vm.isEyedropperActive { return true }
+        if vm.showVignetteOnCanvas {
+            let activeAdj = vm.selectedMaskLayer?.adjustments ?? vm.activeEditRecipe.base
+            if activeAdj.vignetteEnabled { return true }
+        }
+        if let kind = vm.selectedMaskLayer?.kind {
+            if kind == .brush || kind == .linearGradient || kind == .radialGradient { return true }
+        }
+        return false
+    }
+
+    private func fittedSize(for imageSize: CGSize, in containerSize: CGSize) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
+            return containerSize
+        }
+        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
 
     var body: some View {
         ErrorBoundaryView(errorMessage: imageLoader.loadError, retryAction: {
@@ -52,8 +145,9 @@ struct LargeImagePane: View {
                     .ignoresSafeArea()
 
                 let isCropMode = (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
+                let preferRAW = (viewModel?.preferRAWPreviewInViewer == true && photoSet.hasRAWAndJPEG && !showOriginal)
                 let activeEditImage: NSImage? = {
-                    guard let recipe = editRecipe, (!recipe.isIdentity || isCropMode), !showOriginal,
+                    guard let recipe = editRecipe, (!recipe.isIdentity || isCropMode || preferRAW), !showOriginal,
                           editedPreviewPhotoID == photoSet.id else { return nil }
                     return editedPreview
                 }()
@@ -64,86 +158,151 @@ struct LargeImagePane: View {
                     ThumbnailCache.global.anyCachedImage(for: $0)
                 }
 
-                if highResImage != nil || lowResImage != nil {
+                if let activeImg = highResImage ?? lowResImage {
                     GeometryReader { geometry in
+                        let fitSize = fittedSize(for: activeImg.size, in: geometry.size)
+                        let effZoom = zoomState.effectiveZoom
+                        let clampedPan = SynchronizedZoomState.clampedPanOffset(
+                            zoomState.panOffset,
+                            fittedSize: fitSize,
+                            viewportSize: geometry.size,
+                            zoom: effZoom
+                        )
+
                         ZStack {
                             Color.clear
-                            
-                            if let lowRes = lowResImage, highResImage == nil {
-                                Image(nsImage: lowRes)
-                                    .resizable()
-                                    .interpolation(.medium)
-                                    .scaledToFit()
-                                    .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
-                                    .offset(zoomState.panOffset)
-                                    .opacity(0.9)
-                                    .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                            }
-                            
-                            if let highRes = highResImage {
-                                Image(nsImage: highRes)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .scaledToFit()
-                                    .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
-                                    .offset(zoomState.panOffset)
-                                    .transition(.opacity)
-                                    .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                            }
 
-                            if let vm = viewModel,
-                               vm.viewerInspectorTab == .adjust,
-                               vm.isInspectorOpen,
-                               let activeImg = highResImage ?? lowResImage {
-                                DevelopCanvasOverlay(
-                                    viewModel: vm,
-                                    photo: photoSet,
-                                    imageSize: activeImg.size
-                                )
+                            // Unified image + Develop overlay container so zoom & pan ALWAYS keep them 1:1 aligned.
+                            ZStack {
+                                if let lowRes = lowResImage, highResImage == nil {
+                                    Image(nsImage: lowRes)
+                                        .resizable()
+                                        .interpolation(.medium)
+                                        .frame(width: fitSize.width, height: fitSize.height)
+                                        .opacity(0.9)
+                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                }
+
+                                if let highRes = highResImage {
+                                    Image(nsImage: highRes)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .frame(width: fitSize.width, height: fitSize.height)
+                                        .transition(.opacity)
+                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                }
+
+                                if let vm = viewModel,
+                                   vm.viewerInspectorTab == .adjust,
+                                   vm.isInspectorOpen {
+                                    DevelopCanvasOverlay(
+                                        viewModel: vm,
+                                        photo: photoSet,
+                                        imageSize: activeImg.size,
+                                        zoomScale: effZoom
+                                    )
+                                    .frame(width: fitSize.width, height: fitSize.height)
+                                }
                             }
+                            .frame(width: fitSize.width, height: fitSize.height)
+                            .scaleEffect(effZoom)
+                            .offset(clampedPan)
+
+                            // Scroll-wheel pan (when zoomed) and ⌘/⌥-scroll zoom (always works even during Brush/Crop)
+                            ViewerScrollEventView(
+                                onPan: { deltaX, deltaY in
+                                    guard zoomState.zoomScale > 1.0 else { return }
+                                    let next = CGSize(
+                                        width: zoomState.panOffset.width + deltaX,
+                                        height: zoomState.panOffset.height + deltaY
+                                    )
+                                    let bounded = SynchronizedZoomState.clampedPanOffset(
+                                        next,
+                                        fittedSize: fitSize,
+                                        viewportSize: geometry.size,
+                                        zoom: zoomState.zoomScale
+                                    )
+                                    zoomState.panOffset = bounded
+                                    zoomState.accumulatedPan = bounded
+                                },
+                                onZoom: { delta in
+                                    let factor = exp(delta * 0.03)
+                                    let next = SynchronizedZoomState.clampedZoom(zoomState.zoomScale * factor)
+                                    zoomState.zoomScale = next
+                                    zoomState.currentAmount = 0
+                                    if next <= 1.0 {
+                                        zoomState.panOffset = .zero
+                                        zoomState.accumulatedPan = .zero
+                                    } else {
+                                        let bounded = SynchronizedZoomState.clampedPanOffset(
+                                            zoomState.panOffset,
+                                            fittedSize: fitSize,
+                                            viewportSize: geometry.size,
+                                            zoom: next
+                                        )
+                                        zoomState.panOffset = bounded
+                                        zoomState.accumulatedPan = bounded
+                                    }
+                                }
+                            )
+                            .allowsHitTesting(false)
                         }
                         .frame(width: geometry.size.width, height: geometry.size.height)
+                        .contentShape(Rectangle())
                         .gesture(
                             MagnificationGesture()
                                 .onChanged { value in
                                     zoomState.currentAmount = value - 1.0
                                 }
-                                .onEnded { value in
-                                    zoomState.zoomScale = clamp(zoomState.zoomScale + zoomState.currentAmount)
+                                .onEnded { _ in
+                                    let next = SynchronizedZoomState.clampedZoom(zoomState.zoomScale + zoomState.currentAmount)
+                                    zoomState.zoomScale = next
                                     zoomState.currentAmount = 0
+                                    if next <= 1.0 {
+                                        zoomState.panOffset = .zero
+                                        zoomState.accumulatedPan = .zero
+                                    } else {
+                                        let bounded = SynchronizedZoomState.clampedPanOffset(
+                                            zoomState.panOffset,
+                                            fittedSize: fitSize,
+                                            viewportSize: geometry.size,
+                                            zoom: next
+                                        )
+                                        zoomState.panOffset = bounded
+                                        zoomState.accumulatedPan = bounded
+                                    }
                                 }
-                                .simultaneously(
-                                    with: DragGesture(minimumDistance: 4)
-                                        .onChanged { value in
-                                            if (zoomState.zoomScale + zoomState.currentAmount) > 1.0 {
-                                                zoomState.panOffset = CGSize(
-                                                    width: zoomState.accumulatedPan.width + value.translation.width,
-                                                    height: zoomState.accumulatedPan.height + value.translation.height
-                                                )
-                                            }
-                                        }
-                                        .onEnded { _ in
-                                            zoomState.accumulatedPan = zoomState.panOffset
-                                        }
-                                )
                         )
-                        .onTapGesture(count: 2) {
-                            withAnimation(.spring()) {
-                                if zoomState.zoomScale > 1.0 {
-                                    zoomState.zoomScale = 1.0
-                                    zoomState.panOffset = .zero
-                                    zoomState.accumulatedPan = .zero
-                                } else if let nsImage = highResImage ?? lowResImage {
-                                    let fitScale = min(
-                                        geometry.size.width / nsImage.size.width,
-                                        geometry.size.height / nsImage.size.height
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 4)
+                                .onChanged { value in
+                                    guard !hasInteractiveOverlayTool,
+                                          (zoomState.zoomScale + zoomState.currentAmount) > 1.0 else { return }
+                                    let next = CGSize(
+                                        width: zoomState.accumulatedPan.width + value.translation.width,
+                                        height: zoomState.accumulatedPan.height + value.translation.height
                                     )
-                                    zoomState.zoomScale = max(fitScale * 2.0, 1.5)
-                                    zoomState.panOffset = .zero
-                                    zoomState.accumulatedPan = .zero
+                                    zoomState.panOffset = SynchronizedZoomState.clampedPanOffset(
+                                        next,
+                                        fittedSize: fitSize,
+                                        viewportSize: geometry.size,
+                                        zoom: zoomState.effectiveZoom
+                                    )
                                 }
-                            }
-                        }
+                                .onEnded { _ in
+                                    guard !hasInteractiveOverlayTool else { return }
+                                    zoomState.accumulatedPan = zoomState.panOffset
+                                }
+                        )
+                        .simultaneousGesture(
+                            TapGesture(count: 2)
+                                .onEnded {
+                                    guard !hasInteractiveOverlayTool else { return }
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                        zoomState.toggleFitOrZoom()
+                                    }
+                                }
+                        )
                         .contextMenu {
                             PhotoPeopleActions(photoID: photoSet.id)
                             Divider()
@@ -182,12 +341,25 @@ struct LargeImagePane: View {
             version: editVersion,
             showOriginal: showOriginal,
             hasRecipe: (editRecipe?.isIdentity == false),
-            isCropMode: (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
+            isCropMode: (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust),
+            preferRAW: (viewModel?.preferRAWPreviewInViewer == true)
         )) {
             let isCropMode = (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
             let hasRecipe = (editRecipe?.isIdentity == false)
+            let preferRAW = (viewModel?.preferRAWPreviewInViewer == true && photoSet.hasRAWAndJPEG)
             let needsUncroppedRender = isCropMode && editRecipe != nil && !(editRecipe?.cropRect.isFull ?? true)
-            guard let recipe = editRecipe, (hasRecipe || needsUncroppedRender), !showOriginal,
+            let shouldRenderFromMaster = (hasRecipe || needsUncroppedRender || preferRAW) && !showOriginal
+
+            if let vm = viewModel {
+                let resolved = photoSet.activeViewerSource(
+                    isRenderingDevelopEdit: (hasRecipe || needsUncroppedRender) && !showOriginal,
+                    preferRAWPreview: preferRAW && !showOriginal
+                )
+                vm.activeViewerSourceKind = resolved.kind
+                vm.activeViewerSourceFilename = resolved.url?.lastPathComponent ?? ""
+            }
+
+            guard shouldRenderFromMaster,
                   let sourceURL = photoSet.preferredEditMasterURL ?? photoSet.preferredPreviewURL else {
                 editedPreview = nil
                 editedPreviewPhotoID = nil
@@ -204,9 +376,10 @@ struct LargeImagePane: View {
                 return
             }
             let targetPhotoID = photoSet.id
+            let recipeToRender = editRecipe ?? .identity
             if let cg = await PhotoEditRenderer.shared.renderPreview(
                 sourceURL: sourceURL,
-                recipe: recipe,
+                recipe: recipeToRender,
                 maxDimension: 1800,
                 skipCropRect: isCropMode
             ), !Task.isCancelled {
@@ -228,11 +401,73 @@ struct LargeImagePane: View {
         let showOriginal: Bool
         let hasRecipe: Bool
         let isCropMode: Bool
+        let preferRAW: Bool
+    }
+}
+
+private struct ViewerScrollEventView: NSViewRepresentable {
+    var onPan: (CGFloat, CGFloat) -> Void
+    var onZoom: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ScrollMonitorView {
+        let view = ScrollMonitorView()
+        view.onPan = onPan
+        view.onZoom = onZoom
+        return view
     }
 
-    @MainActor
-    func clamp(_ value: CGFloat) -> CGFloat {
-        max(minZoom, min(maxZoom, value))
+    func updateNSView(_ nsView: ScrollMonitorView, context: Context) {
+        nsView.onPan = onPan
+        nsView.onZoom = onZoom
+    }
+
+    static func dismantleNSView(_ nsView: ScrollMonitorView, coordinator: ()) {
+        nsView.stopMonitoring()
+    }
+
+    final class ScrollMonitorView: NSView {
+        var onPan: ((CGFloat, CGFloat) -> Void)?
+        var onZoom: ((CGFloat) -> Void)?
+        nonisolated(unsafe) private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                startMonitoring()
+            } else {
+                stopMonitoring()
+            }
+        }
+
+        private func startMonitoring() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let win = self.window, event.window === win else { return event }
+                let localPt = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(localPt) else { return event }
+                if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.option) {
+                    let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.deltaY * 10
+                    if abs(delta) > 0.01 {
+                        self.onZoom?(delta)
+                        return nil
+                    }
+                } else if event.hasPreciseScrollingDeltas {
+                    self.onPan?(event.scrollingDeltaX, event.scrollingDeltaY)
+                }
+                return event
+            }
+        }
+
+        nonisolated func stopMonitoring() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            stopMonitoring()
+        }
     }
 }
 

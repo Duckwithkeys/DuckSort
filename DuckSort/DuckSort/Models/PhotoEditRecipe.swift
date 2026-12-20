@@ -28,6 +28,10 @@ enum EditSliderRange {
     static let bipolar: ClosedRange<Double> = -100...100
     /// Unipolar adjustments (fade, grain intensity, sharpen, softness, opacity, intensity) are capped at 0...100%.
     static let unipolar: ClosedRange<Double> = 0...100
+    /// Vignette size scale (10% tight spotlight ... 150% wide edge wash).
+    static let vignetteSize: ClosedRange<Double> = 10...150
+    /// Vignette rotation angle in degrees.
+    static let rotationDegrees: ClosedRange<Double> = -180...180
     /// Straighten angle in degrees.
     static let straighten: ClosedRange<Double> = -45...45
 
@@ -612,6 +616,12 @@ struct AdjustmentSet: Codable, Hashable, Sendable {
     var vignetteExposure: Double = 0   // -100...100
     var vignetteBlackPoint: Double = 0 // 0...100
     var vignetteSoftness: Double = 60  // 0...100
+    var vignetteSize: Double = 100     // 10...150
+    var vignetteRoundness: Double = 0  // -100 (elongated ellipse)...0 (image oval)...+100 (perfect circle)
+    var vignetteRotation: Double = 0   // -180...180 degrees
+    var vignetteCenterX: Double = 50   // 0...100
+    var vignetteCenterY: Double = 50   // 0...100
+    var vignetteHighlights: Double = 0 // 0...100 (protects bright corners from darkening)
 
     // Sharpen
     var sharpenEnabled: Bool = false
@@ -628,6 +638,89 @@ struct AdjustmentSet: Codable, Hashable, Sendable {
 
     // Overall Layer Adjustment Blend Intensity (0...100)
     var intensity: Double = 100
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        whiteBalanceEnabled = try c.decodeIfPresent(Bool.self, forKey: .whiteBalanceEnabled) ?? true
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+
+        basicEnabled = try c.decodeIfPresent(Bool.self, forKey: .basicEnabled) ?? true
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        highlights = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? 0
+        shadows = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? 0
+        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
+        blackPoint = try c.decodeIfPresent(Double.self, forKey: .blackPoint) ?? 0
+        whites = try c.decodeIfPresent(Double.self, forKey: .whites) ?? 0
+        texture = try c.decodeIfPresent(Double.self, forKey: .texture) ?? 0
+        clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? 0
+
+        selectiveClarityEnabled = try c.decodeIfPresent(Bool.self, forKey: .selectiveClarityEnabled) ?? false
+        clarityShadows = try c.decodeIfPresent(Double.self, forKey: .clarityShadows) ?? 0
+        clarityMidtones = try c.decodeIfPresent(Double.self, forKey: .clarityMidtones) ?? 0
+        clarityHighlights = try c.decodeIfPresent(Double.self, forKey: .clarityHighlights) ?? 0
+
+        hueSaturationEnabled = try c.decodeIfPresent(Bool.self, forKey: .hueSaturationEnabled) ?? true
+        hue = try c.decodeIfPresent(Double.self, forKey: .hue) ?? 0
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 0
+        vibrance = try c.decodeIfPresent(Double.self, forKey: .vibrance) ?? 0
+
+        selectiveColorEnabled = try c.decodeIfPresent(Bool.self, forKey: .selectiveColorEnabled) ?? true
+        selectiveColor = try c.decodeIfPresent(SelectiveColorSettings.self, forKey: .selectiveColor) ?? SelectiveColorSettings()
+
+        colorBalanceEnabled = try c.decodeIfPresent(Bool.self, forKey: .colorBalanceEnabled) ?? false
+        colorBalance = try c.decodeIfPresent(ColorBalanceSettings.self, forKey: .colorBalance) ?? ColorBalanceSettings()
+
+        levelsEnabled = try c.decodeIfPresent(Bool.self, forKey: .levelsEnabled) ?? false
+        levels = try c.decodeIfPresent(LevelsSettings.self, forKey: .levels) ?? LevelsSettings()
+
+        curvesEnabled = try c.decodeIfPresent(Bool.self, forKey: .curvesEnabled) ?? false
+        curves = try c.decodeIfPresent(CurvesSettings.self, forKey: .curves) ?? CurvesSettings()
+
+        replaceColor = try c.decodeIfPresent(ReplaceColorSettings.self, forKey: .replaceColor) ?? ReplaceColorSettings()
+
+        fadeEnabled = try c.decodeIfPresent(Bool.self, forKey: .fadeEnabled) ?? false
+        fadeBlacks = try c.decodeIfPresent(Double.self, forKey: .fadeBlacks) ?? 0
+        fadeWhites = try c.decodeIfPresent(Double.self, forKey: .fadeWhites) ?? 0
+
+        blackAndWhite = try c.decodeIfPresent(BlackAndWhiteSettings.self, forKey: .blackAndWhite) ?? BlackAndWhiteSettings()
+
+        monochromeEnabled = try c.decodeIfPresent(Bool.self, forKey: .monochromeEnabled) ?? false
+        monochromeHue = try c.decodeIfPresent(Double.self, forKey: .monochromeHue) ?? 38
+        monochromeIntensity = try c.decodeIfPresent(Double.self, forKey: .monochromeIntensity) ?? 0
+
+        channelMixerEnabled = try c.decodeIfPresent(Bool.self, forKey: .channelMixerEnabled) ?? false
+        channelMixer = try c.decodeIfPresent(ChannelMixerSettings.self, forKey: .channelMixer) ?? ChannelMixerSettings()
+
+        lutEnabled = try c.decodeIfPresent(Bool.self, forKey: .lutEnabled) ?? false
+        lutPath = try c.decodeIfPresent(String.self, forKey: .lutPath)
+        lutIntensity = try c.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? 100
+
+        vignetteEnabled = try c.decodeIfPresent(Bool.self, forKey: .vignetteEnabled) ?? false
+        vignetteExposure = try c.decodeIfPresent(Double.self, forKey: .vignetteExposure) ?? 0
+        vignetteBlackPoint = try c.decodeIfPresent(Double.self, forKey: .vignetteBlackPoint) ?? 0
+        vignetteSoftness = try c.decodeIfPresent(Double.self, forKey: .vignetteSoftness) ?? 60
+        vignetteSize = try c.decodeIfPresent(Double.self, forKey: .vignetteSize) ?? 100
+        vignetteRoundness = try c.decodeIfPresent(Double.self, forKey: .vignetteRoundness) ?? 0
+        vignetteRotation = try c.decodeIfPresent(Double.self, forKey: .vignetteRotation) ?? 0
+        vignetteCenterX = try c.decodeIfPresent(Double.self, forKey: .vignetteCenterX) ?? 50
+        vignetteCenterY = try c.decodeIfPresent(Double.self, forKey: .vignetteCenterY) ?? 50
+        vignetteHighlights = try c.decodeIfPresent(Double.self, forKey: .vignetteHighlights) ?? 0
+
+        sharpenEnabled = try c.decodeIfPresent(Bool.self, forKey: .sharpenEnabled) ?? false
+        sharpenIntensity = try c.decodeIfPresent(Double.self, forKey: .sharpenIntensity) ?? 0
+        sharpenRadius = try c.decodeIfPresent(Double.self, forKey: .sharpenRadius) ?? 1.4
+
+        grainEnabled = try c.decodeIfPresent(Bool.self, forKey: .grainEnabled) ?? false
+        grainSize = try c.decodeIfPresent(Double.self, forKey: .grainSize) ?? 50
+        grainIntensity = try c.decodeIfPresent(Double.self, forKey: .grainIntensity) ?? 0
+
+        invertColors = try c.decodeIfPresent(Bool.self, forKey: .invertColors) ?? false
+        intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 100
+    }
 
     var isIdentity: Bool {
         if intensity == 0 { return true }
@@ -696,6 +789,12 @@ struct AdjustmentSet: Codable, Hashable, Sendable {
         vignetteExposure = EditSliderRange.clamp(vignetteExposure, to: EditSliderRange.bipolar)
         vignetteBlackPoint = EditSliderRange.clamp(vignetteBlackPoint, to: EditSliderRange.unipolar)
         vignetteSoftness = EditSliderRange.clamp(vignetteSoftness, to: EditSliderRange.unipolar)
+        vignetteSize = EditSliderRange.clamp(vignetteSize, to: EditSliderRange.vignetteSize)
+        vignetteRoundness = EditSliderRange.clamp(vignetteRoundness, to: EditSliderRange.bipolar)
+        vignetteRotation = EditSliderRange.clamp(vignetteRotation, to: EditSliderRange.rotationDegrees)
+        vignetteCenterX = EditSliderRange.clamp(vignetteCenterX, to: EditSliderRange.unipolar)
+        vignetteCenterY = EditSliderRange.clamp(vignetteCenterY, to: EditSliderRange.unipolar)
+        vignetteHighlights = EditSliderRange.clamp(vignetteHighlights, to: EditSliderRange.unipolar)
 
         sharpenIntensity = EditSliderRange.clamp(sharpenIntensity, to: EditSliderRange.unipolar)
         sharpenRadius = min(max(sharpenRadius, 0.5), 4.0)

@@ -171,6 +171,10 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var copiedEditRecipe: PhotoEditRecipe? = nil
     @Published var editVersionByPhotoID: [UUID: Int] = [:]
     @Published var focusedPreviewAspectRatio: Double = 1.5
+    @Published var showVignetteOnCanvas: Bool = false
+    @Published var preferRAWPreviewInViewer: Bool = false
+    @Published var activeViewerSourceKind: ActiveViewerSourceKind = .jpeg
+    @Published var activeViewerSourceFilename: String = ""
     private var activeEditPhotoID: UUID? = nil
     private var editSaveTask: Task<Void, Never>? = nil
     private var maskOverlayTask: Task<Void, Never>? = nil
@@ -3183,6 +3187,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             isComparingOriginal = false
             selectedMaskLayerID = nil
             showMaskOverlay = false
+            showVignetteOnCanvas = false
             isEyedropperActive = false
             activeMaskOverlayImage = nil
             layerThumbnails = [:]
@@ -3190,9 +3195,19 @@ final class PhotoLibraryViewModel: ObservableObject {
         activeEditPhotoID = photoID
         guard let photoID, let index = photoSetIndex[photoID] else {
             activeEditRecipe = .identity
+            activeViewerSourceKind = .other
+            activeViewerSourceFilename = ""
             return
         }
-        activeEditRecipe = EditSidecarStore.load(for: photoSets[index])
+        let photo = photoSets[index]
+        let recipe = EditSidecarStore.load(for: photo)
+        activeEditRecipe = recipe
+        let resolved = photo.activeViewerSource(
+            isRenderingDevelopEdit: !recipe.isIdentity,
+            preferRAWPreview: preferRAWPreviewInViewer
+        )
+        activeViewerSourceKind = resolved.kind
+        activeViewerSourceFilename = resolved.url?.lastPathComponent ?? ""
         refreshLayerThumbnails()
     }
 
@@ -3463,9 +3478,52 @@ final class PhotoLibraryViewModel: ObservableObject {
             updateActiveEditRecipe(.identity, for: photo.id)
             selectedMaskLayerID = nil
             showMaskOverlay = false
+            showVignetteOnCanvas = false
             activeMaskOverlayImage = nil
             layerThumbnails = [:]
             showCullingToast(icon: "arrow.counterclockwise", text: "Edits Reset")
+        }
+    }
+
+    func exportFocusedPhoto(format: ExportImageFormat, quality: Double = 0.92) {
+        guard let photo = currentFocusedPhotoSet,
+              let masterURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { return }
+        let recipe = activeEditPhotoID == photo.id ? activeEditRecipe : EditSidecarStore.load(for: photo)
+        let tagNames = Set(assignedTags(for: photo).map(\.name))
+
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(photo.baseName).\(format.fileExtension)"
+        panel.allowedContentTypes = [format.utType]
+        panel.title = "Export Edited \(format.displayName)"
+
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+        Task {
+            do {
+                _ = try await PhotoEditRenderer.shared.renderToFile(
+                    sourceURL: masterURL,
+                    recipe: recipe,
+                    destinationURL: destURL,
+                    format: format,
+                    quality: quality,
+                    tagNames: tagNames
+                )
+                await MainActor.run {
+                    self.showCullingToast(
+                        icon: "square.and.arrow.up",
+                        text: "Exported \(destURL.lastPathComponent)",
+                        isPositive: true
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self.showCullingToast(
+                        icon: "exclamationmark.triangle.fill",
+                        text: "Export failed: \(error.localizedDescription)",
+                        isWarning: true
+                    )
+                }
+            }
         }
     }
 

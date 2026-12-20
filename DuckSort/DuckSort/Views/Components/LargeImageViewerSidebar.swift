@@ -21,7 +21,7 @@ struct LargeImageViewerSidebar: View {
         VStack(spacing: 0) {
             // Keep the macOS titlebar band clear so the Info | Adjust picker
             // sits cleanly below the window toolbar and stays clickable.
-            Theme.Color.sidebarBackground
+            (viewModel.viewerInspectorTab == .adjust ? Color(white: 0.095) : Theme.Color.sidebarBackground)
                 .frame(height: 52)
                 .overlay(
                     Rectangle()
@@ -39,6 +39,7 @@ struct LargeImageViewerSidebar: View {
             .labelsHidden()
             .padding(.horizontal, Theme.Space.s12)
             .padding(.vertical, Theme.Space.s8)
+            .background(viewModel.viewerInspectorTab == .adjust ? Color(white: 0.095) : Color.clear)
 
             Divider()
                 .background(Theme.Color.separator)

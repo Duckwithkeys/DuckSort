@@ -230,18 +230,20 @@ actor RoutedTransferService {
                 guard let masterURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { continue }
                 let recipe = EditSidecarStore.load(for: photo)
                 let tagNames = Set(result.routed.tags.map(\.name))
-                let renderedTemp = tempDir.appendingPathComponent("\(photo.id.uuidString).jpg")
+                let ext = plan.exportFormat.fileExtension
+                let renderedTemp = tempDir.appendingPathComponent("\(photo.id.uuidString).\(ext)")
 
                 do {
-                    _ = try await PhotoEditRenderer.shared.renderToJPEG(
+                    _ = try await PhotoEditRenderer.shared.renderToFile(
                         sourceURL: masterURL,
                         recipe: recipe,
                         destinationURL: renderedTemp,
+                        format: plan.exportFormat,
                         quality: plan.jpegQuality,
                         tagNames: tagNames
                     )
                 } catch {
-                    stampWarnings.append("JPEG export skipped for \(photo.baseName): \(error.localizedDescription)")
+                    stampWarnings.append("\(plan.exportFormat.displayName) export skipped for \(photo.baseName): \(error.localizedDescription)")
                     continue
                 }
 
@@ -256,18 +258,18 @@ actor RoutedTransferService {
                         try Self.verifyContained([targetFolder], under: plan.baseDestination)
                         try fm.createDirectory(at: targetFolder, withIntermediateDirectories: true)
                         try Self.verifyResolvedContainment([targetFolder], under: plan.baseDestination)
-                        var destJPEG = targetFolder.appendingPathComponent("\(photo.baseName).jpg")
-                        if fm.fileExists(atPath: destJPEG.path) {
+                        var destFile = targetFolder.appendingPathComponent("\(photo.baseName).\(ext)")
+                        if fm.fileExists(atPath: destFile.path) {
                             var suffix = 1
                             repeat {
-                                destJPEG = targetFolder.appendingPathComponent("\(photo.baseName)-\(suffix).jpg")
+                                destFile = targetFolder.appendingPathComponent("\(photo.baseName)-\(suffix).\(ext)")
                                 suffix += 1
-                            } while fm.fileExists(atPath: destJPEG.path)
+                            } while fm.fileExists(atPath: destFile.path)
                         }
-                        try fm.copyItem(at: renderedTemp, to: destJPEG)
+                        try fm.copyItem(at: renderedTemp, to: destFile)
                         exportedJPEGCount += 1
                     } catch {
-                        stampWarnings.append("JPEG copy failed for \(photo.baseName): \(error.localizedDescription)")
+                        stampWarnings.append("\(plan.exportFormat.displayName) copy failed for \(photo.baseName): \(error.localizedDescription)")
                     }
                 }
             }

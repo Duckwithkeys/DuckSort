@@ -19,6 +19,7 @@ struct PreFlightVisualizerView: View {
     @State private var isSimulating = true
     @State private var embedMetadata = false
     @State private var exportEditedJPEGs = false
+    @State private var exportFormat: ExportImageFormat = .jpeg
     @State private var jpegQuality: Double = 0.92
     @State private var putJPEGsInSubfolder = true
 
@@ -30,8 +31,9 @@ struct PreFlightVisualizerView: View {
             photos: plan.photos,
             embedMetadata: embedMetadata,
             exportEditedJPEGs: exportEditedJPEGs,
+            exportFormat: exportFormat,
             jpegQuality: jpegQuality,
-            jpegSubfolderName: putJPEGsInSubfolder ? "Edited JPEGs" : nil
+            jpegSubfolderName: putJPEGsInSubfolder ? exportFormat.defaultSubfolderName : nil
         )
     }
     @State private var summaryStats = SummaryStats()
@@ -205,24 +207,34 @@ struct PreFlightVisualizerView: View {
                     .help("Embed ratings, flags, keywords and captions for import. Keep XMP sidecars and leave originals unchanged.")
             }
 
-            Toggle("Also Export Edited JPEGs", isOn: $exportEditedJPEGs)
+            Toggle("Also Export Edited", isOn: $exportEditedJPEGs)
                 .toggleStyle(.checkbox)
                 .disabled(isSimulating)
-                .help("Render full-resolution JPEGs from each photo's edit master + .duckedit sidecar with EXIF and keywords embedded.")
+                .help("Render full-resolution edited files from each photo's edit master + .duckedit sidecar with EXIF and keywords embedded.")
 
             if exportEditedJPEGs {
-                Picker("Quality", selection: $jpegQuality) {
-                    Text("85%").tag(0.85)
-                    Text("92%").tag(0.92)
-                    Text("100%").tag(1.0)
+                Picker("Format", selection: $exportFormat) {
+                    ForEach(ExportImageFormat.allCases) { fmt in
+                        Text(fmt.displayName).tag(fmt)
+                    }
                 }
                 .labelsHidden()
-                .frame(width: 72)
+                .frame(width: 78)
+
+                if exportFormat.supportsQuality {
+                    Picker("Quality", selection: $jpegQuality) {
+                        Text("85%").tag(0.85)
+                        Text("92%").tag(0.92)
+                        Text("100%").tag(1.0)
+                    }
+                    .labelsHidden()
+                    .frame(width: 72)
+                }
 
                 Toggle("Subfolder", isOn: $putJPEGsInSubfolder)
                     .toggleStyle(.checkbox)
                     .disabled(isSimulating)
-                    .help("Place rendered JPEGs inside an 'Edited JPEGs' subfolder.")
+                    .help("Place rendered files inside an '\(exportFormat.defaultSubfolderName)' subfolder.")
             }
 
             Button(action: { onConfirm(confirmedPlan) }) {

@@ -17,6 +17,15 @@ struct PhotoSetMediaFormats: Hashable, Sendable {
     let isJpeg: Bool
 }
 
+enum ActiveViewerSourceKind: String, Equatable, Sendable {
+    case raw   = "RAW"
+    case jpeg  = "JPEG"
+    case heif  = "HEIF"
+    case png   = "PNG"
+    case tiff  = "TIFF"
+    case other = "IMAGE"
+}
+
 /// Stable identifier for a photographed subject across multiple file formats.
 struct PhotoSet: Identifiable, Hashable, Sendable {
 
@@ -73,6 +82,36 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     /// Whether Photomator or DuckSort has produced an edit sidecar for this photo.
     var hasEdit: Bool { editPath != nil || duckEditPath != nil }
+
+    /// Whether this set contains both a RAW file and a JPEG companion.
+    var hasRAWAndJPEG: Bool { mediaFormats.isRaw && mediaFormats.isJpeg }
+
+    /// Resolves which file the large image viewer is actively displaying and its color-coded kind.
+    func activeViewerSource(
+        isRenderingDevelopEdit: Bool,
+        preferRAWPreview: Bool = false
+    ) -> (kind: ActiveViewerSourceKind, url: URL?) {
+        let targetURL: URL?
+        if isRenderingDevelopEdit || (preferRAWPreview && hasRAWAndJPEG) {
+            targetURL = preferredEditMasterURL ?? preferredPreviewURL
+        } else {
+            targetURL = preferredPreviewURL ?? preferredEditMasterURL
+        }
+        guard let url = targetURL else { return (.other, nil) }
+        let ext = url.pathExtension.lowercased()
+        if FileExtension.rawOnlyExtensions.contains(ext) {
+            return (.raw, url)
+        } else if ext == "jpg" || ext == "jpeg" {
+            return (.jpeg, url)
+        } else if ["heic", "heif", "hif", "heics", "heifs", "avif", "avifs"].contains(ext) {
+            return (.heif, url)
+        } else if ext == "png" {
+            return (.png, url)
+        } else if ext == "tif" || ext == "tiff" {
+            return (.tiff, url)
+        }
+        return (.other, url)
+    }
 
     private static func role(for url: URL) -> FileBreakdownEntry.Role {
         switch url.pathExtension.lowercased() {

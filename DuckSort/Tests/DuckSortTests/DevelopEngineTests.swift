@@ -1229,4 +1229,255 @@ struct DevelopEngineTests {
         }
         #expect(curveCount == 10)
     }
+
+    // MARK: - 6. Smooth Brush, Zoom Controls, Parametric Vignette, Source Badge & Multi-Format Export
+
+    @Test("Brush interpolation fills long gaps and paints fast diagonal strokes continuously")
+    func brushInterpolationSmoothness() async throws {
+        let sparse = [NormalizedPoint(x: 0.1, y: 0.5), NormalizedPoint(x: 0.9, y: 0.5)]
+        let dense = PhotoEditRenderer.interpolatedBrushPoints(from: sparse, spacing: 0.04)
+        #expect(dense.count >= 20)
+        #expect(dense.first == sparse.first)
+        #expect(dense.last == sparse.last)
+
+        let dir = try makeTempDir("DuckSortSmoothBrush")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let srcURL = dir.appendingPathComponent("DIAG.png")
+        try CIContext().writePNGRepresentation(
+            of: solidCI(0.35, 0.35, 0.35, width: 64, height: 64),
+            to: srcURL,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        var brush = SelectiveMaskLayer.makeDefault(kind: .brush)
+        brush.feather = 0
+        // Only two endpoints across the entire diagonal — interpolation must paint the midpoint!
+        brush.brushStrokes = [
+            BrushStroke(
+                points: [NormalizedPoint(x: 0.1, y: 0.1), NormalizedPoint(x: 0.9, y: 0.9)],
+                radius: 0.08,
+                softness: 0.1,
+                isErase: false
+            )
+        ]
+        brush.adjustments.basicEnabled = true
+        brush.adjustments.exposure = 140
+        var recipe = PhotoEditRecipe()
+        recipe.masks = [brush]
+
+        let cg = try #require(await PhotoEditRenderer.shared.renderPreview(sourceURL: srcURL, recipe: recipe, maxDimension: 128))
+        let px = renderPixels(cg)
+        let midLuma = pixelRGBA(px, width: cg.width, x: cg.width / 2, y: cg.height / 2).0
+        let cornerLuma = pixelRGBA(px, width: cg.width, x: cg.width - 4, y: 4).0
+        #expect(midLuma > cornerLuma + 20)
+    }
+
+    @Test("SynchronizedZoomState clamps zoom (0.5...8.0) and pan offsets cleanly")
+    func zoomStateBoundsAndPanClamping() {
+        #expect(SynchronizedZoomState.clampedZoom(0.1) == 0.5)
+        #expect(SynchronizedZoomState.clampedZoom(20.0) == 8.0)
+        #expect(SynchronizedZoomState.clampedZoom(2.5) == 2.5)
+
+        let state = SynchronizedZoomState()
+        state.setZoom(10.0)
+        #expect(state.zoomScale == 8.0)
+        state.zoomOut()
+        #expect(state.zoomScale < 8.0)
+        state.setZoom(0.2)
+        #expect(state.zoomScale == 0.5)
+        #expect(state.panOffset == .zero)
+        state.toggleFitOrZoom()
+        #expect(state.zoomScale == 2.0)
+        state.toggleFitOrZoom()
+        #expect(state.zoomScale == 1.0)
+        #expect(state.panOffset == .zero)
+
+        let fitPan = SynchronizedZoomState.clampedPanOffset(
+            CGSize(width: 500, height: -500),
+            fittedSize: CGSize(width: 400, height: 300),
+            viewportSize: CGSize(width: 600, height: 500),
+            zoom: 1.0
+        )
+        #expect(fitPan == .zero)
+
+        let zoomedPan = SynchronizedZoomState.clampedPanOffset(
+            CGSize(width: 5000, height: -5000),
+            fittedSize: CGSize(width: 400, height: 300),
+            viewportSize: CGSize(width: 600, height: 500),
+            zoom: 4.0
+        )
+        #expect(zoomedPan.width == 548)
+        #expect(zoomedPan.height == -398)
+    }
+
+    @Test("Fine Vignette controls: Circle, Rotation, Center Offset, Size, and Highlights Protection")
+    func fineVignetteShapeRotationCenterAndHighlights() async throws {
+        let renderer = PhotoEditRenderer.shared
+
+        // 1. Circle (roundness = +100) on 2:1 wide image darkens left/right edges evenly compared to equal radius
+        let wide = solidCI(0.55, 0.55, 0.55, width: 128, height: 64)
+        var circleVig = PhotoEditRecipe()
+        circleVig.vignette = -90
+        circleVig.vignetteSoftness = 15
+        circleVig.base.vignetteSize = 100
+        circleVig.base.vignetteRoundness = 100
+        let cCG = try #require(await renderer.renderCGImage(from: wide, recipe: circleVig))
+        let cPx = renderPixels(cCG)
+        // Points at distance 30 from center (64, 32): horizontally (94, 32) and vertically (64, 2)
+        let horizP = pixelRGBA(cPx, width: cCG.width, x: 94, y: 32).0
+        let vertP = pixelRGBA(cPx, width: cCG.width, x: 64, y: 2).0
+        #expect(abs(horizP - vertP) <= 6)
+
+        // 2. Rotation (roundness = -100 elongated ellipse): 0° vs 90° swaps darkened axes
+        let sq = solidCI(0.6, 0.6, 0.6, width: 96, height: 96)
+        var rot0 = PhotoEditRecipe()
+        rot0.vignette = -90; rot0.vignetteSoftness = 20
+        rot0.base.vignetteRoundness = -100; rot0.base.vignetteSize = 65; rot0.base.vignetteRotation = 0
+        var rot90 = rot0
+        rot90.base.vignetteRotation = 90
+        let r0Px = renderPixels(try #require(await renderer.renderCGImage(from: sq, recipe: rot0)))
+        let r90Px = renderPixels(try #require(await renderer.renderCGImage(from: sq, recipe: rot90)))
+        // At 0° (wide horizontal): top edge (48, 8) is darker than right edge (88, 48)
+        #expect(pixelRGBA(r0Px, width: 96, x: 48, y: 8).0 < pixelRGBA(r0Px, width: 96, x: 88, y: 48).0 - 15)
+        // At 90° (tall vertical): right edge (88, 48) is darker than top edge (48, 8)
+        #expect(pixelRGBA(r90Px, width: 96, x: 88, y: 48).0 < pixelRGBA(r90Px, width: 96, x: 48, y: 8).0 - 15)
+
+        // 3. Center Offset shifts bright area left vs right
+        var offLeft = PhotoEditRecipe()
+        offLeft.vignette = -90; offLeft.vignetteSoftness = 35; offLeft.base.vignetteSize = 55
+        offLeft.base.vignetteCenterX = 20; offLeft.base.vignetteCenterY = 50
+        let lPx = renderPixels(try #require(await renderer.renderCGImage(from: sq, recipe: offLeft)))
+        #expect(pixelRGBA(lPx, width: 96, x: 19, y: 48).0 > pixelRGBA(lPx, width: 96, x: 80, y: 48).0 + 20)
+
+        // 4. Size: smaller size darkens closer to center
+        var tight = PhotoEditRecipe()
+        tight.vignette = -90; tight.vignetteSoftness = 25; tight.base.vignetteSize = 35
+        var loose = tight; loose.base.vignetteSize = 135
+        let tPx = renderPixels(try #require(await renderer.renderCGImage(from: sq, recipe: tight)))
+        let loPx = renderPixels(try #require(await renderer.renderCGImage(from: sq, recipe: loose)))
+        #expect(pixelRGBA(tPx, width: 96, x: 48, y: 20).0 < pixelRGBA(loPx, width: 96, x: 48, y: 20).0 - 20)
+
+        // 5. Highlights Protection keeps bright corners brighter
+        let bright = solidCI(0.95, 0.95, 0.95, width: 64, height: 64)
+        var noProt = PhotoEditRecipe()
+        noProt.vignette = -90; noProt.vignetteSoftness = 50; noProt.base.vignetteHighlights = 0
+        var hiProt = noProt; hiProt.base.vignetteHighlights = 100
+        let npCorner = pixelRGBA(renderPixels(try #require(await renderer.renderCGImage(from: bright, recipe: noProt))), width: 64, x: 0, y: 0).0
+        let hpCorner = pixelRGBA(renderPixels(try #require(await renderer.renderCGImage(from: bright, recipe: hiProt))), width: 64, x: 0, y: 0).0
+        #expect(hpCorner > npCorner + 35)
+    }
+
+    @Test("Legacy .duckedit JSON missing new vignette fields decodes cleanly with defaults")
+    func legacyDuckEditDecodesWithoutNewVignetteFields() throws {
+        let legacyJSON = """
+        {
+          "whiteBalanceEnabled": true,
+          "temperature": 12,
+          "vignetteEnabled": true,
+          "vignetteExposure": -40,
+          "vignetteBlackPoint": 20,
+          "vignetteSoftness": 55
+        }
+        """
+        let decoded = try JSONDecoder().decode(AdjustmentSet.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.temperature == 12)
+        #expect(decoded.vignetteEnabled == true)
+        #expect(decoded.vignetteExposure == -40)
+        #expect(decoded.vignetteBlackPoint == 20)
+        #expect(decoded.vignetteSoftness == 55)
+        #expect(decoded.vignetteSize == 100)
+        #expect(decoded.vignetteRoundness == 0)
+        #expect(decoded.vignetteRotation == 0)
+        #expect(decoded.vignetteCenterX == 50)
+        #expect(decoded.vignetteCenterY == 50)
+        #expect(decoded.vignetteHighlights == 0)
+    }
+
+    @Test("PhotoSet.activeViewerSource classifies RAW/JPEG/HEIF/PNG/TIFF accurately")
+    func activeViewerSourceClassification() {
+        let dir = URL(fileURLWithPath: "/tmp/sources")
+        let jpg = dir.appendingPathComponent("DSCF01.JPG")
+        let raf = dir.appendingPathComponent("DSCF01.RAF")
+        let heic = dir.appendingPathComponent("DSCF02.HEIC")
+        let png = dir.appendingPathComponent("DSCF03.PNG")
+        let tiff = dir.appendingPathComponent("DSCF04.TIFF")
+
+        let pair = PhotoSet(baseName: "DSCF01", mediaFiles: [jpg, raf], editPath: nil)
+        #expect(pair.hasRAWAndJPEG)
+        #expect(pair.activeViewerSource(isRenderingDevelopEdit: false, preferRAWPreview: false).kind == .jpeg)
+        #expect(pair.activeViewerSource(isRenderingDevelopEdit: false, preferRAWPreview: true).kind == .raw)
+        #expect(pair.activeViewerSource(isRenderingDevelopEdit: true, preferRAWPreview: false).kind == .raw)
+
+        let rawOnly = PhotoSet(baseName: "DSCF01", mediaFiles: [raf], editPath: nil)
+        #expect(!rawOnly.hasRAWAndJPEG)
+        #expect(rawOnly.activeViewerSource(isRenderingDevelopEdit: false).kind == .raw)
+
+        #expect(PhotoSet(baseName: "DSCF02", mediaFiles: [heic], editPath: nil).activeViewerSource(isRenderingDevelopEdit: false).kind == .heif)
+        #expect(PhotoSet(baseName: "DSCF03", mediaFiles: [png], editPath: nil).activeViewerSource(isRenderingDevelopEdit: false).kind == .png)
+        #expect(PhotoSet(baseName: "DSCF04", mediaFiles: [tiff], editPath: nil).activeViewerSource(isRenderingDevelopEdit: false).kind == .tiff)
+    }
+
+    @Test("Multi-format export writes valid JPEG, HEIC, HEIF, PNG, and 16-bit TIFF and routed transfers copy them")
+    func multiFormatExportAndRoutedHEICHEIF() async throws {
+        let dir = try makeTempDir("DuckSortMultiFormat")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let srcURL = dir.appendingPathComponent("MASTER.png")
+        try CIContext().writePNGRepresentation(
+            of: solidCI(0.35, 0.55, 0.78, width: 64, height: 48),
+            to: srcURL,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        var recipe = PhotoEditRecipe()
+        recipe.exposure = 18
+        recipe.contrast = 10
+
+        for fmt in ExportImageFormat.allCases {
+            let outURL = dir.appendingPathComponent("out.\(fmt.fileExtension)")
+            let pixels = try await PhotoEditRenderer.shared.renderToFile(
+                sourceURL: srcURL,
+                recipe: recipe,
+                destinationURL: outURL,
+                format: fmt,
+                quality: 0.90,
+                tagNames: ["TestTag"]
+            )
+            #expect(pixels == 64 * 48)
+            #expect(FileManager.default.fileExists(atPath: outURL.path))
+
+            let imgSrc = try #require(CGImageSourceCreateWithURL(outURL as CFURL, nil))
+            let props = try #require(CGImageSourceCopyPropertiesAtIndex(imgSrc, 0, nil) as? [CFString: Any])
+            #expect(props[kCGImagePropertyPixelWidth] as? Int == 64)
+            #expect(props[kCGImagePropertyPixelHeight] as? Int == 48)
+            if fmt == .tiff {
+                #expect(props[kCGImagePropertyDepth] as? Int == 16)
+            }
+        }
+
+        // RoutedTransferService with .heic and .heif preserves originals + exports edited files
+        for fmt in [ExportImageFormat.heic, ExportImageFormat.heif] {
+            let dst = try makeTempDir("DuckSortRouted-\(fmt.rawValue)")
+            defer { try? FileManager.default.removeItem(at: dst) }
+            let photo = PhotoSet(baseName: "MASTER", mediaFiles: [srcURL], editPath: nil)
+            let plan = RoutedPlan(
+                operation: .copyOriginals,
+                baseDestination: dst,
+                rule: [],
+                photos: [RoutedPhoto(photoSet: photo, metadata: MetadataSnapshot(), tags: [])],
+                exportEditedJPEGs: true,
+                exportFormat: fmt,
+                jpegQuality: 0.90,
+                jpegSubfolderName: fmt.defaultSubfolderName
+            )
+            let summary = try await RoutedTransferService().execute(plan, categoryNameProvider: { _ in nil })
+            #expect(summary.exportedJPEGCount == 1)
+            let exportedURL = dst
+                .appendingPathComponent(fmt.defaultSubfolderName)
+                .appendingPathComponent("MASTER.\(fmt.fileExtension)")
+            #expect(FileManager.default.fileExists(atPath: exportedURL.path))
+        }
+    }
 }

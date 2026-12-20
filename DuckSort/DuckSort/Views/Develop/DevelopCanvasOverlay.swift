@@ -17,26 +17,20 @@ struct DevelopCanvasOverlay: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
     let photo: PhotoSet
     let imageSize: CGSize
+    var zoomScale: CGFloat = 1.0
 
     @State private var currentStrokePoints: [NormalizedPoint] = []
+    @State private var pendingStroke: BrushStroke? = nil
     @State private var hoverLocation: CGPoint? = nil
     @State private var cropDragStartRect: NormalizedRect? = nil
     @State private var cropPanStartRect: NormalizedRect? = nil
 
-    private func fittedRect(in containerSize: CGSize) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0,
-              containerSize.width > 0, containerSize.height > 0 else {
-            return CGRect(origin: .zero, size: containerSize)
-        }
-        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
-        let w = imageSize.width * scale
-        let h = imageSize.height * scale
-        return CGRect(x: (containerSize.width - w) / 2, y: (containerSize.height - h) / 2, width: w, height: h)
-    }
+    private var invZoom: CGFloat { 1.0 / max(zoomScale, 0.5) }
 
     var body: some View {
         GeometryReader { geo in
-            let rect = fittedRect(in: geo.size)
+            // Directly overlaid on the exact fitted image frame inside the zoomed/panned ZStack.
+            let rect = CGRect(origin: .zero, size: geo.size)
 
             ZStack {
                 // 1. Red rubylith mask overlay (Screenshot 2)
@@ -53,11 +47,11 @@ struct DevelopCanvasOverlay: View {
                             if let layer = viewModel.selectedMaskLayer,
                                layer.kind == .subject || layer.kind == .sky || layer.kind == .peopleAll || layer.kind == .peopleFaces {
                                 Image(systemName: layer.kind.systemImage)
-                                    .font(.system(size: 13, weight: .bold))
+                                    .font(.system(size: 13 * invZoom, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .padding(6)
-                                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6))
-                                    .shadow(color: .black.opacity(0.4), radius: 3)
+                                    .padding(6 * invZoom)
+                                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6 * invZoom))
+                                    .shadow(color: .black.opacity(0.4), radius: 3 * invZoom)
                                     .position(x: rect.midX, y: rect.midY)
                                     .allowsHitTesting(false)
                             }
@@ -73,8 +67,8 @@ struct DevelopCanvasOverlay: View {
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onEnded { val in
-                                    let nx = min(max(Double((val.location.x) / max(rect.width, 1)), 0), 1)
-                                    let ny = min(max(Double((val.location.y) / max(rect.height, 1)), 0), 1)
+                                    let nx = min(max(Double(val.location.x / max(rect.width, 1)), 0), 1)
+                                    let ny = min(max(Double(val.location.y / max(rect.height, 1)), 0), 1)
                                     viewModel.applyGreyEyedropper(at: NormalizedPoint(x: nx, y: ny))
                                 }
                         )
@@ -98,9 +92,118 @@ struct DevelopCanvasOverlay: View {
                     }
                 }
 
-                // 4. Interactive Crop Frame & Composition Guides (Screenshots 15–17)
+                // 4. Interactive Parametric Vignette Handle
+                if viewModel.developToolMode == .adjust,
+                   !viewModel.isEyedropperActive,
+                   viewModel.showVignetteOnCanvas {
+                    let activeAdj = viewModel.selectedMaskLayer?.adjustments ?? viewModel.activeEditRecipe.base
+                    if activeAdj.vignetteEnabled {
+                        vignetteOnCanvasOverlay(adj: activeAdj, rect: rect)
+                    }
+                }
+
+                // 5. Interactive Crop Frame & Composition Guides
                 if viewModel.developToolMode == .crop {
                     cropFrameOverlay(rect: rect)
+                }
+            }
+        }
+        .onChange(of: viewModel.activeMaskOverlayImage) { _, _ in
+            pendingStroke = nil
+        }
+        .onChange(of: photo.id) { _, _ in
+            currentStrokePoints = []
+            pendingStroke = nil
+        }
+        .onChange(of: viewModel.selectedMaskLayerID) { _, _ in
+            currentStrokePoints = []
+            pendingStroke = nil
+        }
+    }
+
+    // MARK: - Interactive Parametric Vignette Handle
+
+    private func updateActiveAdjustments(_ mutate: (inout AdjustmentSet) -> Void) {
+        var r = viewModel.activeEditRecipe
+        if let id = viewModel.selectedMaskLayerID,
+           let idx = r.masks.firstIndex(where: { $0.id == id }) {
+            mutate(&r.masks[idx].adjustments)
+        } else {
+            mutate(&r.base)
+        }
+        viewModel.updateActiveEditRecipe(r, for: photo.id)
+    }
+
+    private func vignetteOnCanvasOverlay(adj: AdjustmentSet, rect: CGRect) -> some View {
+        let cx = rect.minX + CGFloat(adj.vignetteCenterX / 100.0) * rect.width
+        let cy = rect.minY + CGFloat(adj.vignetteCenterY / 100.0) * rect.height
+        let (rx, ry) = PhotoEditRenderer.vignetteRadii(
+            width: rect.width,
+            height: rect.height,
+            size: adj.vignetteSize,
+            roundness: adj.vignetteRoundness
+        )
+        let rotRad = CGFloat(adj.vignetteRotation * .pi / 180.0)
+        let cosR = cos(rotRad)
+        let sinR = sin(rotRad)
+        let sizeHandle = CGPoint(x: cx + rx * cosR, y: cy + rx * sinR)
+        let rotDist = ry + 26 * invZoom
+        let rotHandle = CGPoint(x: cx - rotDist * sinR, y: cy + rotDist * cosR)
+        let rotAnchor = CGPoint(x: cx - ry * sinR, y: cy + ry * cosR)
+
+        return ZStack {
+            Ellipse()
+                .stroke(Color.amberFallback.opacity(0.9), style: StrokeStyle(lineWidth: 1.5 * invZoom, dash: [6 * invZoom, 4 * invZoom]))
+                .frame(width: rx * 2, height: ry * 2)
+                .rotationEffect(.degrees(adj.vignetteRotation))
+                .position(x: cx, y: cy)
+                .shadow(color: .black.opacity(0.6), radius: 2 * invZoom)
+                .allowsHitTesting(false)
+
+            // Stem connecting ellipse to rotation handle
+            Path { path in
+                path.move(to: rotAnchor)
+                path.addLine(to: rotHandle)
+            }
+            .stroke(Color.amberFallback.opacity(0.85), lineWidth: 1.2 * invZoom)
+            .allowsHitTesting(false)
+
+            // Center position handle
+            handleDot(at: CGPoint(x: cx, y: cy), color: .accentColor) { loc in
+                let nx = min(max(Double((loc.x - rect.minX) / max(rect.width, 1)) * 100.0, 0), 100)
+                let ny = min(max(Double((loc.y - rect.minY) / max(rect.height, 1)) * 100.0, 0), 100)
+                updateActiveAdjustments { a in
+                    a.vignetteCenterX = nx
+                    a.vignetteCenterY = ny
+                }
+            }
+
+            // Size handle (distance along ellipse major axis)
+            handleDot(at: sizeHandle, color: .white) { loc in
+                let dx = loc.x - cx
+                let dy = loc.y - cy
+                let dist = hypot(dx, dy)
+                let (baseRx, _) = PhotoEditRenderer.vignetteRadii(
+                    width: rect.width,
+                    height: rect.height,
+                    size: 100,
+                    roundness: adj.vignetteRoundness
+                )
+                let nextSize = EditSliderRange.clamp(Double(dist / max(baseRx, 1)) * 100.0, to: EditSliderRange.vignetteSize)
+                updateActiveAdjustments { a in
+                    a.vignetteSize = nextSize
+                }
+            }
+
+            // Rotation handle
+            handleDot(at: rotHandle, color: Color.amberFallback) { loc in
+                let dx = loc.x - cx
+                let dy = loc.y - cy
+                var deg = atan2(Double(dy), Double(dx)) * 180.0 / .pi - 90.0
+                while deg > 180 { deg -= 360 }
+                while deg < -180 { deg += 360 }
+                updateActiveAdjustments { a in
+                    a.vignetteRotation = deg.rounded()
                 }
             }
         }
@@ -117,8 +220,8 @@ struct DevelopCanvasOverlay: View {
                 path.move(to: p0)
                 path.addLine(to: p1)
             }
-            .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-            .shadow(color: .black.opacity(0.6), radius: 2)
+            .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.5 * invZoom, dash: [6 * invZoom, 4 * invZoom]))
+            .shadow(color: .black.opacity(0.6), radius: 2 * invZoom)
             .allowsHitTesting(false)
 
             handleDot(at: p0, color: .accentColor) { loc in
@@ -156,10 +259,10 @@ struct DevelopCanvasOverlay: View {
 
         return ZStack {
             Ellipse()
-                .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.5 * invZoom, dash: [6 * invZoom, 4 * invZoom]))
                 .frame(width: rw * 2, height: rh * 2)
                 .position(x: cx, y: cy)
-                .shadow(color: .black.opacity(0.6), radius: 2)
+                .shadow(color: .black.opacity(0.6), radius: 2 * invZoom)
                 .allowsHitTesting(false)
 
             handleDot(at: CGPoint(x: cx, y: cy), color: .accentColor) { loc in
@@ -187,13 +290,54 @@ struct DevelopCanvasOverlay: View {
         }
     }
 
-    // MARK: - Brush Painter
+    // MARK: - Smooth GPU Brush Painter
 
     private func brushPainterOverlay(layerID: UUID, rect: CGRect) -> some View {
         let minDim = min(rect.width, rect.height)
-        let cursorDiameter = max(12, CGFloat(viewModel.brushRadius) * minDim * 2)
+        let cursorDiameter = max(6, CGFloat(viewModel.brushRadius) * minDim * 2)
 
         return ZStack {
+            // Smooth GPU Canvas preview for active + pending stroke (no choppy ForEach Circles, no flicker on mouse-up)
+            if !currentStrokePoints.isEmpty || pendingStroke != nil {
+                Canvas { ctx, size in
+                    let canvasMin = min(size.width, size.height)
+                    func drawStroke(points: [NormalizedPoint], radius: Double, softness: Double, isErase: Bool) {
+                        let dabRadius = max(3, CGFloat(radius) * canvasMin)
+                        let spacing = max(0.002, radius * 0.22)
+                        let pts = PhotoEditRenderer.interpolatedBrushPoints(from: points, spacing: spacing)
+                        let tint = isErase ? Color.black.opacity(0.42) : Color(red: 1.0, green: 0.22, blue: 0.18, opacity: 0.34)
+                        let innerStop = max(0.0, 1.0 - softness * 0.85)
+                        let gradient = Gradient(stops: [
+                            .init(color: tint, location: 0.0),
+                            .init(color: tint, location: innerStop),
+                            .init(color: tint.opacity(0.0), location: 1.0)
+                        ])
+                        for pt in pts {
+                            let center = CGPoint(x: pt.x * size.width, y: pt.y * size.height)
+                            let dabRect = CGRect(
+                                x: center.x - dabRadius,
+                                y: center.y - dabRadius,
+                                width: dabRadius * 2,
+                                height: dabRadius * 2
+                            )
+                            ctx.fill(
+                                Path(ellipseIn: dabRect),
+                                with: .radialGradient(gradient, center: center, startRadius: 0, endRadius: dabRadius)
+                            )
+                        }
+                    }
+                    if let pending = pendingStroke {
+                        drawStroke(points: pending.points, radius: pending.radius, softness: pending.softness, isErase: pending.isErase)
+                    }
+                    if !currentStrokePoints.isEmpty {
+                        drawStroke(points: currentStrokePoints, radius: viewModel.brushRadius, softness: viewModel.brushSoftness, isErase: viewModel.brushIsErase)
+                    }
+                }
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+                .allowsHitTesting(false)
+            }
+
             Color.clear
                 .contentShape(Rectangle())
                 .frame(width: rect.width, height: rect.height)
@@ -212,7 +356,14 @@ struct DevelopCanvasOverlay: View {
                             let nx = min(max(Double(val.location.x / max(rect.width, 1)), 0), 1)
                             let ny = min(max(Double(val.location.y / max(rect.height, 1)), 0), 1)
                             hoverLocation = CGPoint(x: rect.minX + val.location.x, y: rect.minY + val.location.y)
-                            currentStrokePoints.append(NormalizedPoint(x: nx, y: ny))
+                            let pt = NormalizedPoint(x: nx, y: ny)
+                            if let last = currentStrokePoints.last {
+                                if hypot(pt.x - last.x, pt.y - last.y) >= 0.0015 {
+                                    currentStrokePoints.append(pt)
+                                }
+                            } else {
+                                currentStrokePoints.append(pt)
+                            }
                         }
                         .onEnded { _ in
                             if !currentStrokePoints.isEmpty {
@@ -222,26 +373,16 @@ struct DevelopCanvasOverlay: View {
                                     softness: viewModel.brushSoftness,
                                     isErase: viewModel.brushIsErase
                                 )
+                                pendingStroke = stroke
                                 currentStrokePoints = []
                                 viewModel.appendBrushStroke(stroke, to: layerID)
                             }
                         }
                 )
 
-            // Live stroke preview while dragging
-            if !currentStrokePoints.isEmpty {
-                ForEach(Array(currentStrokePoints.enumerated()), id: \.offset) { _, pt in
-                    Circle()
-                        .fill(viewModel.brushIsErase ? Color.black.opacity(0.35) : Color.red.opacity(0.35))
-                        .frame(width: cursorDiameter, height: cursorDiameter)
-                        .position(x: rect.minX + pt.x * rect.width, y: rect.minY + pt.y * rect.height)
-                        .allowsHitTesting(false)
-                }
-            }
-
             if let hoverLocation {
                 Circle()
-                    .stroke(viewModel.brushIsErase ? Color.white : Color.red, lineWidth: 1.5)
+                    .stroke(viewModel.brushIsErase ? Color.white : Color.red, lineWidth: 1.5 * invZoom)
                     .frame(width: cursorDiameter, height: cursorDiameter)
                     .position(hoverLocation)
                     .allowsHitTesting(false)
@@ -299,30 +440,30 @@ struct DevelopCanvasOverlay: View {
             if showGuide {
                 if viewModel.activeEditRecipe.cropOverlayStyle == .goldenSpiral {
                     Self.goldenSpiralSubdivisions(in: frame)
-                        .stroke(Color.white.opacity(0.32), lineWidth: 0.7)
-                        .shadow(color: .black.opacity(0.35), radius: 1)
+                        .stroke(Color.white.opacity(0.32), lineWidth: 0.7 * invZoom)
+                        .shadow(color: .black.opacity(0.35), radius: 1 * invZoom)
                         .allowsHitTesting(false)
                     Self.goldenSpiralPath(in: frame)
-                        .stroke(Color.white.opacity(0.85), lineWidth: 1.2)
-                        .shadow(color: .black.opacity(0.45), radius: 1)
+                        .stroke(Color.white.opacity(0.85), lineWidth: 1.2 * invZoom)
+                        .shadow(color: .black.opacity(0.45), radius: 1 * invZoom)
                         .allowsHitTesting(false)
                 } else {
                     cropGuidePath(style: viewModel.activeEditRecipe.cropOverlayStyle, in: frame)
-                        .stroke(Color.white.opacity(0.65), lineWidth: 0.9)
-                        .shadow(color: .black.opacity(0.4), radius: 1)
+                        .stroke(Color.white.opacity(0.65), lineWidth: 0.9 * invZoom)
+                        .shadow(color: .black.opacity(0.4), radius: 1 * invZoom)
                         .allowsHitTesting(false)
                 }
             }
 
             // White border + bold corner brackets (Photomator style)
             Rectangle()
-                .stroke(Color.white.opacity(0.85), lineWidth: 1)
+                .stroke(Color.white.opacity(0.85), lineWidth: 1 * invZoom)
                 .frame(width: frame.width, height: frame.height)
                 .position(x: frame.midX, y: frame.midY)
                 .allowsHitTesting(false)
 
             cropCornerBrackets(in: frame)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .square))
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 3 * invZoom, lineCap: .square))
                 .allowsHitTesting(false)
 
             // 4 draggable corner handles
@@ -337,7 +478,7 @@ struct DevelopCanvasOverlay: View {
 
     private func cornerHandle(at point: CGPoint, rect: CGRect, corner: CropCorner) -> some View {
         Color.clear
-            .frame(width: 28, height: 28)
+            .frame(width: 28 * invZoom, height: 28 * invZoom)
             .contentShape(Rectangle())
             .position(point)
             .gesture(
@@ -572,13 +713,17 @@ struct DevelopCanvasOverlay: View {
     private func handleDot(at point: CGPoint, color: Color, onDrag: @escaping (CGPoint) -> Void) -> some View {
         Circle()
             .fill(color)
-            .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
-            .frame(width: 14, height: 14)
-            .shadow(color: .black.opacity(0.5), radius: 2)
+            .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1 * invZoom))
+            .frame(width: 14 * invZoom, height: 14 * invZoom)
+            .shadow(color: .black.opacity(0.5), radius: 2 * invZoom)
             .position(point)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { val in onDrag(val.location) }
             )
     }
+}
+
+private extension Color {
+    static let amberFallback = Color(red: 1.0, green: 0.72, blue: 0.16)
 }

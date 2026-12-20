@@ -460,6 +460,29 @@ struct PhotoKeyboardShortcuts {
     }
 
     private func handleViewerKeyPress(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.command), let chars = event.charactersIgnoringModifiers {
+            let zoomState: SynchronizedZoomState = (viewModel.selectedPhotoSets.count >= 2 && viewModel.selectedPhotoSets.count <= 4)
+                ? viewModel.sharedZoomState
+                : viewModel.singleZoomState
+            switch chars {
+            case "+", "=":
+                zoomState.zoomIn()
+                return true
+            case "-", "_":
+                zoomState.zoomOut()
+                return true
+            case "0":
+                zoomState.zoomToFit()
+                return true
+            case "1":
+                zoomState.setZoom(2.0)
+                return true
+            default:
+                break
+            }
+        }
+
         switch event.keyCode {
         case 53: // Esc
             viewModel.closeLargeImageViewer()
