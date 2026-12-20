@@ -40,7 +40,13 @@ struct CollisionResolver {
 
     mutating func plan(_ photo: PhotoSet, in folder: URL, skipIdentical: Bool = true,
                        embedMetadata: Bool = false) throws -> [PlannedFile] {
-        let sources = photo.allFiles
+        var sources = photo.allFiles
+        if photo.duckEditPath == nil,
+           let candidate = EditSidecarStore.sidecarURL(for: photo),
+           FileManager.default.fileExists(atPath: candidate.path),
+           !sources.contains(where: { $0.standardizedFileURL == candidate.standardizedFileURL }) {
+            sources.append(candidate)
+        }
         guard let first = sources.first else { return [] }
         let directory = folder.standardizedFileURL.resolvingSymlinksInPath()
         let base = first.deletingPathExtension().lastPathComponent

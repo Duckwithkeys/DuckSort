@@ -215,6 +215,64 @@ actor RoutedTransferService {
             }
         }
 
+        // 2.5 Optional Unified Edited JPEG Export — render each photo ONCE from its
+        // master source + `.duckedit` recipe BEFORE move cleanup removes originals,
+        // then fan out into every routed folder (e.g. each tagged person's folder).
+        var exportedJPEGCount = 0
+        if plan.exportEditedJPEGs {
+            let tempDir = fm.temporaryDirectory.appendingPathComponent("DuckSortExport-\(UUID().uuidString)", isDirectory: true)
+            try? fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: tempDir) }
+
+            for result in routingResults {
+                try Task.checkCancellation()
+                let photo = result.routed.photoSet
+                guard let masterURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { continue }
+                let recipe = EditSidecarStore.load(for: photo)
+                let tagNames = Set(result.routed.tags.map(\.name))
+                let renderedTemp = tempDir.appendingPathComponent("\(photo.id.uuidString).jpg")
+
+                do {
+                    _ = try await PhotoEditRenderer.shared.renderToJPEG(
+                        sourceURL: masterURL,
+                        recipe: recipe,
+                        destinationURL: renderedTemp,
+                        quality: plan.jpegQuality,
+                        tagNames: tagNames
+                    )
+                } catch {
+                    stampWarnings.append("JPEG export skipped for \(photo.baseName): \(error.localizedDescription)")
+                    continue
+                }
+
+                for folder in result.folders {
+                    let targetFolder: URL
+                    if let sub = plan.jpegSubfolderName?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
+                        targetFolder = folder.appendingPathComponent(sub, isDirectory: true)
+                    } else {
+                        targetFolder = folder
+                    }
+                    do {
+                        try Self.verifyContained([targetFolder], under: plan.baseDestination)
+                        try fm.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+                        try Self.verifyResolvedContainment([targetFolder], under: plan.baseDestination)
+                        var destJPEG = targetFolder.appendingPathComponent("\(photo.baseName).jpg")
+                        if fm.fileExists(atPath: destJPEG.path) {
+                            var suffix = 1
+                            repeat {
+                                destJPEG = targetFolder.appendingPathComponent("\(photo.baseName)-\(suffix).jpg")
+                                suffix += 1
+                            } while fm.fileExists(atPath: destJPEG.path)
+                        }
+                        try fm.copyItem(at: renderedTemp, to: destJPEG)
+                        exportedJPEGCount += 1
+                    } catch {
+                        stampWarnings.append("JPEG copy failed for \(photo.baseName): \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+
         var cleanupFailures: [URL] = []
         if plan.operation == .moveOriginals {
             var protectedSources = sidecarFailedSources.union(retainedSources)
@@ -251,7 +309,8 @@ actor RoutedTransferService {
             filesLeftInPlace: filesLeftInPlace,
             cleanupFailures: cleanupFailures,
             stampWarnings: stampWarnings,
-            firstSidecarFailureReason: firstSidecarFailureReason
+            firstSidecarFailureReason: firstSidecarFailureReason,
+            exportedJPEGCount: exportedJPEGCount
         )
     }
 

@@ -31,6 +31,9 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     /// Photomator `.photo-edit` sidecar bundle, if present.
     var editPath: URL?
 
+    /// DuckSort non-destructive `.duckedit` sidecar file, if present.
+    var duckEditPath: URL?
+
     var sidecarConflicts: [URL] = []
 
     // MARK: - User state
@@ -47,11 +50,13 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     // MARK: - Cached stored properties
     let displayName: String
     let preferredPreviewURL: URL?
+    /// Highest-fidelity source URL for non-destructive editing & export.
+    /// Prefers RAW over TIFF/PNG/HEIF over JPEG so RAW+JPEG pairs always develop from RAW.
+    let preferredEditMasterURL: URL?
     let mediaFormats: PhotoSetMediaFormats
     let formatLabel: String
-    /// All files that would be transferred (media + sidecar). Computed once
-    /// at init — `editPath` is never mutated after construction so this is
-    /// safe to cache.
+    /// All files that would be transferred (media + sidecars). Computed once
+    /// at init; `withDuckEditPath(_:)` rebuilds cleanly when a `.duckedit` is created/removed.
     let allFiles: [URL]
     /// Structured breakdown of every file the set owns, tagged with the
     /// role it plays. Used by the large image viewer's metadata sidebar.
@@ -63,8 +68,11 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     // MARK: - Computed properties
 
-    /// Whether Photomator has produced an edit sidecar for this photo.
-    var hasEdit: Bool { editPath != nil }
+    /// Whether DuckSort has produced a `.duckedit` sidecar for this photo.
+    var hasDuckEdit: Bool { duckEditPath != nil }
+
+    /// Whether Photomator or DuckSort has produced an edit sidecar for this photo.
+    var hasEdit: Bool { editPath != nil || duckEditPath != nil }
 
     private static func role(for url: URL) -> FileBreakdownEntry.Role {
         switch url.pathExtension.lowercased() {
@@ -75,17 +83,17 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         case "arw":                                return .raw(.sony)
         case "cr2":                                return .raw(.canonCR2)
         case "cr3":                                return .raw(.canonCR3)
-        case "nef":                                return .raw(.nikon)
+        case "nef", "nrw":                         return .raw(.nikon)
         case "dng":                                return .raw(.adobe)
         case "orf":                                return .raw(.olympus)
         case "rw2":                                return .raw(.panasonic)
         case "pef":                                return .raw(.pentax)
-        case "raw":                                return .raw(.generic)
+        case "raw", "srw":                         return .raw(.generic)
         default:                                   return .other
         }
     }
 
-    /// The count of media files (RAW/HEIF/JPEG) in this set.
+    /// The count of media files (RAW/HEIF/JPEG/PNG/TIFF/WebP) in this set.
     var mediaCount: Int { mediaFiles.count }
 
     // MARK: - Init
@@ -95,6 +103,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         baseName: String,
         mediaFiles: [URL],
         editPath: URL?,
+        duckEditPath: URL? = nil,
         totalFileSize: Int64? = nil,
         modificationDate: Date? = nil
     ) {
@@ -103,6 +112,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         let sortedFiles = mediaFiles.sorted { Self.previewRank(for: $0) < Self.previewRank(for: $1) }
         self.mediaFiles = sortedFiles
         self.editPath = editPath
+        self.duckEditPath = duckEditPath
         self.totalFileSize = totalFileSize
         self.modificationDate = modificationDate
 
@@ -110,6 +120,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
                                    .replacingOccurrences(of: "-", with: " ")
 
         self.preferredPreviewURL = sortedFiles.first
+        self.preferredEditMasterURL = sortedFiles.min { Self.editMasterRank(for: $0) < Self.editMasterRank(for: $1) }
 
         var extensions = Set<String>(minimumCapacity: sortedFiles.count)
         for url in sortedFiles {
@@ -140,35 +151,66 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         if hasHeif { parts.append("HEIF") }
         if hasJpeg { parts.append("JPEG") }
         if parts.isEmpty {
-            self.formatLabel = "MEDIA"
+            if extensions.contains("png") {
+                self.formatLabel = "PNG"
+            } else if extensions.contains("tiff") || extensions.contains("tif") {
+                self.formatLabel = "TIFF"
+            } else if extensions.contains("webp") {
+                self.formatLabel = "WEBP"
+            } else {
+                self.formatLabel = "MEDIA"
+            }
         } else {
             self.formatLabel = parts.joined(separator: " + ")
         }
 
-        // Cache allFiles (media + edit sidecar) once. `editPath` is never
-        // mutated after init, so this is safe to store as a `let`.
+        // Cache allFiles (media + edit sidecars) once.
         var all = sortedFiles
         if let editPath { all.append(editPath) }
+        if let duckEditPath { all.append(duckEditPath) }
         self.allFiles = all
 
         // Cache fileBreakdown once. The role lookup is cheap but called
         // from the large viewer's metadata sidebar on every focused-photo
         // change, so storing it avoids the per-render array allocation.
         var entries: [FileBreakdownEntry] = []
-        entries.reserveCapacity(sortedFiles.count + (editPath == nil ? 0 : 1))
+        entries.reserveCapacity(sortedFiles.count + (editPath == nil ? 0 : 1) + (duckEditPath == nil ? 0 : 1))
         for url in sortedFiles {
             entries.append(FileBreakdownEntry(url: url, role: Self.role(for: url)))
         }
         if let editPath {
             entries.append(FileBreakdownEntry(url: editPath, role: .edit))
         }
+        if let duckEditPath {
+            entries.append(FileBreakdownEntry(url: duckEditPath, role: .duckEdit))
+        }
         self.fileBreakdown = entries
+    }
+
+    /// Returns a copy of this PhotoSet with an updated `.duckedit` sidecar path,
+    /// preserving identity, selection, rating, pick, and sidecar conflict state.
+    func withDuckEditPath(_ newPath: URL?) -> PhotoSet {
+        var copy = PhotoSet(
+            id: id,
+            baseName: baseName,
+            mediaFiles: mediaFiles,
+            editPath: editPath,
+            duckEditPath: newPath,
+            totalFileSize: totalFileSize,
+            modificationDate: modificationDate
+        )
+        copy.sidecarConflicts = sidecarConflicts
+        copy.isSelected = isSelected
+        copy.rating = rating
+        copy.pick = pick
+        return copy
     }
 
     // MARK: - Hashable / Equatable
 
     nonisolated static func == (lhs: PhotoSet, rhs: PhotoSet) -> Bool {
         lhs.id == rhs.id &&
+        lhs.duckEditPath == rhs.duckEditPath &&
         lhs.sidecarConflicts == rhs.sidecarConflicts &&
         lhs.isSelected == rhs.isSelected &&
         lhs.rating == rhs.rating &&
@@ -177,6 +219,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     nonisolated func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+        hasher.combine(duckEditPath)
         hasher.combine(sidecarConflicts)
         hasher.combine(isSelected)
         hasher.combine(rating)
@@ -191,11 +234,25 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
             // HEIF carries a usable embedded preview so it can stand in for
             // the RAW when no JPEG sibling is present.
             return 1
-        case "raf", "raw":
+        case "png", "webp":
             return 2
-        default:
+        case "tif", "tiff":
             return 3
+        case "raf", "raw":
+            return 4
+        default:
+            return 5
         }
+    }
+
+    private static func editMasterRank(for url: URL) -> Int {
+        let ext = url.pathExtension.lowercased()
+        if FileExtension.rawOnlyExtensions.contains(ext) { return 0 }
+        if ext == "tif" || ext == "tiff" { return 1 }
+        if ext == "png" { return 2 }
+        if FileExtension.heifLikeExtensions.contains(ext) { return 3 }
+        if ext == "jpg" || ext == "jpeg" { return 4 }
+        return 5
     }
 }
 
@@ -215,6 +272,7 @@ struct FileBreakdownEntry: Identifiable, Hashable {
         case heif
         case raw(RawVendor)
         case edit
+        case duckEdit
         case other
     }
 
@@ -234,6 +292,7 @@ struct FileBreakdownEntry: Identifiable, Hashable {
         case .heif:        return "HEIF"
         case .raw(let v):  return v.shortLabel
         case .edit:        return "EDIT"
+        case .duckEdit:    return "DUCKEDIT"
         case .other:       return "FILE"
         }
     }

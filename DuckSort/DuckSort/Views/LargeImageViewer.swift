@@ -80,8 +80,12 @@ struct LargeImageViewer: View {
         .animation(.easeInOut(duration: 0.2), value: viewModel.isInspectorOpen)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
-        .onChange(of: viewModel.currentFocusedPhotoSet?.id) { _, _ in
+        .onAppear {
+            viewModel.loadActiveEditRecipe(for: viewModel.currentFocusedPhotoSet?.id)
+        }
+        .onChange(of: viewModel.currentFocusedPhotoSet?.id) { _, newID in
             viewModel.singleZoomState.reset()
+            viewModel.loadActiveEditRecipe(for: newID)
         }
         .onChange(of: viewModel.selectedPhotoSets.map(\.id)) { _, _ in
             viewModel.sharedZoomState.reset()
@@ -115,20 +119,33 @@ struct LargeImageViewer: View {
             Spacer()
 
             HStack(spacing: Theme.Space.s6) {
-                // Edit in Photomator (E)
+                // Built-in Develop Adjust toggle
                 Button {
-                    viewModel.openFocusedPhotoInPhotomator()
+                    viewModel.openDevelopForFocusedPhoto()
                 } label: {
-                    Label("Edit", systemImage: "slider.horizontal.3")
+                    Label("Adjust", systemImage: "slider.horizontal.3")
                         .font(Theme.Font.caption)
                         .fontWeight(.medium)
-                        .foregroundStyle(Theme.Color.textPrimary)
+                        .foregroundStyle(viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust ? Theme.Color.accent : Theme.Color.textPrimary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("Edit in Photomator (E)")
+                .help("Open built-in Develop adjustments")
+
+                // External Photomator handoff (E)
+                Button {
+                    viewModel.openFocusedPhotoInPhotomator()
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.Color.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Open in Photomator (E)")
 
                 Divider()
                     .frame(height: 14)
@@ -191,7 +208,13 @@ struct LargeImageViewer: View {
             } else if let activePhoto = viewModel.currentFocusedPhotoSet {
                 // Render only the focused photo directly instead of laying out a
                 // LazyHStack of thousands of full-screen pages on open.
-                LargeImagePane(photoSet: activePhoto, zoomState: viewModel.singleZoomState)
+                LargeImagePane(
+                    photoSet: activePhoto,
+                    zoomState: viewModel.singleZoomState,
+                    editRecipe: viewModel.activeEditRecipe,
+                    showOriginal: viewModel.isComparingOriginal,
+                    editVersion: viewModel.editVersionByPhotoID[activePhoto.id] ?? 0
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))

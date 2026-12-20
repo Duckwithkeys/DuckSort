@@ -18,10 +18,21 @@ struct PreFlightVisualizerView: View {
     @State private var simulationError: String?
     @State private var isSimulating = true
     @State private var embedMetadata = false
+    @State private var exportEditedJPEGs = false
+    @State private var jpegQuality: Double = 0.92
+    @State private var putJPEGsInSubfolder = true
 
     private var confirmedPlan: RoutedPlan {
-        RoutedPlan(operation: plan.operation, baseDestination: plan.baseDestination,
-                   rule: plan.rule, photos: plan.photos, embedMetadata: embedMetadata)
+        RoutedPlan(
+            operation: plan.operation,
+            baseDestination: plan.baseDestination,
+            rule: plan.rule,
+            photos: plan.photos,
+            embedMetadata: embedMetadata,
+            exportEditedJPEGs: exportEditedJPEGs,
+            jpegQuality: jpegQuality,
+            jpegSubfolderName: putJPEGsInSubfolder ? "Edited JPEGs" : nil
+        )
     }
     @State private var summaryStats = SummaryStats()
     @State private var collapsedFolders: Set<URL> = []
@@ -192,6 +203,26 @@ struct PreFlightVisualizerView: View {
                     .toggleStyle(.checkbox)
                     .disabled(isSimulating)
                     .help("Embed ratings, flags, keywords and captions for import. Keep XMP sidecars and leave originals unchanged.")
+            }
+
+            Toggle("Also Export Edited JPEGs", isOn: $exportEditedJPEGs)
+                .toggleStyle(.checkbox)
+                .disabled(isSimulating)
+                .help("Render full-resolution JPEGs from each photo's edit master + .duckedit sidecar with EXIF and keywords embedded.")
+
+            if exportEditedJPEGs {
+                Picker("Quality", selection: $jpegQuality) {
+                    Text("85%").tag(0.85)
+                    Text("92%").tag(0.92)
+                    Text("100%").tag(1.0)
+                }
+                .labelsHidden()
+                .frame(width: 72)
+
+                Toggle("Subfolder", isOn: $putJPEGsInSubfolder)
+                    .toggleStyle(.checkbox)
+                    .disabled(isSimulating)
+                    .help("Place rendered JPEGs inside an 'Edited JPEGs' subfolder.")
             }
 
             Button(action: { onConfirm(confirmedPlan) }) {

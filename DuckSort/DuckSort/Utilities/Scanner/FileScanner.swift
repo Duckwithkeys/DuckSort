@@ -16,10 +16,12 @@ enum FileExtension: String, CaseIterable, Sendable {
     case rawCanon2   = "cr2"
     case rawCanon3   = "cr3"
     case rawNikon    = "nef"
+    case rawNikonNRW = "nrw"
     case rawAdobe    = "dng"
     case rawOlympus  = "orf"
     case rawPanasonic = "rw2"
     case rawPentax   = "pef"
+    case rawSamsung  = "srw"
     
     case hif         = "hif"
     case heic        = "heic"
@@ -31,16 +33,28 @@ enum FileExtension: String, CaseIterable, Sendable {
     
     case jpeg        = "jpg"
     case jpegExtended = "jpeg"
+    case png         = "png"
+    case tiff        = "tiff"
+    case tif         = "tif"
+    case webp        = "webp"
     
     case photoEdit   = "photo-edit"
+    case duckEdit    = "duckedit"
 
     static let imageExtensions: Set<FileExtension> = [
-        .rawFuji, .rawGeneric, .rawSony, .rawCanon2, .rawCanon3, .rawNikon, .rawAdobe, .rawOlympus, .rawPanasonic, .rawPentax,
-        .hif, .heic, .heif, .heics, .heifs, .avif, .avifs, .jpeg, .jpegExtended
+        .rawFuji, .rawGeneric, .rawSony, .rawCanon2, .rawCanon3, .rawNikon, .rawNikonNRW,
+        .rawAdobe, .rawOlympus, .rawPanasonic, .rawPentax, .rawSamsung,
+        .hif, .heic, .heif, .heics, .heifs, .avif, .avifs,
+        .jpeg, .jpegExtended, .png, .tiff, .tif, .webp
+    ]
+
+    static let rawOnlyExtensions: Set<String> = [
+        "raf", "raw", "arw", "cr2", "cr3", "nef", "nrw", "dng", "orf", "rw2", "pef", "srw"
     ]
 
     static let rawLikeExtensions: Set<String> = [
-        "heic", "heif", "hif", "heics", "heifs", "avif", "avifs", "raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"
+        "heic", "heif", "hif", "heics", "heifs", "avif", "avifs",
+        "raf", "arw", "cr2", "cr3", "nef", "nrw", "dng", "orf", "rw2", "pef", "srw"
     ]
 
     /// Extensions that should be treated as HEIF-family image containers.
@@ -61,6 +75,10 @@ enum FileExtension: String, CaseIterable, Sendable {
             return "public.jpeg" as CFString
         case "png":
             return "public.png" as CFString
+        case "tif", "tiff":
+            return "public.tiff" as CFString
+        case "webp":
+            return "org.webmproject.webp" as CFString
         default:
             return nil
         }
@@ -131,6 +149,7 @@ struct FileScanner: Sendable {
 
             var mediaURLsByBaseName: [String: [URL]] = [:]
             var sidecars: [String: URL] = [:]
+            var duckEditSidecars: [String: URL] = [:]
             var fileSizesByGroup: [String: Int64] = [:]
             var modDatesByGroup: [String: Date] = [:]
             var ignoredFileCount = 0
@@ -184,6 +203,13 @@ struct FileScanner: Sendable {
                     if values.isDirectory == true || values.isPackage == true {
                         enumerator.skipDescendants()
                     }
+                } else if extensionKind == .duckEdit,
+                          values.isRegularFile == true,
+                          !baseName.isEmpty {
+                    duckEditSidecars[groupingKey] = standardizedURL
+                    if let size = values.fileSize {
+                        fileSizesByGroup[groupingKey, default: 0] += Int64(size)
+                    }
                 } else {
                     ignoredFileCount += 1
                 }
@@ -192,6 +218,7 @@ struct FileScanner: Sendable {
             let photoSets = Self.assemble(
                 media: mediaURLsByBaseName,
                 sidecars: sidecars,
+                duckEditSidecars: duckEditSidecars,
                 xmpPaths: xmpPaths,
                 fileSizes: fileSizesByGroup,
                 modDates: modDatesByGroup
@@ -221,6 +248,7 @@ struct FileScanner: Sendable {
 
             var mediaURLsByBaseName: [String: [URL]] = [:]
             var sidecars: [String: URL] = [:]
+            var duckEditSidecars: [String: URL] = [:]
             var fileSizesByGroup: [String: Int64] = [:]
             var modDatesByGroup: [String: Date] = [:]
             var ignoredFileCount = 0
@@ -258,6 +286,13 @@ struct FileScanner: Sendable {
                         if let size = values.fileSize {
                             fileSizesByGroup[groupingKey, default: 0] += Int64(size)
                         }
+                    } else if extensionKind == .duckEdit,
+                              values.isRegularFile == true,
+                              !baseName.isEmpty {
+                        duckEditSidecars[groupingKey] = standardizedURL
+                        if let size = values.fileSize {
+                            fileSizesByGroup[groupingKey, default: 0] += Int64(size)
+                        }
                     } else {
                         ignoredFileCount += 1
                     }
@@ -270,6 +305,7 @@ struct FileScanner: Sendable {
             let photoSets = Self.assemble(
                 media: mediaURLsByBaseName,
                 sidecars: sidecars,
+                duckEditSidecars: duckEditSidecars,
                 fileSizes: fileSizesByGroup,
                 modDates: modDatesByGroup
             )
@@ -290,6 +326,7 @@ struct FileScanner: Sendable {
     private static func assemble(
         media: [String: [URL]],
         sidecars: [String: URL],
+        duckEditSidecars: [String: URL] = [:],
         xmpPaths: Set<String>? = nil,
         fileSizes: [String: Int64] = [:],
         modDates: [String: Date] = [:]
@@ -303,6 +340,7 @@ struct FileScanner: Sendable {
                 baseName: displayBaseName(for: groupingKey),
                 mediaFiles: mediaURLs,
                 editPath: sidecars[groupingKey],
+                duckEditPath: duckEditSidecars[groupingKey],
                 totalFileSize: fileSizes[groupingKey],
                 modificationDate: modDates[groupingKey]
             )
@@ -325,6 +363,7 @@ struct FileScanner: Sendable {
                 baseName: displayBaseName(for: groupingKey),
                 mediaFiles: [],
                 editPath: path,
+                duckEditPath: duckEditSidecars[groupingKey],
                 totalFileSize: fileSizes[groupingKey],
                 modificationDate: modDates[groupingKey]
             ))

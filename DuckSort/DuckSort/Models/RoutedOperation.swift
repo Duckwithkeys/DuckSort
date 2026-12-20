@@ -59,13 +59,19 @@ struct RoutedPlan: Identifiable, Sendable {
     let rule: [ExportPathComponent]
     let photos: [RoutedPhoto]
     let embedMetadata: Bool
+    let exportEditedJPEGs: Bool
+    let jpegQuality: Double
+    let jpegSubfolderName: String?
 
     init(
         operation: RoutedOperation,
         baseDestination: URL,
         rule: [ExportPathComponent],
         photos: [RoutedPhoto],
-        embedMetadata: Bool = false
+        embedMetadata: Bool = false,
+        exportEditedJPEGs: Bool = false,
+        jpegQuality: Double = 0.92,
+        jpegSubfolderName: String? = "Edited JPEGs"
     ) {
         self.operation = operation
         // macOS can shorten /private/tmp to /tmp for an existing directory
@@ -75,6 +81,9 @@ struct RoutedPlan: Identifiable, Sendable {
         self.rule = rule
         self.photos = photos
         self.embedMetadata = operation == .copyOriginals && embedMetadata
+        self.exportEditedJPEGs = exportEditedJPEGs
+        self.jpegQuality = jpegQuality
+        self.jpegSubfolderName = jpegSubfolderName
     }
 }
 
@@ -88,4 +97,5 @@ struct RoutedSummary: Sendable {
     let cleanupFailures: [URL]
     var stampWarnings: [String] = []
     var firstSidecarFailureReason: String? = nil
+    var exportedJPEGCount: Int = 0
 }

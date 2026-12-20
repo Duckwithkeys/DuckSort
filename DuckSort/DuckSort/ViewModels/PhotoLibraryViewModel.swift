@@ -138,6 +138,23 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Built-in Develop (Non-Destructive Editing) State
+
+    enum ViewerInspectorTab: String, CaseIterable, Identifiable {
+        case info = "Info"
+        case adjust = "Adjust"
+        var id: String { rawValue }
+    }
+
+    @Published var viewerInspectorTab: ViewerInspectorTab = .info
+    @Published var activeEditRecipe: PhotoEditRecipe = .identity
+    @Published var isComparingOriginal: Bool = false
+    @Published var isAutoEnhancing: Bool = false
+    @Published var copiedEditRecipe: PhotoEditRecipe? = nil
+    @Published var editVersionByPhotoID: [UUID: Int] = [:]
+    private var activeEditPhotoID: UUID? = nil
+    private var editSaveTask: Task<Void, Never>? = nil
+
     @Published var speedCullingEnabled: Bool = false {
         didSet {
             guard !isInitializing else { return }
@@ -1942,6 +1959,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
     
     func closeLargeImageViewer() {
+        flushActiveEditSave()
+        isComparingOriginal = false
         isLargeImageViewerOpen = false
         statusMessage = "Exited viewer mode."
     }
@@ -3122,6 +3141,172 @@ final class PhotoLibraryViewModel: ObservableObject {
             photoSets: photoSets,
             photoSetIndex: photoSetIndex
         )
+    }
+
+    // MARK: - Built-in Develop Actions
+
+    func openDevelopForFocusedPhoto() {
+        if !isLargeImageViewerOpen {
+            openLargeImageViewer()
+        }
+        guard isLargeImageViewerOpen else { return }
+        isInspectorOpen = true
+        viewerInspectorTab = .adjust
+        if let photo = currentFocusedPhotoSet {
+            loadActiveEditRecipe(for: photo.id)
+        }
+    }
+
+    func loadActiveEditRecipe(for photoID: UUID?) {
+        if activeEditPhotoID != photoID {
+            flushActiveEditSave()
+            isComparingOriginal = false
+        }
+        activeEditPhotoID = photoID
+        guard let photoID, let index = photoSetIndex[photoID] else {
+            activeEditRecipe = .identity
+            return
+        }
+        activeEditRecipe = EditSidecarStore.load(for: photoSets[index])
+    }
+
+    func updateActiveEditRecipe(_ recipe: PhotoEditRecipe, for photoID: UUID) {
+        let clamped = recipe.clamped()
+        activeEditPhotoID = photoID
+        activeEditRecipe = clamped
+        editVersionByPhotoID[photoID, default: 0] += 1
+
+        if let index = photoSetIndex[photoID] {
+            let expectedURL: URL? = clamped.isIdentity ? nil : EditSidecarStore.sidecarURL(for: photoSets[index])
+            if photoSets[index].duckEditPath != expectedURL {
+                var updated = photoSets
+                updated[index] = updated[index].withDuckEditPath(expectedURL)
+                photoSets = updated
+            }
+        }
+
+        editSaveTask?.cancel()
+        editSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.persistEditRecipe(clamped, for: photoID)
+        }
+    }
+
+    func flushActiveEditSave() {
+        editSaveTask?.cancel()
+        editSaveTask = nil
+        if let photoID = activeEditPhotoID {
+            persistEditRecipe(activeEditRecipe, for: photoID)
+        }
+    }
+
+    private func persistEditRecipe(_ recipe: PhotoEditRecipe, for photoID: UUID) {
+        guard let index = photoSetIndex[photoID] else { return }
+        let photo = photoSets[index]
+        do {
+            let savedURL = try EditSidecarStore.save(recipe, for: photo)
+            if photoSets[index].duckEditPath != savedURL {
+                var updated = photoSets
+                updated[index] = updated[index].withDuckEditPath(savedURL)
+                photoSets = updated
+            }
+        } catch {
+            errorMessage = "Failed to save edit sidecar for \(photo.baseName): \(error.localizedDescription)"
+        }
+    }
+
+    func autoEnhanceFocusedPhoto() {
+        guard let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL,
+              !isAutoEnhancing else { return }
+        let targetID = photo.id
+        let existing = activeEditPhotoID == targetID ? activeEditRecipe : EditSidecarStore.load(for: photo)
+        isAutoEnhancing = true
+        Task {
+            let enhanced = await PhotoEditRenderer.shared.autoEnhance(
+                sourceURL: sourceURL,
+                preservingGeometryFrom: existing
+            )
+            await MainActor.run {
+                self.isAutoEnhancing = false
+                if self.currentFocusedPhotoSet?.id == targetID {
+                    self.updateActiveEditRecipe(enhanced, for: targetID)
+                    self.showCullingToast(icon: "sparkles", text: "Auto Enhanced", isPositive: true)
+                }
+            }
+        }
+    }
+
+    func resetFocusedPhotoEdits() {
+        guard let photo = currentFocusedPhotoSet else { return }
+        updateActiveEditRecipe(.identity, for: photo.id)
+        showCullingToast(icon: "arrow.counterclockwise", text: "Edits Reset")
+    }
+
+    func copyFocusedPhotoEdits() {
+        guard let photo = currentFocusedPhotoSet else { return }
+        let recipe = activeEditPhotoID == photo.id ? activeEditRecipe : EditSidecarStore.load(for: photo)
+        copiedEditRecipe = recipe
+        showCullingToast(icon: "doc.on.doc", text: "Edits Copied")
+    }
+
+    func pasteEditsToSelection() {
+        guard let copied = copiedEditRecipe else { return }
+        let targets = batchTargetPhotoSets
+        guard !targets.isEmpty else { return }
+        var updated = photoSets
+        for photo in targets {
+            guard let index = photoSetIndex[photo.id] else { continue }
+            var merged = copied
+            // Keep each destination photo's own crop/rotation when pasting color/light edits.
+            let existing = EditSidecarStore.load(for: photo)
+            merged.cropRect = existing.cropRect
+            merged.straightenAngle = existing.straightenAngle
+            merged.rotationQuarterTurns = existing.rotationQuarterTurns
+            merged.flipHorizontal = existing.flipHorizontal
+            merged.flipVertical = existing.flipVertical
+            do {
+                let savedURL = try EditSidecarStore.save(merged, for: photo)
+                updated[index] = updated[index].withDuckEditPath(savedURL)
+                editVersionByPhotoID[photo.id, default: 0] += 1
+                if photo.id == activeEditPhotoID {
+                    activeEditRecipe = merged
+                }
+            } catch {
+                errorMessage = "Failed to paste edits onto \(photo.baseName): \(error.localizedDescription)"
+            }
+        }
+        photoSets = updated
+        showCullingToast(icon: "doc.on.clipboard", text: "Pasted to \(targets.count)", isPositive: true)
+    }
+
+    func batchApplyPreset(_ preset: DevelopPreset) {
+        let targets = batchTargetPhotoSets
+        guard !targets.isEmpty else { return }
+        var updated = photoSets
+        for photo in targets {
+            guard let index = photoSetIndex[photo.id] else { continue }
+            var recipe = preset.recipe
+            let existing = EditSidecarStore.load(for: photo)
+            recipe.cropRect = existing.cropRect
+            recipe.straightenAngle = existing.straightenAngle
+            recipe.rotationQuarterTurns = existing.rotationQuarterTurns
+            recipe.flipHorizontal = existing.flipHorizontal
+            recipe.flipVertical = existing.flipVertical
+            do {
+                let savedURL = try EditSidecarStore.save(recipe, for: photo)
+                updated[index] = updated[index].withDuckEditPath(savedURL)
+                editVersionByPhotoID[photo.id, default: 0] += 1
+                if photo.id == activeEditPhotoID {
+                    activeEditRecipe = recipe
+                }
+            } catch {
+                errorMessage = "Failed to apply preset to \(photo.baseName): \(error.localizedDescription)"
+            }
+        }
+        photoSets = updated
+        showCullingToast(icon: "wand.and.stars", text: preset.name, isPositive: true)
     }
 
     // MARK: - External Editor Handoff

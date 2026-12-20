@@ -29,8 +29,13 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
 struct LargeImagePane: View {
     let photoSet: PhotoSet
     @ObservedObject var zoomState: SynchronizedZoomState
+    var editRecipe: PhotoEditRecipe? = nil
+    var showOriginal: Bool = false
+    var editVersion: Int = 0
     var onEdit: (() -> Void)? = nil
     @StateObject private var imageLoader = LargeImageLoader()
+    @State private var editedPreview: NSImage? = nil
+    @State private var editedPreviewPhotoID: UUID? = nil
 
     private let minZoom: CGFloat = 0.5
     private let maxZoom: CGFloat = 5.0
@@ -45,7 +50,14 @@ struct LargeImagePane: View {
                 Color.clear
                     .ignoresSafeArea()
 
-                let highResImage = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil) ?? LargeImageLoader.cachedImage(for: photoSet.preferredPreviewURL)
+                let activeEditImage: NSImage? = {
+                    guard let recipe = editRecipe, !recipe.isIdentity, !showOriginal,
+                          editedPreviewPhotoID == photoSet.id else { return nil }
+                    return editedPreview
+                }()
+                let highResImage = activeEditImage
+                    ?? (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil)
+                    ?? LargeImageLoader.cachedImage(for: photoSet.preferredPreviewURL)
                 let lowResImage = photoSet.preferredPreviewURL.flatMap {
                     ThumbnailCache.global.anyCachedImage(for: $0)
                 }
@@ -138,8 +150,31 @@ struct LargeImagePane: View {
             }
         }
         .task(id: photoSet.id) {
+            editedPreview = nil
+            editedPreviewPhotoID = nil
             await imageLoader.load(url: photoSet.preferredPreviewURL)
         }
+        .task(id: EditedPreviewTaskKey(photoID: photoSet.id, version: editVersion, showOriginal: showOriginal, hasRecipe: (editRecipe?.isIdentity == false))) {
+            guard let recipe = editRecipe, !recipe.isIdentity, !showOriginal,
+                  let sourceURL = photoSet.preferredEditMasterURL ?? photoSet.preferredPreviewURL else {
+                editedPreview = nil
+                editedPreviewPhotoID = nil
+                return
+            }
+            let targetPhotoID = photoSet.id
+            if let cg = await PhotoEditRenderer.shared.renderPreview(sourceURL: sourceURL, recipe: recipe, maxDimension: 1800),
+               !Task.isCancelled {
+                editedPreview = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                editedPreviewPhotoID = targetPhotoID
+            }
+        }
+    }
+
+    private struct EditedPreviewTaskKey: Equatable {
+        let photoID: UUID
+        let version: Int
+        let showOriginal: Bool
+        let hasRecipe: Bool
     }
 
     @MainActor

@@ -19,6 +19,22 @@ struct LargeImageViewerSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Picker("Inspector Tab", selection: $viewModel.viewerInspectorTab) {
+                ForEach(PhotoLibraryViewModel.ViewerInspectorTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, Theme.Space.s12)
+            .padding(.vertical, Theme.Space.s8)
+
+            Divider()
+                .background(Theme.Color.separator)
+
+            if viewModel.viewerInspectorTab == .adjust, let photo = viewModel.currentFocusedPhotoSet {
+                DevelopInspectorView(viewModel: viewModel, photo: photo)
+            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.s20) {
                     quickActionsSection
@@ -467,6 +483,7 @@ struct LargeImageViewerSidebar: View {
                 }
                 .padding(Theme.Space.s14)
             }
+            }
         }
         .frame(width: 290)
         .background(.regularMaterial)
@@ -738,8 +755,9 @@ private struct FileListRow: View {
         case .jpeg:   return Theme.Color.FileColor.jpeg
         case .heif:   return Theme.Color.FileColor.heif
         case .raw:    return Theme.Color.FileColor.raw
-        case .edit:   return Theme.Color.warning
-        case .other:  return Theme.Color.FileColor.other
+        case .edit:     return Theme.Color.warning
+        case .duckEdit: return Theme.Color.accent
+        case .other:    return Theme.Color.FileColor.other
         }
     }
 
