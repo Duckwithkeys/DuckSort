@@ -860,6 +860,20 @@ struct DevelopInspectorView: View {
                     .foregroundStyle(.white)
                 Spacer()
                 Button {
+                    viewModel.showMaskOverlay.toggle()
+                    viewModel.refreshActiveMaskOverlay()
+                } label: {
+                    Text(viewModel.showMaskOverlay ? "Hide" : "Show")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(viewModel.showMaskOverlay ? Color.red : .white.opacity(0.85))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(viewModel.showMaskOverlay ? Color.red.opacity(0.20) : Color.white.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Show or hide red mask preview overlay")
+
+                Button {
                     viewModel.invertMaskLayer(id: layer.id)
                 } label: {
                     Label(layer.inverted ? "Inverted" : "Invert", systemImage: "circle.lefthalf.filled")
@@ -870,6 +884,20 @@ struct DevelopInspectorView: View {
                         .background(layer.inverted ? Color.accentColor : Color.white.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.plain)
+            }
+
+            if layer.adjustments.isIdentity {
+                HStack(spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text(layer.kind == .brush && layer.brushStrokes.isEmpty
+                         ? "Paint on the photo to build a mask"
+                         : "Mask active — adjust sliders below to edit this area")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             PhotomatorGradientSlider(title: "Opacity", value: layerBinding.opacity, range: EditSliderRange.unipolar, resetValue: 100) {
@@ -899,6 +927,23 @@ struct DevelopInspectorView: View {
                             .background(viewModel.brushIsErase ? Color.accentColor : Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
+                    Button {
+                        var r = viewModel.activeEditRecipe
+                        guard layerIndex < r.masks.count else { return }
+                        r.masks[layerIndex].brushStrokes = []
+                        viewModel.updateActiveEditRecipe(r, for: photo.id)
+                        viewModel.refreshActiveMaskOverlay()
+                        viewModel.refreshLayerThumbnails()
+                    } label: {
+                        Label("Clear", systemImage: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(layer.brushStrokes.isEmpty)
+                    .help("Clear all brush strokes on this mask")
                 }
                 PhotomatorGradientSlider(title: "Brush Size", value: $viewModel.brushRadius, range: 0.01...0.22, suffix: "", resetValue: 0.06, decimals: 2)
                 PhotomatorGradientSlider(title: "Softness", value: $viewModel.brushSoftness, range: 0...1, suffix: "", resetValue: 0.5, decimals: 2)
@@ -1171,12 +1216,25 @@ struct DevelopInspectorView: View {
                         viewModel.resetFocusedPhotoEdits()
                     }
                 } label: {
-                    Text("Reset")
+                    Text(viewModel.developToolMode == .adjust && viewModel.selectedMaskLayerID != nil ? "Reset Layer" : "Reset")
                         .font(.system(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
                 }
                 .buttonStyle(.bordered)
+
+                if viewModel.developToolMode == .adjust && viewModel.selectedMaskLayerID != nil {
+                    Button {
+                        viewModel.revertFocusedPhotoToOriginal()
+                    } label: {
+                        Text("Revert")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.bordered)
+                    .help("Remove all edits, masks, and the .duckedit sidecar")
+                }
 
                 if viewModel.developToolMode == .adjust {
                     Menu {
@@ -1184,6 +1242,11 @@ struct DevelopInspectorView: View {
                             viewModel.autoEnhanceFocusedPhoto()
                         } label: {
                             Label("Auto Enhance (ML)", systemImage: "sparkles")
+                        }
+                        Button(role: .destructive) {
+                            viewModel.revertFocusedPhotoToOriginal()
+                        } label: {
+                            Label("Revert to Original", systemImage: "arrow.uturn.backward")
                         }
                         Divider()
                         Button {

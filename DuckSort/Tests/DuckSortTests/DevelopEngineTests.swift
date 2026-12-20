@@ -1661,4 +1661,88 @@ struct DevelopEngineTests {
         #expect(decoded.lensDistortion == 0)
         #expect(decoded.isIdentity)
     }
+
+    // MARK: - 8. Revert to Original & Reset Empty Mask Cleanup
+
+    @Test("revertFocusedPhotoToOriginal deletes .duckedit immediately and clears badges, mask overlay, and RAW source")
+    @MainActor
+    func revertFocusedPhotoToOriginalCleansEverything() async throws {
+        let dir = try makeTempDir("DuckSortRevert")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpgURL = dir.appendingPathComponent("IMG_01.JPG")
+        let rafURL = dir.appendingPathComponent("IMG_01.RAF")
+        try Data([0xFF, 0xD8]).write(to: jpgURL)
+        try Data([0x00, 0x01]).write(to: rafURL)
+
+        let photo = PhotoSet(baseName: "IMG_01", mediaFiles: [jpgURL, rafURL], editPath: nil)
+        let vm = PhotoLibraryViewModel()
+        vm.photoSets = [photo]
+        await Task.yield()
+        vm.focusedPhotoIndex = 0
+        vm.loadActiveEditRecipe(for: photo.id)
+
+        // Apply edits + a brush mask and flush immediately to disk
+        vm.addMaskLayer(kind: .brush)
+        var r = vm.activeEditRecipe
+        r.exposure = 35
+        vm.updateActiveEditRecipe(r, for: photo.id)
+        vm.flushActiveEditSave()
+
+        let sidecarURL = try #require(EditSidecarStore.sidecarURL(for: photo))
+        #expect(FileManager.default.fileExists(atPath: sidecarURL.path))
+        #expect(vm.photoSets[0].hasDuckEdit)
+        #expect(vm.photoSets[0].hasEdit)
+        #expect(vm.selectedMaskLayerID != nil)
+        #expect(vm.showMaskOverlay)
+
+        // Revert to Original must remove sidecar immediately with zero debounce delay
+        vm.revertFocusedPhotoToOriginal()
+        #expect(!FileManager.default.fileExists(atPath: sidecarURL.path))
+        #expect(vm.activeEditRecipe.isIdentity)
+        #expect(!vm.photoSets[0].hasDuckEdit)
+        #expect(!vm.photoSets[0].hasEdit)
+        #expect(vm.selectedMaskLayerID == nil)
+        #expect(!vm.showMaskOverlay)
+        #expect(vm.activeMaskOverlayImage == nil)
+        #expect(vm.activeViewerSourceKind == .jpeg)
+    }
+
+    @Test("resetFocusedPhotoEdits on an unadjusted Brush mask removes the empty mask and .duckedit badge")
+    @MainActor
+    func resetOnUnadjustedBrushMaskRemovesMaskAndSidecar() async throws {
+        let dir = try makeTempDir("DuckSortResetMask")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpgURL = dir.appendingPathComponent("IMG_02.JPG")
+        try Data([0xFF, 0xD8]).write(to: jpgURL)
+
+        let photo = PhotoSet(baseName: "IMG_02", mediaFiles: [jpgURL], editPath: nil)
+        let vm = PhotoLibraryViewModel()
+        vm.photoSets = [photo]
+        await Task.yield()
+        vm.focusedPhotoIndex = 0
+        vm.loadActiveEditRecipe(for: photo.id)
+
+        vm.addMaskLayer(kind: .brush)
+        let layerID = try #require(vm.selectedMaskLayerID)
+        vm.appendBrushStroke(
+            BrushStroke(points: [NormalizedPoint(x: 0.3, y: 0.3)], radius: 0.06, softness: 0.5, isErase: false),
+            to: layerID
+        )
+        vm.flushActiveEditSave()
+
+        let sidecarURL = try #require(EditSidecarStore.sidecarURL(for: photo))
+        #expect(FileManager.default.fileExists(atPath: sidecarURL.path))
+        #expect(vm.photoSets[0].hasDuckEdit)
+
+        // Pressing Reset Layer on a mask with 0% slider changes removes the empty mask & sidecar cleanly
+        vm.resetFocusedPhotoEdits()
+        #expect(vm.activeEditRecipe.isIdentity)
+        #expect(vm.activeEditRecipe.masks.isEmpty)
+        #expect(vm.selectedMaskLayerID == nil)
+        #expect(!vm.showMaskOverlay)
+        #expect(!vm.photoSets[0].hasDuckEdit)
+        #expect(!FileManager.default.fileExists(atPath: sidecarURL.path))
+    }
 }

@@ -3414,6 +3414,11 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
 
         editSaveTask?.cancel()
+        if clamped.isIdentity {
+            editSaveTask = nil
+            persistEditRecipe(.identity, for: photoID)
+            return
+        }
         editSaveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let self else { return }
@@ -3470,19 +3475,71 @@ final class PhotoLibraryViewModel: ObservableObject {
         guard let photo = currentFocusedPhotoSet else { return }
         if let layerID = selectedMaskLayerID,
            let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == layerID }) {
-            var recipe = activeEditRecipe
-            recipe.masks[idx].adjustments = AdjustmentSet()
-            updateActiveEditRecipe(recipe, for: photo.id)
-            showCullingToast(icon: "arrow.counterclockwise", text: "Layer Reset")
+            let layer = activeEditRecipe.masks[idx]
+            if !layer.adjustments.isIdentity {
+                var recipe = activeEditRecipe
+                recipe.masks[idx].adjustments = AdjustmentSet()
+                updateActiveEditRecipe(recipe, for: photo.id)
+                showCullingToast(icon: "arrow.counterclockwise", text: "Layer Reset")
+            } else {
+                var recipe = activeEditRecipe
+                recipe.masks.remove(at: idx)
+                if recipe.isIdentity {
+                    revertFocusedPhotoToOriginal()
+                } else {
+                    selectedMaskLayerID = nil
+                    showMaskOverlay = false
+                    activeMaskOverlayImage = nil
+                    layerThumbnails.removeValue(forKey: layerID)
+                    updateActiveEditRecipe(recipe, for: photo.id)
+                    showCullingToast(icon: "trash", text: "Empty Mask Removed")
+                }
+            }
         } else {
-            updateActiveEditRecipe(.identity, for: photo.id)
-            selectedMaskLayerID = nil
-            showMaskOverlay = false
-            showVignetteOnCanvas = false
-            activeMaskOverlayImage = nil
-            layerThumbnails = [:]
-            showCullingToast(icon: "arrow.counterclockwise", text: "Edits Reset")
+            revertFocusedPhotoToOriginal()
         }
+    }
+
+    func revertFocusedPhotoToOriginal() {
+        guard let photo = currentFocusedPhotoSet else { return }
+        editSaveTask?.cancel()
+        editSaveTask = nil
+        maskOverlayTask?.cancel()
+        maskOverlayTask = nil
+
+        let photoID = photo.id
+        activeEditPhotoID = photoID
+        activeEditRecipe = .identity
+        editVersionByPhotoID[photoID, default: 0] += 1
+        selectedMaskLayerID = nil
+        showMaskOverlay = false
+        showVignetteOnCanvas = false
+        activeMaskOverlayImage = nil
+        layerThumbnails = [:]
+        isComparingOriginal = false
+        isEyedropperActive = false
+
+        if let index = photoSetIndex[photoID] {
+            let targetPhoto = photoSets[index]
+            do {
+                try EditSidecarStore.delete(for: targetPhoto)
+            } catch {
+                errorMessage = "Failed to remove edit sidecar for \(targetPhoto.baseName): \(error.localizedDescription)"
+            }
+            if targetPhoto.duckEditPath != nil {
+                var updated = photoSets
+                updated[index] = updated[index].withDuckEditPath(nil)
+                photoSets = updated
+            }
+            let resolved = targetPhoto.withDuckEditPath(nil).activeViewerSource(
+                isRenderingDevelopEdit: false,
+                preferRAWPreview: preferRAWPreviewInViewer
+            )
+            activeViewerSourceKind = resolved.kind
+            activeViewerSourceFilename = resolved.url?.lastPathComponent ?? ""
+        }
+
+        showCullingToast(icon: "arrow.uturn.backward", text: "Reverted to Original")
     }
 
     func exportFocusedPhoto(format: ExportImageFormat, quality: Double = 0.92) {

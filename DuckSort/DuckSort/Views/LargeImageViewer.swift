@@ -109,6 +109,11 @@ struct LargeImageViewer: View {
         .onChange(of: viewModel.selectedPhotoSets.map(\.id)) { _, _ in
             viewModel.sharedZoomState.reset()
         }
+        .onChange(of: viewModel.viewerInspectorTab) { _, newTab in
+            if newTab != .adjust {
+                viewModel.isEyedropperActive = false
+            }
+        }
     }
 
     private func sourceColor(for kind: ActiveViewerSourceKind) -> Color {
@@ -148,6 +153,20 @@ struct LargeImageViewer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
             } else if let activePhoto = viewModel.currentFocusedPhotoSet {
+                let isAdjustVisible = viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust
+                let hasInteractiveTool: Bool = {
+                    guard isAdjustVisible else { return false }
+                    if viewModel.developToolMode == .crop { return true }
+                    if viewModel.isEyedropperActive { return true }
+                    if viewModel.showVignetteOnCanvas {
+                        let activeAdj = viewModel.selectedMaskLayer?.adjustments ?? viewModel.activeEditRecipe.base
+                        if activeAdj.vignetteEnabled { return true }
+                    }
+                    if let kind = viewModel.selectedMaskLayer?.kind {
+                        return kind == .brush || kind == .linearGradient || kind == .radialGradient
+                    }
+                    return false
+                }()
                 // Render only the focused photo directly instead of laying out a
                 // LazyHStack of thousands of full-screen pages on open.
                 LargeImagePane(
@@ -156,7 +175,11 @@ struct LargeImageViewer: View {
                     editRecipe: viewModel.activeEditRecipe,
                     showOriginal: viewModel.isComparingOriginal,
                     editVersion: viewModel.editVersionByPhotoID[activePhoto.id] ?? 0,
-                    viewModel: viewModel
+                    viewModel: viewModel,
+                    isAdjustOverlayVisible: isAdjustVisible,
+                    developToolMode: viewModel.developToolMode,
+                    preferRAWPreview: viewModel.preferRAWPreviewInViewer,
+                    hasInteractiveOverlayTool: hasInteractiveTool
                 )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
@@ -353,8 +376,28 @@ private struct ViewerControlBarContent: View {
             .background(Color.white.opacity(0.05), in: Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 0.7))
 
-            // Right: Compare, Export Menu, Photomator, Inspector, Close
+            // Right: Revert to Original, Compare, Export Menu, Photomator, Inspector, Close
             HStack(spacing: Theme.Space.s6) {
+                if hasDevelopEdit || (activePhoto?.hasDuckEdit == true) {
+                    Button {
+                        viewModel.revertFocusedPhotoToOriginal()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("Revert to Original")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Color.white.opacity(0.11), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Remove all adjustments, masks, and the .duckedit sidecar for this photo")
+                }
+
                 if hasDevelopEdit {
                     Button {
                         viewModel.isComparingOriginal.toggle()

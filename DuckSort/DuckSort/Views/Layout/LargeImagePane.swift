@@ -104,26 +104,14 @@ struct LargeImagePane: View {
     var showOriginal: Bool = false
     var editVersion: Int = 0
     var viewModel: PhotoLibraryViewModel? = nil
+    var isAdjustOverlayVisible: Bool = false
+    var developToolMode: PhotoLibraryViewModel.DevelopToolMode = .adjust
+    var preferRAWPreview: Bool = false
+    var hasInteractiveOverlayTool: Bool = false
     var onEdit: (() -> Void)? = nil
     @StateObject private var imageLoader = LargeImageLoader()
     @State private var editedPreview: NSImage? = nil
     @State private var editedPreviewPhotoID: UUID? = nil
-
-    private var hasInteractiveOverlayTool: Bool {
-        guard let vm = viewModel,
-              vm.isInspectorOpen,
-              vm.viewerInspectorTab == .adjust else { return false }
-        if vm.developToolMode == .crop { return true }
-        if vm.isEyedropperActive { return true }
-        if vm.showVignetteOnCanvas {
-            let activeAdj = vm.selectedMaskLayer?.adjustments ?? vm.activeEditRecipe.base
-            if activeAdj.vignetteEnabled { return true }
-        }
-        if let kind = vm.selectedMaskLayer?.kind {
-            if kind == .brush || kind == .linearGradient || kind == .radialGradient { return true }
-        }
-        return false
-    }
 
     private func fittedSize(for imageSize: CGSize, in containerSize: CGSize) -> CGSize {
         guard imageSize.width > 0, imageSize.height > 0,
@@ -144,8 +132,8 @@ struct LargeImagePane: View {
                 Color.clear
                     .ignoresSafeArea()
 
-                let isCropMode = (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
-                let preferRAW = (viewModel?.preferRAWPreviewInViewer == true && photoSet.hasRAWAndJPEG && !showOriginal)
+                let isCropMode = (isAdjustOverlayVisible && developToolMode == .crop)
+                let preferRAW = (preferRAWPreview && photoSet.hasRAWAndJPEG && !showOriginal)
                 let activeEditImage: NSImage? = {
                     guard let recipe = editRecipe, (!recipe.isIdentity || isCropMode || preferRAW), !showOriginal,
                           editedPreviewPhotoID == photoSet.id else { return nil }
@@ -192,9 +180,7 @@ struct LargeImagePane: View {
                                         .grayscale(photoSet.pick == -1 ? 0.8 : 0)
                                 }
 
-                                if let vm = viewModel,
-                                   vm.viewerInspectorTab == .adjust,
-                                   vm.isInspectorOpen {
+                                if let vm = viewModel, isAdjustOverlayVisible {
                                     DevelopCanvasOverlay(
                                         viewModel: vm,
                                         photo: photoSet,
@@ -341,12 +327,12 @@ struct LargeImagePane: View {
             version: editVersion,
             showOriginal: showOriginal,
             hasRecipe: (editRecipe?.isIdentity == false),
-            isCropMode: (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust),
-            preferRAW: (viewModel?.preferRAWPreviewInViewer == true)
+            isCropMode: (isAdjustOverlayVisible && developToolMode == .crop),
+            preferRAW: preferRAWPreview
         )) {
-            let isCropMode = (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
+            let isCropMode = (isAdjustOverlayVisible && developToolMode == .crop)
             let hasRecipe = (editRecipe?.isIdentity == false)
-            let preferRAW = (viewModel?.preferRAWPreviewInViewer == true && photoSet.hasRAWAndJPEG)
+            let preferRAW = (preferRAWPreview && photoSet.hasRAWAndJPEG)
             let needsUncroppedRender = isCropMode && editRecipe != nil && !(editRecipe?.cropRect.isFull ?? true)
             let shouldRenderFromMaster = (hasRecipe || needsUncroppedRender || preferRAW) && !showOriginal
 

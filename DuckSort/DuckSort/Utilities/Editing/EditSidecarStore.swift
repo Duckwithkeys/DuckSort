@@ -86,4 +86,19 @@ enum EditSidecarStore {
             try fm.moveItem(at: tempURL, to: url)
         }
     }
+
+    /// Immediately removes any `.duckedit` sidecar file associated with `photoSet`.
+    static func delete(for photoSet: PhotoSet) throws {
+        let fm = FileManager.default
+        var targets = Set<URL>()
+        if let existing = photoSet.duckEditPath {
+            targets.insert(existing.standardizedFileURL)
+        }
+        if let canonical = sidecarURL(for: photoSet) {
+            targets.insert(canonical.standardizedFileURL)
+        }
+        for url in targets where fm.fileExists(atPath: url.path) {
+            try fm.removeItem(at: url)
+        }
+    }
 }
