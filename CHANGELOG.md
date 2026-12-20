@@ -278,6 +278,20 @@ Quick follow-up release adding sidebar tag reorganization and refreshed onboardi
 
 ---
 
+## [v2.1] — 2026-12-20
+
+Seamless companion workflow with **DuckDevelop**, configurable **Edited** companion export folders with full embedded XMP metadata, and a refreshed Light Mode icon.
+
+### ✨ Highlights
+
+- **DuckDevelop Integration:** Send selected photos or all flagged photos directly to **DuckDevelop** from the top toolbar, Large Image Viewer, or right-click context menu.
+- **Live `.duckdevelop` Sidecar & Edit Sync:** DuckSort recognizes `.duckdevelop` recipe sidecars alongside RAW/JPEG/HIF sets and displays live edit badges as you develop photos in DuckDevelop.
+- **Configurable Edited Companion Export Folders:** Enable **Also export developed photos via DuckDevelop** inside any Export Rule to automatically render developed JPEG/TIFF/PNG/JXL copies into a parallel sibling `<Folder> Edited` tree mirroring every subfolder (e.g. `Game One (Date)/Cash` untouched + `Game One (Date) Edited/Cash` developed) with lossless embedded XMP metadata.
+- **New Crisp Ocean-to-Cobalt Light Mode Icon:** Higher-contrast macOS Light Mode gradient that makes the white duck and photo stack pop cleanly in the Dock.
+- **Verified Test Suite:** All **242 tests across 35 suites** passing.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).

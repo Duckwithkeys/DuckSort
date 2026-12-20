@@ -179,6 +179,90 @@ struct ExportRuleEditorView: View {
                 Spacer()
             }
             .padding()
+
+            Divider()
+
+            // DuckDevelop Edited Companion Folder Settings
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: Binding(
+                    get: { rule.exportDevelopedCompanion },
+                    set: { on in
+                        var updated = rule
+                        updated.exportDevelopedCompanion = on
+                        ruleStore.updateRule(updated)
+                    }
+                )) {
+                    Label("Also export developed photos via DuckDevelop into sibling Edited folder", systemImage: "camera.aperture")
+                        .font(.subheadline.weight(.medium))
+                }
+
+                if rule.exportDevelopedCompanion {
+                    HStack(spacing: 14) {
+                        HStack(spacing: 6) {
+                            Text("Folder suffix:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField(" Edited", text: Binding(
+                                get: { rule.developedFolderSuffix },
+                                set: { val in
+                                    var updated = rule
+                                    updated.developedFolderSuffix = val
+                                    ruleStore.updateRule(updated)
+                                }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 110)
+                        }
+
+                        Picker("Format", selection: Binding(
+                            get: { rule.developedFormat },
+                            set: { val in
+                                var updated = rule
+                                updated.developedFormat = val
+                                ruleStore.updateRule(updated)
+                            }
+                        )) {
+                            Text("JPEG").tag("jpg")
+                            Text("TIFF (16-bit)").tag("tif")
+                            Text("PNG").tag("png")
+                            Text("JPEG XL").tag("jxl")
+                        }
+                        .frame(width: 160)
+
+                        if rule.developedFormat == "jpg" || rule.developedFormat == "jxl" {
+                            HStack(spacing: 4) {
+                                Text("Quality: \(rule.developedQuality)%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Slider(value: Binding(
+                                    get: { Double(rule.developedQuality) },
+                                    set: { val in
+                                        var updated = rule
+                                        updated.developedQuality = Int(val)
+                                        ruleStore.updateRule(updated)
+                                    }
+                                ), in: 60...100, step: 1)
+                                .frame(width: 90)
+                            }
+                        }
+                    }
+
+                    Toggle("Embed full XMP metadata (People, Tags, Rating, Caption) into exported photos", isOn: Binding(
+                        get: { rule.embedXMPInDeveloped },
+                        set: { on in
+                            var updated = rule
+                            updated.embedXMPInDeveloped = on
+                            ruleStore.updateRule(updated)
+                        }
+                    ))
+                    .font(.caption)
+
+                    Text("Originals (RAW, JPEG, .duckdevelop, .xmp) stay untouched in the primary folder; developed exports mirror the exact same subfolder structure under \"<Folder>\(rule.developedFolderSuffix)\".")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding()
         }
     }
 

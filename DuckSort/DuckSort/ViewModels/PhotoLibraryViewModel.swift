@@ -443,6 +443,19 @@ final class PhotoLibraryViewModel: ObservableObject {
         self.tagStore = tagStore ?? TagStore()
         self.ruleStore = ruleStore ?? ExportRuleStore()
         self.packLibrary = packLibrary ?? TagPackLibrary()
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.ducksort.duckdevelop.edited"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let sidecarPath = info["sidecarPath"] as? String else { return }
+            let removed = (info["removed"] as? Bool) ?? false
+            Task { @MainActor [weak self] in
+                self?.applyDuckDevelopSidecarUpdate(sidecarURL: URL(fileURLWithPath: sidecarPath), removed: removed)
+            }
+        }
         
         UserPreferences.shared.objectWillChange
             .sink { [weak self] _ in
@@ -2567,7 +2580,12 @@ final class PhotoLibraryViewModel: ObservableObject {
             operation: operation,
             baseDestination: destinationDirectory,
             rule: rule.components,
-            photos: routedPhotos
+            photos: routedPhotos,
+            exportDevelopedCompanion: rule.exportDevelopedCompanion,
+            developedFolderSuffix: rule.developedFolderSuffix,
+            developedFormat: rule.developedFormat,
+            developedQuality: rule.developedQuality,
+            embedXMPInDeveloped: rule.embedXMPInDeveloped
         )
         
         self.pendingRoutedPlan = plan
@@ -2605,10 +2623,23 @@ final class PhotoLibraryViewModel: ObservableObject {
                     }
                 }
                 let foldersText = summary.foldersCreated == 1 ? "1 folder" : "\(summary.foldersCreated) folders"
-                self.statusMessage = "\(operation.displayName) complete: \(summary.fileCount) files across \(foldersText) under \(summary.baseDestination.lastPathComponent)."
+                var finalStatus = "\(operation.displayName) complete: \(summary.fileCount) files across \(foldersText) under \(summary.baseDestination.lastPathComponent)."
                 if summary.filesLeftInPlace > 0 {
-                    self.statusMessage += " (\(summary.filesLeftInPlace) file(s) left in place)"
+                    finalStatus += " (\(summary.filesLeftInPlace) file(s) left in place)"
                 }
+
+                if plan.exportDevelopedCompanion {
+                    self.statusMessage = "Developing edited copies via DuckDevelop..."
+                    let devCount = await self.exportDevelopedCompanionCopies(
+                        for: plan,
+                        categoryNameProvider: categoryNameProvider
+                    )
+                    if devCount > 0 {
+                        finalStatus += " + \(devCount) developed \(plan.developedFormat.uppercased())(s) in \"\(plan.developedFolderSuffix.trimmingCharacters(in: .whitespaces))\" folder."
+                    }
+                }
+
+                self.statusMessage = finalStatus
                 self.clearSelection()
                 if operation == .moveOriginals {
                     self.scanSourceDirectories(currentSources)
@@ -3152,6 +3183,298 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    // MARK: - DuckDevelop Companion Handoff & Batch Export
+
+    private func preferredDevelopURL(for photo: PhotoSet) -> URL? {
+        let rawExtensions: Set<String> = ["raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"]
+        return photo.mediaFiles.first(where: { rawExtensions.contains($0.pathExtension.lowercased()) })
+            ?? photo.preferredPreviewURL
+    }
+
+    private func duckDevelopExecutableURL() -> URL? {
+        let candidates = [
+            "/Applications/DuckDevelop.app/Contents/MacOS/DuckDevelop",
+            "/Users/oliver/Documents/Projects/DuckDevelop/.build/release/DuckDevelop",
+            "/Users/oliver/Documents/Projects/DuckDevelop/.build/debug/DuckDevelop",
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    private func isDuckDevelopRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains {
+            $0.localizedName == "DuckDevelop" || $0.executableURL?.lastPathComponent == "DuckDevelop"
+        }
+    }
+
+    private func sendToDuckDevelop(action: String, urls: [URL], format: String = "JPEG", quality: Int = 92, outDir: URL? = nil) {
+        guard !urls.isEmpty else {
+            setStatusMessage("No photos to send to DuckDevelop")
+            return
+        }
+        let paths = urls.map(\.path)
+        if isDuckDevelopRunning() {
+            var payload: [String: Any] = [
+                "action": action,
+                "paths": paths,
+                "format": format,
+                "quality": quality,
+            ]
+            if let outDir { payload["outDir"] = outDir.path }
+            DistributedNotificationCenter.default().postNotificationName(
+                Notification.Name("com.ducksort.duckdevelop.command"),
+                object: nil,
+                userInfo: payload,
+                deliverImmediately: true
+            )
+            setStatusMessage(action == "export"
+                ? "Sent \(urls.count) photo(s) to DuckDevelop for \(format) export"
+                : "Opened \(urls.count) photo(s) in DuckDevelop")
+            return
+        }
+
+        guard let execURL = duckDevelopExecutableURL() else {
+            setStatusMessage("DuckDevelop app not found — build DuckDevelop first")
+            return
+        }
+        let listURL = FileManager.default.temporaryDirectory.appendingPathComponent("duckdevelop_handoff.txt")
+        try? paths.joined(separator: "\n").write(to: listURL, atomically: true, encoding: .utf8)
+
+        let proc = Process()
+        proc.executableURL = execURL
+        proc.arguments = ["--photos-file=\(listURL.path)"]
+        try? proc.run()
+
+        if action == "export", let outDir {
+            // Give DuckDevelop a moment to start its listener, then send the export command
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                DistributedNotificationCenter.default().postNotificationName(
+                    Notification.Name("com.ducksort.duckdevelop.command"),
+                    object: nil,
+                    userInfo: [
+                        "action": "export",
+                        "paths": paths,
+                        "format": format,
+                        "quality": quality,
+                        "outDir": outDir.path,
+                    ],
+                    deliverImmediately: true
+                )
+            }
+        }
+        setStatusMessage("Launched DuckDevelop with \(urls.count) photo(s)")
+    }
+
+    func openSelectedInDuckDevelop() {
+        let targets: [PhotoSet]
+        if !selectedPhotoSets.isEmpty {
+            targets = selectedPhotoSets
+        } else if focusedPhotoIndex >= 0 && focusedPhotoIndex < filteredPhotoSets.count {
+            targets = [filteredPhotoSets[focusedPhotoIndex]]
+        } else {
+            targets = []
+        }
+        let urls = targets.compactMap { preferredDevelopURL(for: $0) }
+        sendToDuckDevelop(action: "open", urls: urls)
+    }
+
+    func openFlaggedInDuckDevelop() {
+        let flagged = photoSets.filter { $0.pick == 1 }
+        let urls = flagged.compactMap { preferredDevelopURL(for: $0) }
+        sendToDuckDevelop(action: "open", urls: urls)
+    }
+
+    func applyDuckDevelopSidecarUpdate(sidecarURL: URL, removed: Bool) {
+        let dir = sidecarURL.deletingLastPathComponent().standardizedFileURL.path
+        let stem = sidecarURL.deletingPathExtension().lastPathComponent
+        guard let idx = photoSets.firstIndex(where: { set in
+            set.baseName.caseInsensitiveCompare(stem) == .orderedSame &&
+            (set.mediaFiles.first?.deletingLastPathComponent().standardizedFileURL.path == dir)
+        }) else { return }
+        if removed {
+            if photoSets[idx].editPath?.path == sidecarURL.path {
+                photoSets[idx].editPath = nil
+            }
+        } else {
+            photoSets[idx].editPath = sidecarURL
+        }
+        updateDerivedState()
+    }
+
+    func exportFlaggedViaDuckDevelop(format: String) {
+        let flagged = photoSets.filter { $0.pick == 1 }
+        let urls = flagged.compactMap { preferredDevelopURL(for: $0) }
+        guard !urls.isEmpty else {
+            setStatusMessage("No flagged photos to export via DuckDevelop")
+            return
+        }
+        let outDir: URL?
+        if let dest = destinationDirectory {
+            outDir = dest
+        } else {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.message = "Choose destination folder for DuckDevelop \(format) export"
+            outDir = (panel.runModal() == .OK) ? panel.url : nil
+        }
+        guard let destURL = outDir else { return }
+        sendToDuckDevelop(action: "export", urls: urls, format: format, quality: 92, outDir: destURL)
+    }
+
+    private func exportDevelopedCompanionCopies(
+        for plan: RoutedPlan,
+        categoryNameProvider: @Sendable (UUID) -> String?
+    ) async -> Int {
+        guard let execURL = duckDevelopExecutableURL() else {
+            self.errorMessage = "DuckDevelop executable not found — skipped edited companion folder."
+            return 0
+        }
+
+        struct ManifestJob: Encodable {
+            let sourcePath: String
+            let recipePath: String?
+            let outputPath: String
+        }
+        struct Manifest: Encodable {
+            let quality: UInt8
+            let jobs: [ManifestJob]
+        }
+        struct StampItem {
+            let tempRendered: URL
+            let finalDest: URL
+            let sourceXMP: URL?
+            let tagNames: [String]
+            let metadata: MetadataSnapshot
+        }
+
+        let fm = FileManager.default
+        let stagingRoot = fm.temporaryDirectory.appendingPathComponent("duckdevelop-companion-\(UUID().uuidString)", isDirectory: true)
+        try? fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stagingRoot) }
+
+        let rawExts: Set<String> = ["raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"]
+        var jobs: [ManifestJob] = []
+        var stampItems: [StampItem] = []
+
+        for routed in plan.photos {
+            let folders = ExportPathRouter.destinationFolders(
+                base: plan.baseDestination,
+                rule: plan.rule,
+                metadata: routed.metadata,
+                assignedTags: routed.tags,
+                categoryNameProvider: categoryNameProvider
+            )
+            guard let firstOrigFolder = folders.first else { continue }
+
+            // Locate the untouched original RAW (or JPEG) & .duckdevelop & .xmp (check routed folder first in case of Move!)
+            let originalMedia = routed.photoSet.mediaFiles.first(where: { rawExts.contains($0.pathExtension.lowercased()) })
+                ?? routed.photoSet.preferredPreviewURL
+            guard let origURL = originalMedia else { continue }
+            let movedCandidate = firstOrigFolder.appendingPathComponent(origURL.lastPathComponent)
+            let sourceURL = fm.fileExists(atPath: movedCandidate.path) ? movedCandidate : origURL
+
+            let recipeName = "\(routed.photoSet.baseName).duckdevelop"
+            let movedRecipe = firstOrigFolder.appendingPathComponent(recipeName)
+            let origRecipe = origURL.deletingLastPathComponent().appendingPathComponent(recipeName)
+            let recipePath: String? = fm.fileExists(atPath: movedRecipe.path) ? movedRecipe.path
+                : (fm.fileExists(atPath: origRecipe.path) ? origRecipe.path : nil)
+
+            let movedXMP = firstOrigFolder.appendingPathComponent("\(routed.photoSet.baseName).xmp")
+            let origXMP = XMPTaggingService.exportSidecarURL(for: origURL)
+            let sourceXMP: URL? = fm.fileExists(atPath: movedXMP.path) ? movedXMP
+                : (fm.fileExists(atPath: origXMP.path) ? origXMP : nil)
+
+            let tagNames = routed.tags.map(\.name)
+
+            for origFolder in folders {
+                let editedFolder = ExportPathRouter.developedCompanionFolder(
+                    for: origFolder,
+                    relativeTo: plan.baseDestination,
+                    suffix: plan.developedFolderSuffix
+                )
+                try? fm.createDirectory(at: editedFolder, withIntermediateDirectories: true)
+                let finalDest = editedFolder.appendingPathComponent("\(routed.photoSet.baseName).\(plan.developedFormat)")
+                let tempRendered = stagingRoot.appendingPathComponent("\(UUID().uuidString).\(plan.developedFormat)")
+
+                jobs.append(ManifestJob(
+                    sourcePath: sourceURL.path,
+                    recipePath: recipePath,
+                    outputPath: tempRendered.path
+                ))
+                stampItems.append(StampItem(
+                    tempRendered: tempRendered,
+                    finalDest: finalDest,
+                    sourceXMP: sourceXMP,
+                    tagNames: tagNames,
+                    metadata: routed.metadata
+                ))
+            }
+        }
+
+        guard !jobs.isEmpty else { return 0 }
+        let manifestURL = stagingRoot.appendingPathComponent("manifest.json")
+        let manifest = Manifest(quality: UInt8(clamping: plan.developedQuality), jobs: jobs)
+        guard let data = try? JSONEncoder().encode(manifest) else { return 0 }
+        try? data.write(to: manifestURL)
+
+        // Run DuckDevelop headlessly on background thread
+        await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = execURL
+            proc.arguments = ["--export-job=\(manifestURL.path)"]
+            try? proc.run()
+            proc.waitUntilExit()
+        }.value
+
+        // Embed full XMP metadata losslessly into each exported file (using DuckSort's MetadataStamper)
+        let stamper = MetadataStamper(root: nil)
+        let iptc = XMPTaggingService.iptcFromPreferences()
+        var exportedCount = 0
+
+        for item in stampItems {
+            guard fm.fileExists(atPath: item.tempRendered.path) else { continue }
+            if fm.fileExists(atPath: item.finalDest.path) {
+                try? fm.removeItem(at: item.finalDest)
+            }
+            if plan.embedXMPInDeveloped {
+                let planned = PlannedFile(
+                    source: item.tempRendered,
+                    destination: item.finalDest,
+                    resolution: .normal(item.finalDest),
+                    sourceSidecar: item.sourceXMP,
+                    writesSidecar: false
+                )
+                let payload = SidecarPayload(
+                    tagNames: Set(item.tagNames),
+                    capture: item.metadata,
+                    iptc: iptc
+                )
+                do {
+                    _ = try await stamper.export(planned, payload: payload)
+                    exportedCount += 1
+                    continue
+                } catch {
+                    // Fallback: move rendered file + write sidecar XMP beside it so zero data is lost
+                    try? fm.moveItem(at: item.tempRendered, to: item.finalDest)
+                    try? XMPTaggingService().writeExportSidecar(
+                        payload,
+                        besideDestinationFile: item.finalDest,
+                        mergingSourceSidecar: item.sourceXMP,
+                        exclusive: false
+                    )
+                    exportedCount += 1
+                }
+            } else {
+                try? fm.moveItem(at: item.tempRendered, to: item.finalDest)
+                exportedCount += 1
+            }
+        }
+        return exportedCount
+    }
 }
 
 /// Key for tracking dismissed auto-tag suggestions.

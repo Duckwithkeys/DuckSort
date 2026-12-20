@@ -140,6 +140,35 @@ struct PhotoSetCell: View, Equatable {
         }
         .onTapGesture(count: 2) { openInViewer() }
         .contextMenu {
+            Button("Open in DuckDevelop") {
+                let rawExts: Set<String> = ["raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"]
+                if let url = photoSet.mediaFiles.first(where: { rawExts.contains($0.pathExtension.lowercased()) }) ?? photoSet.preferredPreviewURL {
+                    let running = NSWorkspace.shared.runningApplications.contains {
+                        $0.localizedName == "DuckDevelop" || $0.executableURL?.lastPathComponent == "DuckDevelop"
+                    }
+                    if running {
+                        DistributedNotificationCenter.default().postNotificationName(
+                            Notification.Name("com.ducksort.duckdevelop.command"),
+                            object: nil,
+                            userInfo: ["action": "open", "paths": [url.path]],
+                            deliverImmediately: true
+                        )
+                    } else {
+                        let candidates = [
+                            "/Applications/DuckDevelop.app/Contents/MacOS/DuckDevelop",
+                            "/Users/oliver/Documents/Projects/DuckDevelop/.build/release/DuckDevelop",
+                            "/Users/oliver/Documents/Projects/DuckDevelop/.build/debug/DuckDevelop",
+                        ]
+                        if let exec = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+                            let p = Process()
+                            p.executableURL = URL(fileURLWithPath: exec)
+                            p.arguments = ["--photo=\(url.path)"]
+                            try? p.run()
+                        }
+                    }
+                }
+            }
+            Divider()
             PhotoPeopleActions(photoID: photoSet.id)
             Divider()
             Button("Reveal in Finder") {

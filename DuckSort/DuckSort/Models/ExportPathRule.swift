@@ -95,15 +95,47 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
     var id: UUID
     var name: String
     var components: [ExportPathComponent]
+    var exportDevelopedCompanion: Bool
+    var developedFolderSuffix: String
+    var developedFormat: String
+    var developedQuality: Int
+    var embedXMPInDeveloped: Bool
 
     init(
         id: UUID = UUID(),
         name: String = "Untitled Rule",
-        components: [ExportPathComponent] = []
+        components: [ExportPathComponent] = [],
+        exportDevelopedCompanion: Bool = false,
+        developedFolderSuffix: String = " Edited",
+        developedFormat: String = "jpg",
+        developedQuality: Int = 92,
+        embedXMPInDeveloped: Bool = true
     ) {
         self.id = id
         self.name = name
         self.components = components
+        self.exportDevelopedCompanion = exportDevelopedCompanion
+        self.developedFolderSuffix = developedFolderSuffix
+        self.developedFormat = developedFormat
+        self.developedQuality = developedQuality
+        self.embedXMPInDeveloped = embedXMPInDeveloped
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, components
+        case exportDevelopedCompanion, developedFolderSuffix, developedFormat, developedQuality, embedXMPInDeveloped
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        components = try c.decode([ExportPathComponent].self, forKey: .components)
+        exportDevelopedCompanion = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedCompanion) ?? false
+        developedFolderSuffix = try c.decodeIfPresent(String.self, forKey: .developedFolderSuffix) ?? " Edited"
+        developedFormat = try c.decodeIfPresent(String.self, forKey: .developedFormat) ?? "jpg"
+        developedQuality = try c.decodeIfPresent(Int.self, forKey: .developedQuality) ?? 92
+        embedXMPInDeveloped = try c.decodeIfPresent(Bool.self, forKey: .embedXMPInDeveloped) ?? true
     }
 
     static let defaultRule: ExportPathRule = ExportPathRule(
@@ -115,6 +147,42 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
 // MARK: - Router
 
 enum ExportPathRouter {
+    /// Computes the sibling "Edited" companion folder for a routed original folder.
+    /// - If `originalFolder` has 2+ levels beneath `baseDestination` (e.g. `Soccer 2026/Game One (Date)/Cash`),
+    ///   appends `suffix` to the top subfolder (`Soccer 2026/Game One (Date) Edited/Cash`).
+    /// - If `originalFolder` has 1 level beneath `baseDestination` (e.g. `Game One (Date)/Cash`),
+    ///   creates sibling folder beside `baseDestination` (`Game One (Date) Edited/Cash`).
+    static func developedCompanionFolder(
+        for originalFolder: URL,
+        relativeTo baseDestination: URL,
+        suffix: String
+    ) -> URL {
+        let cleanSuffix = suffix.isEmpty ? " Edited" : suffix
+        let baseComps = baseDestination.standardizedFileURL.pathComponents
+        let origComps = originalFolder.standardizedFileURL.pathComponents
+        let relComps: [String]
+        if origComps.count >= baseComps.count, Array(origComps.prefix(baseComps.count)) == baseComps {
+            relComps = Array(origComps.dropFirst(baseComps.count))
+        } else {
+            relComps = []
+        }
+
+        if relComps.count >= 2 {
+            var url = baseDestination.appendingPathComponent(relComps[0] + cleanSuffix, isDirectory: true)
+            for seg in relComps.dropFirst() {
+                url = url.appendingPathComponent(seg, isDirectory: true)
+            }
+            return url
+        } else {
+            let parent = baseDestination.deletingLastPathComponent()
+            var url = parent.appendingPathComponent(baseDestination.lastPathComponent + cleanSuffix, isDirectory: true)
+            for seg in relComps {
+                url = url.appendingPathComponent(seg, isDirectory: true)
+            }
+            return url
+        }
+    }
+
     /// Build a destination folder for a single photo by walking the rule's components.
     /// Tag categories are resolved using `categoryNameProvider` (category id -> name).
     static func destinationFolders(

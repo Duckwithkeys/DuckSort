@@ -256,6 +256,29 @@ struct ContentView: View {
                 }
                 .disabled(!viewModel.canTransfer)
                 .help("Move originals to destination using selected rule")
+
+                Menu {
+                    Button {
+                        viewModel.openFlaggedInDuckDevelop()
+                    } label: {
+                        Label("Develop All Flagged Photos", systemImage: "flag.fill")
+                    }
+                    Button {
+                        viewModel.openSelectedInDuckDevelop()
+                    } label: {
+                        Label("Develop Selected Photos", systemImage: "slider.horizontal.3")
+                    }
+                    Divider()
+                    Menu("Export Flagged via DuckDevelop") {
+                        Button("JPEG (92%)") { viewModel.exportFlaggedViaDuckDevelop(format: "JPEG") }
+                        Button("TIFF (16-bit)") { viewModel.exportFlaggedViaDuckDevelop(format: "TIFF (16-bit)") }
+                        Button("PNG") { viewModel.exportFlaggedViaDuckDevelop(format: "PNG") }
+                        Button("JPEG XL") { viewModel.exportFlaggedViaDuckDevelop(format: "JPEG XL") }
+                    }
+                } label: {
+                    Label("DuckDevelop", systemImage: "camera.aperture")
+                }
+                .help("Send photos to DuckDevelop or batch-export via DuckDevelop")
             }
 
             trailingToolbarItems

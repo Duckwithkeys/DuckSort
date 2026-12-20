@@ -59,13 +59,23 @@ struct RoutedPlan: Identifiable, Sendable {
     let rule: [ExportPathComponent]
     let photos: [RoutedPhoto]
     let embedMetadata: Bool
+    let exportDevelopedCompanion: Bool
+    let developedFolderSuffix: String
+    let developedFormat: String
+    let developedQuality: Int
+    let embedXMPInDeveloped: Bool
 
     init(
         operation: RoutedOperation,
         baseDestination: URL,
         rule: [ExportPathComponent],
         photos: [RoutedPhoto],
-        embedMetadata: Bool = false
+        embedMetadata: Bool = false,
+        exportDevelopedCompanion: Bool = false,
+        developedFolderSuffix: String = " Edited",
+        developedFormat: String = "jpg",
+        developedQuality: Int = 92,
+        embedXMPInDeveloped: Bool = true
     ) {
         self.operation = operation
         // macOS can shorten /private/tmp to /tmp for an existing directory
@@ -75,6 +85,11 @@ struct RoutedPlan: Identifiable, Sendable {
         self.rule = rule
         self.photos = photos
         self.embedMetadata = operation == .copyOriginals && embedMetadata
+        self.exportDevelopedCompanion = exportDevelopedCompanion
+        self.developedFolderSuffix = developedFolderSuffix
+        self.developedFormat = developedFormat
+        self.developedQuality = developedQuality
+        self.embedXMPInDeveloped = embedXMPInDeveloped
     }
 }
 

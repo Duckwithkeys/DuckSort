@@ -33,6 +33,9 @@ enum FileExtension: String, CaseIterable, Sendable {
     case jpegExtended = "jpeg"
     
     case photoEdit   = "photo-edit"
+    case duckDevelop = "duckdevelop"
+
+    static let editSidecarExtensions: Set<FileExtension> = [.photoEdit, .duckDevelop]
 
     static let imageExtensions: Set<FileExtension> = [
         .rawFuji, .rawGeneric, .rawSony, .rawCanon2, .rawCanon3, .rawNikon, .rawAdobe, .rawOlympus, .rawPanasonic, .rawPentax,
@@ -173,7 +176,7 @@ struct FileScanner: Sendable {
                     if let modDate = values.contentModificationDate, modDatesByGroup[groupingKey] == nil {
                         modDatesByGroup[groupingKey] = modDate
                     }
-                } else if extensionKind == .photoEdit,
+                } else if FileExtension.editSidecarExtensions.contains(extensionKind),
                           (values.isRegularFile == true || values.isDirectory == true || values.isPackage == true),
                           !baseName.isEmpty {
                     sidecars[groupingKey] = standardizedURL
@@ -251,7 +254,7 @@ struct FileScanner: Sendable {
                         if let modDate = values.contentModificationDate, modDatesByGroup[groupingKey] == nil {
                             modDatesByGroup[groupingKey] = modDate
                         }
-                    } else if extensionKind == .photoEdit,
+                    } else if FileExtension.editSidecarExtensions.contains(extensionKind),
                               (values.isRegularFile == true || values.isDirectory == true || values.isPackage == true),
                               !baseName.isEmpty {
                         sidecars[groupingKey] = standardizedURL

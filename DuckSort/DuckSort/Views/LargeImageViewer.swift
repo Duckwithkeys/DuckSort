@@ -115,6 +115,24 @@ struct LargeImageViewer: View {
             Spacer()
 
             HStack(spacing: Theme.Space.s6) {
+                // Develop in DuckDevelop
+                Button {
+                    viewModel.openSelectedInDuckDevelop()
+                } label: {
+                    Label("DuckDevelop", systemImage: "camera.aperture")
+                        .font(Theme.Font.caption)
+                        .fontWeight(.medium)
+                        .foregroundStyle(Theme.Color.textPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Open in DuckDevelop")
+
+                Divider()
+                    .frame(height: 14)
+
                 // Edit in Photomator (E)
                 Button {
                     viewModel.openFocusedPhotoInPhotomator()
