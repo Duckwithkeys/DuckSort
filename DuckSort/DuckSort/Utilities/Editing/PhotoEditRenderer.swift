@@ -58,6 +58,8 @@ actor PhotoEditRenderer {
     private var visionMaskOrder: [String] = []
     private let maxCachedMasks = 24
 
+    private var fujiLensProfileCache: [String: FujifilmLensProfile?] = [:]
+
     // MARK: - Custom CoreImage Kernels
 
     private static let filmicExposureKernel: CIColorKernel? = {
@@ -84,10 +86,84 @@ actor PhotoEditRenderer {
         return CIColorKernel(source: source)
     }()
 
+    private static let linearHighlightRecoveryKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 linearHighlightRecovery(__sample s, float amount) {
+            vec3 c = max(s.rgb, vec3(0.0));
+            if (amount <= 0.0001) { return vec4(c, s.a); }
+            float peak = max(c.r, max(c.g, c.b));
+            float knee = 0.65;
+            if (peak > knee) {
+                float over = peak - knee;
+                float headroom = 0.35;
+                float compressed = knee + headroom * (over / (over + headroom * (1.0 + amount * 1.4)));
+                float target = mix(peak, min(compressed, peak), amount);
+                c *= (target / max(peak, 0.0001));
+            }
+            return vec4(c, s.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let fujifilmLensCorrectKernel: CIKernel? = {
+        let source = """
+        kernel vec4 fujiLensCorrect(sampler src, sampler lut, vec4 ext, float applyDist, float vigStrength, float applyCA) {
+            vec2 center = vec2(ext.x + ext.z * 0.5, ext.y + ext.w * 0.5);
+            float halfDiag = max(length(vec2(ext.z * 0.5, ext.w * 0.5)), 1.0);
+            vec2 d = destCoord() - center;
+            float r = clamp(length(d) / halfDiag, 0.0, 1.06);
+            float u = (r / 1.06) * 255.0 + 0.5;
+            vec4 lv = sample(lut, samplerTransform(lut, vec2(u, 0.5)));
+
+            float distPct = applyDist > 0.5 ? (lv.r * 40.0 - 20.0) : 0.0;
+            float baseScale = 1.0 - (distPct * 0.01);
+            vec2 basePt = center + d * baseScale;
+
+            vec4 px = sample(src, samplerTransform(src, basePt));
+            if (applyCA > 0.5) {
+                float dr = (lv.b * 0.02 - 0.01);
+                float db = (lv.a * 0.02 - 0.01);
+                if (abs(dr) > 0.000001) {
+                    vec2 ptR = center + d * (baseScale + dr);
+                    px.r = sample(src, samplerTransform(src, ptR)).r;
+                }
+                if (abs(db) > 0.000001) {
+                    vec2 ptB = center + d * (baseScale + db);
+                    px.b = sample(src, samplerTransform(src, ptB)).b;
+                }
+            }
+            if (vigStrength > 0.001) {
+                float rawGain = 1.0 / max(lv.g, 0.25);
+                float gain = mix(1.0, rawGain, vigStrength);
+                px.rgb *= gain;
+            }
+            return vec4(px.rgb, 1.0);
+        }
+        """
+        return CIKernel(source: source)
+    }()
+
+    private static let manualLensDistortionKernel: CIKernel? = {
+        let source = """
+        kernel vec4 manualLensDistort(sampler src, vec4 ext, float k, float zoom) {
+            vec2 center = vec2(ext.x + ext.z * 0.5, ext.y + ext.w * 0.5);
+            float halfDiag = max(length(vec2(ext.z * 0.5, ext.w * 0.5)), 1.0);
+            vec2 d = (destCoord() - center) * zoom;
+            float r = length(d) / halfDiag;
+            float scale = 1.0 + k * r * r;
+            vec2 srcPt = center + d * scale;
+            return sample(src, samplerTransform(src, srcPt));
+        }
+        """
+        return CIKernel(source: source)
+    }()
+
     private static let basicToneKernel: CIColorKernel? = {
         let source = """
         kernel vec4 basicTone(
             __sample s,
+            __sample blurred,
             float highlights,
             float shadows,
             float brightness,
@@ -96,39 +172,46 @@ actor PhotoEditRenderer {
             float whites
         ) {
             vec3 c = clamp(s.rgb, 0.0, 1.0);
+            vec3 b = clamp(blurred.rgb, 0.0, 1.0);
             float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float Lloc = dot(b, vec3(0.2126, 0.7152, 0.0722));
+            float detail = L - Lloc;
             float L2 = L;
 
-            // Shadows
+            // Shadows (black-anchored, local-luminance selective lift preserving crisp shadow contrast)
             if (abs(shadows) > 0.0001) {
-                float wS = 1.0 - smoothstep(0.04, 0.52, L2);
+                float wS = pow(1.0 - smoothstep(0.02, 0.55, Lloc), 1.35);
                 if (shadows > 0.0) {
-                    L2 += wS * shadows * 0.34 * (1.0 - L2);
+                    float toe = smoothstep(0.0, 0.035, L);
+                    float gain = pow(2.0, shadows * wS * 1.45);
+                    float lifted = (L * gain) / (1.0 + (gain - 1.0) * pow(max(L, 0.0001), 0.85));
+                    L2 = mix(L, lifted, toe) + detail * shadows * wS * 0.22;
                 } else {
-                    L2 *= (1.0 + wS * shadows * 0.48);
+                    L2 = L * (1.0 + shadows * wS * 0.62);
                 }
             }
 
-            // Highlights
+            // Highlights (strictly targets bright regions, preserves local highlight texture)
             if (abs(highlights) > 0.0001) {
-                float wH = smoothstep(0.45, 0.96, L2);
+                float wH = pow(smoothstep(0.42, 0.95, Lloc), 1.25);
                 if (highlights < 0.0) {
-                    L2 += wH * highlights * 0.36 * L2;
+                    float pull = -highlights * wH;
+                    L2 = L2 - pull * 0.34 * L2 * (1.0 - 0.25 * smoothstep(0.92, 1.0, L2)) + detail * pull * 0.16;
                 } else {
-                    L2 += wH * highlights * 0.28 * (1.0 - L2);
+                    L2 = 1.0 - (1.0 - L2) * (1.0 - highlights * wH * 0.45);
                 }
             }
 
-            // Black Point (positive deepens blacks, negative lifts blacks)
+            // Black Point (positive deepens deep blacks, negative lifts them)
             if (abs(blackPoint) > 0.0001) {
-                float wBP = 1.0 - smoothstep(0.0, 0.32, L2);
-                L2 = clamp(L2 - wBP * blackPoint * 0.14, 0.0, 1.0);
+                float wBP = pow(1.0 - smoothstep(0.0, 0.28, Lloc), 1.4);
+                L2 = clamp(L2 - wBP * blackPoint * 0.16, 0.0, 1.0);
             }
 
-            // Whites
+            // Whites (targets bright whites >= 0.68)
             if (abs(whites) > 0.0001) {
-                float wW = smoothstep(0.68, 1.0, L2);
-                L2 = clamp(L2 + wW * whites * 0.16, 0.0, 1.0);
+                float wW = pow(smoothstep(0.68, 1.0, Lloc), 1.3);
+                L2 = clamp(L2 + wW * whites * 0.18, 0.0, 1.0);
             }
 
             // Brightness (smooth midtone power curve preserving pure black & white)
@@ -644,7 +727,14 @@ actor PhotoEditRenderer {
         skipCropRect: Bool = false
     ) -> CGImage? {
         let clamped = recipe.clamped()
-        guard let base = cachedBaseImage(for: sourceURL, maxDimension: maxDimension, hdrEnabled: clamped.hdrEnabled) else {
+        guard let base = cachedBaseImage(
+            for: sourceURL,
+            maxDimension: maxDimension,
+            hdrEnabled: clamped.hdrEnabled,
+            lensCorrectionEnabled: clamped.lensCorrectionEnabled,
+            lensVignetteCorrection: clamped.lensVignetteCorrection,
+            chromaticAberrationEnabled: clamped.chromaticAberrationEnabled
+        ) else {
             return nil
         }
         let masks = resolveMasks(for: base, sourceURL: sourceURL, layers: clamped.masks, cacheKeyPrefix: "prev-\(Int(maxDimension))")
@@ -674,7 +764,14 @@ actor PhotoEditRenderer {
         layer: SelectiveMaskLayer,
         maxDimension: CGFloat = 1200
     ) -> CGImage? {
-        guard let base = cachedBaseImage(for: sourceURL, maxDimension: maxDimension, hdrEnabled: recipe.hdrEnabled) else {
+        guard let base = cachedBaseImage(
+            for: sourceURL,
+            maxDimension: maxDimension,
+            hdrEnabled: recipe.hdrEnabled,
+            lensCorrectionEnabled: recipe.lensCorrectionEnabled,
+            lensVignetteCorrection: recipe.lensVignetteCorrection,
+            chromaticAberrationEnabled: recipe.chromaticAberrationEnabled
+        ) else {
             return nil
         }
         let baseAdjusted = applyAdjustmentSet(recipe.base, to: base)
@@ -813,7 +910,14 @@ actor PhotoEditRenderer {
         tagNames: Set<String> = []
     ) throws -> Int {
         let clamped = recipe.clamped()
-        guard let base = loadSourceImage(url: sourceURL, maxDimension: nil, hdrEnabled: clamped.hdrEnabled) else {
+        guard let base = loadSourceImage(
+            url: sourceURL,
+            maxDimension: nil,
+            hdrEnabled: clamped.hdrEnabled,
+            lensCorrectionEnabled: clamped.lensCorrectionEnabled,
+            lensVignetteCorrection: clamped.lensVignetteCorrection,
+            chromaticAberrationEnabled: clamped.chromaticAberrationEnabled
+        ) else {
             throw PhotoEditRenderError.unreadableSource(sourceURL.lastPathComponent)
         }
         let masks = resolveMasks(for: base, sourceURL: sourceURL, layers: clamped.masks, cacheKeyPrefix: "export")
@@ -936,14 +1040,29 @@ actor PhotoEditRenderer {
         previewCacheOrder.removeAll()
         visionMaskCache.removeAll()
         visionMaskOrder.removeAll()
+        fujiLensProfileCache.removeAll()
     }
 
     // MARK: - Source Decoding
 
-    private func cachedBaseImage(for url: URL, maxDimension: CGFloat, hdrEnabled: Bool) -> CIImage? {
-        let key = "\(url.standardizedFileURL.path)|\(Int(maxDimension))|\(hdrEnabled ? 1 : 0)"
+    private func cachedBaseImage(
+        for url: URL,
+        maxDimension: CGFloat,
+        hdrEnabled: Bool,
+        lensCorrectionEnabled: Bool = true,
+        lensVignetteCorrection: Double = 100,
+        chromaticAberrationEnabled: Bool = true
+    ) -> CIImage? {
+        let key = "\(url.standardizedFileURL.path)|\(Int(maxDimension))|\(hdrEnabled ? 1 : 0)|\(lensCorrectionEnabled ? 1 : 0)|\(Int(lensVignetteCorrection.rounded()))|\(chromaticAberrationEnabled ? 1 : 0)"
         if let hit = previewBaseCache[key] { return hit }
-        guard let loaded = loadSourceImage(url: url, maxDimension: maxDimension, hdrEnabled: hdrEnabled) else {
+        guard let loaded = loadSourceImage(
+            url: url,
+            maxDimension: maxDimension,
+            hdrEnabled: hdrEnabled,
+            lensCorrectionEnabled: lensCorrectionEnabled,
+            lensVignetteCorrection: lensVignetteCorrection,
+            chromaticAberrationEnabled: chromaticAberrationEnabled
+        ) else {
             return nil
         }
         previewBaseCache[key] = loaded
@@ -955,11 +1074,80 @@ actor PhotoEditRenderer {
         return loaded
     }
 
-    private func loadSourceImage(url: URL, maxDimension: CGFloat?, hdrEnabled: Bool) -> CIImage? {
+    private func cachedFujifilmProfile(for url: URL) -> FujifilmLensProfile? {
+        let key = url.standardizedFileURL.path
+        if let hit = fujiLensProfileCache[key] { return hit }
+        let parsed = FujifilmLensProfileParser.parse(url: url)
+        fujiLensProfileCache[key] = parsed
+        return parsed
+    }
+
+    func applyFujifilmLensProfile(
+        _ profile: FujifilmLensProfile,
+        to image: CIImage,
+        applyDistortion: Bool,
+        vignetteStrength: Double,
+        applyCA: Bool
+    ) -> CIImage {
+        let useDist = applyDistortion && profile.hasDistortion
+        let useVig = vignetteStrength > 0.001 && profile.hasVignetting
+        let useCA = applyCA && profile.hasChromaticAberration
+        guard (useDist || useVig || useCA), let kernel = Self.fujifilmLensCorrectKernel else {
+            return image
+        }
+
+        let count = 256
+        var lutFloats = [Float](repeating: 0, count: count * 4)
+        for i in 0..<count {
+            let r = (Double(i) / Double(count - 1)) * 1.06
+            let distPct = useDist ? profile.distortionPercent(at: r) : 0.0
+            let vigGain = useVig ? profile.vignettingGain(at: r) : 1.0
+            let vigPctNorm = 1.0 / max(vigGain, 0.25)
+            let ca: (red: Double, blue: Double) = useCA ? profile.caOffsets(at: r) : (0.0, 0.0)
+            lutFloats[i * 4] = Float(min(max((distPct + 20.0) / 40.0, 0.0), 1.0))
+            lutFloats[i * 4 + 1] = Float(min(max(vigPctNorm, 0.25), 1.5))
+            lutFloats[i * 4 + 2] = Float(min(max((ca.red + 0.01) / 0.02, 0.0), 1.0))
+            lutFloats[i * 4 + 3] = Float(min(max((ca.blue + 0.01) / 0.02, 0.0), 1.0))
+        }
+        let lutData = lutFloats.withUnsafeBufferPointer { Data(buffer: $0) }
+        let lutCI = CIImage(
+            bitmapData: lutData,
+            bytesPerRow: count * 16,
+            size: CGSize(width: count, height: 1),
+            format: .RGBAf,
+            colorSpace: nil
+        )
+        let ext = image.extent
+        let extVec = CIVector(x: ext.minX, y: ext.minY, z: ext.width, w: ext.height)
+        return kernel.apply(
+            extent: ext,
+            roiCallback: { index, _ in
+                index == 1 ? CGRect(x: 0, y: 0, width: count, height: 1) : ext
+            },
+            arguments: [
+                image.clampedToExtent(),
+                lutCI,
+                extVec,
+                Float(useDist ? 1.0 : 0.0),
+                Float(min(max(vignetteStrength, 0.0), 1.0)),
+                Float(useCA ? 1.0 : 0.0)
+            ]
+        )?.cropped(to: ext) ?? image
+    }
+
+    private func loadSourceImage(
+        url: URL,
+        maxDimension: CGFloat?,
+        hdrEnabled: Bool,
+        lensCorrectionEnabled: Bool = true,
+        lensVignetteCorrection: Double = 100,
+        chromaticAberrationEnabled: Bool = true
+    ) -> CIImage? {
         let ext = url.pathExtension.lowercased()
         if FileExtension.rawOnlyExtensions.contains(ext),
            let rawFilter = CIRAWFilter(imageURL: url) {
             rawFilter.isGamutMappingEnabled = true
+            rawFilter.isLensCorrectionEnabled = lensCorrectionEnabled
             rawFilter.colorNoiseReductionAmount = 0.25
             rawFilter.extendedDynamicRangeAmount = hdrEnabled ? 1.0 : 0.0
             let native = rawFilter.nativeSize
@@ -969,7 +1157,18 @@ actor PhotoEditRenderer {
                     rawFilter.scaleFactor = Float(maxDim / longest)
                 }
             }
-            if let output = rawFilter.outputImage { return output }
+            if var output = rawFilter.outputImage {
+                if lensCorrectionEnabled, ext == "raf", let profile = cachedFujifilmProfile(for: url) {
+                    output = applyFujifilmLensProfile(
+                        profile,
+                        to: output,
+                        applyDistortion: !rawFilter.isLensCorrectionSupported,
+                        vignetteStrength: lensVignetteCorrection / 100.0,
+                        applyCA: chromaticAberrationEnabled
+                    )
+                }
+                return output
+            }
         }
 
         guard var image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
@@ -1052,6 +1251,13 @@ actor PhotoEditRenderer {
             }
         }
 
+        // 2b. Linear Highlight Headroom Recovery (pulls real >1.0 RAW highlight detail before sRGB encoding)
+        if adj.basicEnabled && adj.highlights < 0,
+           let kernel = Self.linearHighlightRecoveryKernel,
+           let out = kernel.apply(extent: img.extent, arguments: [img, Float(-adj.highlights / 100.0)]) {
+            img = out
+        }
+
         // Check whether any perceptual sRGB stage adjustment is active
         let needsPerceptualStage =
             (adj.basicEnabled && (adj.highlights != 0 || adj.shadows != 0 || adj.brightness != 0 || adj.contrast != 0 || adj.blackPoint != 0 || adj.whites != 0 || adj.texture != 0 || adj.clarity != 0)) ||
@@ -1086,23 +1292,35 @@ actor PhotoEditRenderer {
         let inputSRGB = input.applyingFilter("CILinearToSRGBToneCurve")
         img = img.applyingFilter("CILinearToSRGBToneCurve")
 
-        // 3. Basic Tone (luminance-preserving perceptual kernel: Highlights, Shadows, Brightness, Contrast, Black Point, Whites)
+        // 3. Basic Tone (local-luminance, black-anchored perceptual kernel: Highlights, Shadows, Brightness, Contrast, Black Point, Whites)
         if adj.basicEnabled {
             let hasTone = adj.highlights != 0 || adj.shadows != 0 || adj.brightness != 0 || adj.contrast != 0 || adj.blackPoint != 0 || adj.whites != 0
-            if hasTone, let kernel = Self.basicToneKernel,
-               let out = kernel.apply(
-                extent: img.extent,
-                arguments: [
-                    img,
-                    Float(adj.highlights / 100.0),
-                    Float(adj.shadows / 100.0),
-                    Float(adj.brightness / 100.0),
-                    Float(adj.contrast / 100.0),
-                    Float(adj.blackPoint / 100.0),
-                    Float(adj.whites / 100.0)
-                ]
-               ) {
-                img = out
+            if hasTone, let kernel = Self.basicToneKernel {
+                let blurredBase: CIImage
+                if adj.shadows != 0 || adj.highlights != 0 {
+                    let radius = Float(max(12.0, min(img.extent.width, img.extent.height) * 0.025))
+                    let blur = CIFilter.gaussianBlur()
+                    blur.inputImage = img.clampedToExtent()
+                    blur.radius = radius
+                    blurredBase = blur.outputImage?.cropped(to: img.extent) ?? img
+                } else {
+                    blurredBase = img
+                }
+                if let out = kernel.apply(
+                    extent: img.extent,
+                    arguments: [
+                        img,
+                        blurredBase,
+                        Float(adj.highlights / 100.0),
+                        Float(adj.shadows / 100.0),
+                        Float(adj.brightness / 100.0),
+                        Float(adj.contrast / 100.0),
+                        Float(adj.blackPoint / 100.0),
+                        Float(adj.whites / 100.0)
+                    ]
+                ) {
+                    img = out
+                }
             }
 
             if adj.texture > 0 {
@@ -1549,6 +1767,20 @@ actor PhotoEditRenderer {
             let sy: CGFloat = recipe.flipVertical ? -1 : 1
             img = img.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
             img = img.transformed(by: CGAffineTransform(translationX: -img.extent.minX, y: -img.extent.minY))
+        }
+        if abs(recipe.lensDistortion) > 0.2, let kernel = Self.manualLensDistortionKernel {
+            let ext = img.extent
+            let k = Float((recipe.lensDistortion / 100.0) * 0.22)
+            // Auto-zoom slightly for barrel/pincushion so corners never pull in empty pixels
+            let zoom: Float = k > 0 ? (1.0 / (1.0 + k)) : (1.0 / max(1.0 + k * 0.35, 0.5))
+            let extVec = CIVector(x: ext.minX, y: ext.minY, z: ext.width, w: ext.height)
+            if let out = kernel.apply(
+                extent: ext,
+                roiCallback: { _, _ in ext },
+                arguments: [img.clampedToExtent(), extVec, k, zoom]
+            )?.cropped(to: ext) {
+                img = out
+            }
         }
         if abs(recipe.perspectiveVertical) > 0.2 || abs(recipe.perspectiveHorizontal) > 0.2 {
             let ext = img.extent

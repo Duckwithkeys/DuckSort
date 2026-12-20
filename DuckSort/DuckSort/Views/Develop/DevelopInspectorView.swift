@@ -1016,6 +1016,59 @@ struct DevelopInspectorView: View {
             .padding(12)
             .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12))
 
+            // Lens Correction card (Fujifilm RAF embedded profile + manual barrel/pincushion dewarp)
+            let isRAF = (photo.preferredEditMasterURL?.pathExtension.lowercased() == "raf")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Lens Correction")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    if isRAF {
+                        Text("Camera Profile")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.blue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.18), in: Capsule())
+                    }
+                    Toggle("", isOn: recipeBinding.lensCorrectionEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .tint(Color.accentColor)
+                }
+
+                if viewModel.activeEditRecipe.lensCorrectionEnabled {
+                    PhotomatorGradientSlider(
+                        title: "Auto Lens Vignette",
+                        value: recipeBinding.lensVignetteCorrection,
+                        range: EditSliderRange.unipolar,
+                        resetValue: 100
+                    )
+                    HStack {
+                        Text("Chromatic Aberration")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.85))
+                        Spacer()
+                        Toggle("", isOn: recipeBinding.chromaticAberrationEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .tint(Color.accentColor)
+                    }
+                }
+
+                PhotomatorGradientSlider(
+                    title: "Manual Distortion",
+                    value: recipeBinding.lensDistortion,
+                    range: EditSliderRange.bipolar,
+                    resetValue: 0
+                )
+            }
+            .padding(12)
+            .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12))
+
             // Overlay card
             VStack(alignment: .leading, spacing: 8) {
                 Text("Overlay")
@@ -1112,6 +1165,7 @@ struct DevelopInspectorView: View {
                         r.flipVertical = false
                         r.perspectiveVertical = 0
                         r.perspectiveHorizontal = 0
+                        r.lensDistortion = 0
                         viewModel.updateActiveEditRecipe(r, for: photo.id)
                     } else {
                         viewModel.resetFocusedPhotoEdits()

@@ -1480,4 +1480,185 @@ struct DevelopEngineTests {
             #expect(FileManager.default.fileExists(atPath: exportedURL.path))
         }
     }
+
+    // MARK: - 7. Black-Anchored Shadows/Highlights & Fujifilm RAF Lens Correction
+
+    @Test("Shadows +100% keeps pure black anchored (no milky haze), lifts dark shadows, and leaves midtones/highlights untouched")
+    func shadowsBlackAnchoredAndIsolated() async throws {
+        let renderer = PhotoEditRenderer.shared
+        var recipe = PhotoEditRecipe()
+        recipe.shadows = 100
+
+        let black = solidCI(0.0, 0.0, 0.0)
+        let blackAfter = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: black, recipe: recipe))))
+        #expect(blackAfter <= 2.0)
+
+        let shadow = solidCI(0.10, 0.10, 0.10)
+        let shadowBase = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: shadow, recipe: .identity))))
+        let shadowAfter = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: shadow, recipe: recipe))))
+        #expect(shadowAfter >= shadowBase + 15.0)
+
+        let mid = solidCI(0.65, 0.65, 0.65)
+        let midBase = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: mid, recipe: .identity))))
+        let midAfter = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: mid, recipe: recipe))))
+        #expect(abs(midAfter - midBase) <= 3.0)
+
+        let hi = solidCI(0.90, 0.90, 0.90)
+        let hiBase = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: hi, recipe: .identity))))
+        let hiAfter = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: hi, recipe: recipe))))
+        #expect(abs(hiAfter - hiBase) <= 3.0)
+    }
+
+    @Test("Highlights -100% and +100% target bright highlights cleanly while leaving dark shadows untouched")
+    func highlightsTargetingAndIsolation() async throws {
+        let renderer = PhotoEditRenderer.shared
+
+        let hi = solidCI(0.85, 0.85, 0.85)
+        let hiBase = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: hi, recipe: .identity))))
+        var hiDown = PhotoEditRecipe(); hiDown.highlights = -100
+        var hiUp = PhotoEditRecipe(); hiUp.highlights = 100
+        let hiDownLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: hi, recipe: hiDown))))
+        let hiUpLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: hi, recipe: hiUp))))
+        #expect(hiDownLuma < hiBase - 20.0)
+        #expect(hiUpLuma > hiBase + 5.0)
+
+        let shadow = solidCI(0.15, 0.15, 0.15)
+        let shBase = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: shadow, recipe: .identity))))
+        let shDown = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: shadow, recipe: hiDown))))
+        let shUp = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: shadow, recipe: hiUp))))
+        #expect(abs(shDown - shBase) <= 2.0)
+        #expect(abs(shUp - shBase) <= 2.0)
+    }
+
+    @Test("FujifilmLensProfileParser extracts 0xF00B/0xF00F/0xF010 tables and renderer lifts corner vignetting")
+    func fujifilmLensProfileParserAndRenderer() async throws {
+        let dir = try makeTempDir("DuckSortFujiRAF")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func appendLE16(_ data: inout Data, _ v: UInt16) {
+            var le = v.littleEndian
+            data.append(Data(bytes: &le, count: 2))
+        }
+        func appendLE32(_ data: inout Data, _ v: UInt32) {
+            var le = v.littleEndian
+            data.append(Data(bytes: &le, count: 4))
+        }
+        func appendBE32(_ data: inout Data, _ v: UInt32) {
+            var be = v.bigEndian
+            data.append(Data(bytes: &be, count: 4))
+        }
+        func appendRational(_ data: inout Data, _ num: Int32, _ den: Int32 = 1000) {
+            appendLE32(&data, UInt32(bitPattern: num))
+            appendLE32(&data, UInt32(bitPattern: den))
+        }
+
+        // Build minimal valid TIFF block with IFD0 -> SubIFD (0xF000) -> 0xF00B, 0xF00F, 0xF010
+        var tiff = Data([0x49, 0x49]) // Little-endian "II"
+        appendLE16(&tiff, 42)
+        appendLE32(&tiff, 8) // IFD0 offset
+
+        // IFD0 at offset 8: 1 entry (0xF000 -> SubIFD at 26)
+        appendLE16(&tiff, 1)
+        appendLE16(&tiff, 0xF000); appendLE16(&tiff, 4); appendLE32(&tiff, 1); appendLE32(&tiff, 26)
+        appendLE32(&tiff, 0) // next IFD
+
+        // SubIFD at offset 26: 3 entries (38 bytes + 4 next IFD = ends at 68)
+        let dataStart = 68
+        let distOff = dataStart
+        let caOff = distOff + 19 * 8
+        let vigOff = caOff + 29 * 8
+
+        appendLE16(&tiff, 3)
+        appendLE16(&tiff, 0xF00B); appendLE16(&tiff, 10); appendLE32(&tiff, 19); appendLE32(&tiff, UInt32(distOff))
+        appendLE16(&tiff, 0xF00F); appendLE16(&tiff, 10); appendLE32(&tiff, 29); appendLE32(&tiff, UInt32(caOff))
+        appendLE16(&tiff, 0xF010); appendLE16(&tiff, 10); appendLE32(&tiff, 19); appendLE32(&tiff, UInt32(vigOff))
+        appendLE32(&tiff, 0)
+
+        let knots: [Int32] = [350, 500, 610, 707, 790, 866, 935, 1000, 1060]
+        // 0xF00B distortion (up to +2.5%)
+        appendRational(&tiff, 515000)
+        for k in knots { appendRational(&tiff, k) }
+        for d in [200, 400, 600, 900, 1200, 1500, 1800, 2200, 2500] as [Int32] { appendRational(&tiff, d) }
+
+        // 0xF00F lateral CA
+        appendRational(&tiff, 515000)
+        for k in knots { appendRational(&tiff, k) }
+        for r in [0, 0, 1, 1, 2, 2, 2, 3, 3] as [Int32] { appendRational(&tiff, r, 10000) }
+        for b in [0, 0, -1, -1, -2, -2, -2, -3, -3] as [Int32] { appendRational(&tiff, b, 10000) }
+        appendRational(&tiff, 515000)
+
+        // 0xF010 vignetting (drops to 50% in corners -> 2.0x gain!)
+        appendRational(&tiff, 515000)
+        for k in knots { appendRational(&tiff, k) }
+        for v in [95000, 90000, 84000, 77000, 70000, 64000, 58000, 50000, 50000] as [Int32] { appendRational(&tiff, v) }
+
+        // Wrap in synthetic RAF header with rawTiffOffset = 160
+        var raf = Data("FUJIFILMCCD-RAW ".utf8)
+        raf.append(Data(repeating: 0, count: 100 - raf.count))
+        appendBE32(&raf, 160)
+        raf.append(Data(repeating: 0, count: 160 - raf.count))
+        raf.append(tiff)
+
+        let rafURL = dir.appendingPathComponent("SYNTH.RAF")
+        try raf.write(to: rafURL)
+
+        let profile = try #require(FujifilmLensProfileParser.parse(url: rafURL))
+        #expect(profile.hasDistortion)
+        #expect(profile.hasVignetting)
+        #expect(profile.hasChromaticAberration)
+        #expect(abs(profile.distortionPercent(at: 1.0) - 2.2) < 0.01)
+        #expect(abs(profile.vignettingGain(at: 1.0) - 2.0) < 0.01)
+        #expect(abs(profile.vignettingGain(at: 0.0) - 1.0) < 0.01)
+
+        // Verify applyFujifilmLensProfile lifts corners strongly while keeping center untouched
+        let renderer = PhotoEditRenderer.shared
+        let baseImg = solidCI(0.45, 0.45, 0.45, width: 64, height: 64)
+        let basePx = renderPixels(try #require(await renderer.renderCGImage(from: baseImg, recipe: .identity)))
+        let correctedCI = await renderer.applyFujifilmLensProfile(
+            profile,
+            to: baseImg,
+            applyDistortion: false,
+            vignetteStrength: 1.0,
+            applyCA: false
+        )
+        let corrCG = try #require(await renderer.renderCGImage(from: correctedCI, recipe: .identity))
+        let corrPx = renderPixels(corrCG)
+
+        let baseCenter = pixelRGBA(basePx, width: 64, x: 32, y: 32).0
+        let corrCenter = pixelRGBA(corrPx, width: 64, x: 32, y: 32).0
+        let baseCorner = pixelRGBA(basePx, width: 64, x: 0, y: 0).0
+        let corrCorner = pixelRGBA(corrPx, width: 64, x: 0, y: 0).0
+        #expect(abs(corrCenter - baseCenter) <= 2.0)
+        #expect(corrCorner > baseCorner + 25.0)
+    }
+
+    @Test("Manual Lens Distortion renders without black corners and legacy .duckedit JSON keeps identity")
+    func manualLensDistortionAndLegacyRecipeDecode() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.5, 0.5, 0.5, width: 64, height: 64)
+
+        for amount in [60.0, -60.0] {
+            var r = PhotoEditRecipe()
+            r.lensDistortion = amount
+            #expect(!r.isIdentity)
+            let cg = try #require(await renderer.renderCGImage(from: gray, recipe: r))
+            let px = renderPixels(cg)
+            let corner = pixelRGBA(px, width: 64, x: 0, y: 0).0
+            #expect(corner > 100.0)
+        }
+
+        let legacyRecipeJSON = """
+        {
+          "schemaVersion": 2,
+          "straightenAngle": 0,
+          "rotationQuarterTurns": 0
+        }
+        """
+        let decoded = try JSONDecoder().decode(PhotoEditRecipe.self, from: Data(legacyRecipeJSON.utf8))
+        #expect(decoded.lensCorrectionEnabled == true)
+        #expect(decoded.lensVignetteCorrection == 100)
+        #expect(decoded.chromaticAberrationEnabled == true)
+        #expect(decoded.lensDistortion == 0)
+        #expect(decoded.isIdentity)
+    }
 }

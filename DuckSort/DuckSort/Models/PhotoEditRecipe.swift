@@ -933,7 +933,39 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var hdrEnabled: Bool = false
     var appliedPresetName: String? = nil
 
+    // Camera & Lens Correction
+    var lensCorrectionEnabled: Bool = true
+    var lensVignetteCorrection: Double = 100     // 0...100%
+    var chromaticAberrationEnabled: Bool = true
+    var lensDistortion: Double = 0               // -100...100% (manual barrel ↔ pincushion)
+
     static let identity = PhotoEditRecipe()
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
+        base = try c.decodeIfPresent(AdjustmentSet.self, forKey: .base) ?? AdjustmentSet()
+        masks = try c.decodeIfPresent([SelectiveMaskLayer].self, forKey: .masks) ?? []
+        cropRect = try c.decodeIfPresent(NormalizedRect.self, forKey: .cropRect) ?? .full
+        cropAspectPreset = try c.decodeIfPresent(CropAspectPreset.self, forKey: .cropAspectPreset) ?? .original
+        cropOverlayStyle = try c.decodeIfPresent(CropOverlayStyle.self, forKey: .cropOverlayStyle) ?? .ruleOfThirds
+        cropOverlayVisibility = try c.decodeIfPresent(CropOverlayVisibility.self, forKey: .cropOverlayVisibility) ?? .always
+        straightenAngle = try c.decodeIfPresent(Double.self, forKey: .straightenAngle) ?? 0
+        rotationQuarterTurns = try c.decodeIfPresent(Int.self, forKey: .rotationQuarterTurns) ?? 0
+        flipHorizontal = try c.decodeIfPresent(Bool.self, forKey: .flipHorizontal) ?? false
+        flipVertical = try c.decodeIfPresent(Bool.self, forKey: .flipVertical) ?? false
+        perspectiveVertical = try c.decodeIfPresent(Double.self, forKey: .perspectiveVertical) ?? 0
+        perspectiveHorizontal = try c.decodeIfPresent(Double.self, forKey: .perspectiveHorizontal) ?? 0
+        smartDeband = try c.decodeIfPresent(Bool.self, forKey: .smartDeband) ?? false
+        hdrEnabled = try c.decodeIfPresent(Bool.self, forKey: .hdrEnabled) ?? false
+        appliedPresetName = try c.decodeIfPresent(String.self, forKey: .appliedPresetName)
+        lensCorrectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .lensCorrectionEnabled) ?? true
+        lensVignetteCorrection = try c.decodeIfPresent(Double.self, forKey: .lensVignetteCorrection) ?? 100
+        chromaticAberrationEnabled = try c.decodeIfPresent(Bool.self, forKey: .chromaticAberrationEnabled) ?? true
+        lensDistortion = try c.decodeIfPresent(Double.self, forKey: .lensDistortion) ?? 0
+    }
 
     // MARK: Ergonomic Forwarding Properties to `base` (Image Layer)
 
@@ -1041,6 +1073,8 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var isIdentity: Bool {
         base.isIdentity && masks.isEmpty &&
         !smartDeband && !hdrEnabled &&
+        lensCorrectionEnabled && lensVignetteCorrection == 100 &&
+        chromaticAberrationEnabled && lensDistortion == 0 &&
         cropRect.isFull && straightenAngle == 0 && (rotationQuarterTurns % 4 == 0) &&
         !flipHorizontal && !flipVertical &&
         perspectiveVertical == 0 && perspectiveHorizontal == 0
@@ -1057,6 +1091,8 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
         straightenAngle = EditSliderRange.clamp(straightenAngle, to: EditSliderRange.straighten)
         perspectiveVertical = EditSliderRange.clamp(perspectiveVertical, to: EditSliderRange.bipolar)
         perspectiveHorizontal = EditSliderRange.clamp(perspectiveHorizontal, to: EditSliderRange.bipolar)
+        lensVignetteCorrection = EditSliderRange.clamp(lensVignetteCorrection, to: EditSliderRange.unipolar)
+        lensDistortion = EditSliderRange.clamp(lensDistortion, to: EditSliderRange.bipolar)
     }
 
     func clamped() -> PhotoEditRecipe {

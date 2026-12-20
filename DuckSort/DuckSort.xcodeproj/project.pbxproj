@@ -62,6 +62,7 @@
 		51F35755B8CD2539AEB31AEF /* SettingsAutoTaggingPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08BD0E782B18D12BB3DF9ACD /* SettingsAutoTaggingPaneView.swift */; };
 		52769FCB661839F32640D809 /* PeopleModelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E0E96F99F71F5638DDA513F /* PeopleModelStore.swift */; };
 		54CB36A5DD09F52AE60481F7 /* DevelopCanvasOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E3F3016BBAE4B803466DB81 /* DevelopCanvasOverlay.swift */; };
+		5588D8567B1E2BD074B69CF1 /* FujifilmLensProfileParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDC19379572DF382EC6A8CD5 /* FujifilmLensProfileParser.swift */; };
 		565AE73B066AF3B2DE2CC612 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 201718935F5CA21CAD9C2160 /* AppIcon.icon */; };
 		58382D4AB06F976306B6AF10 /* PhotoIndexStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBFE20504EBD09FBA8700EF0 /* PhotoIndexStore.swift */; };
 		59B20FF5632387E55A866BF2 /* FileManager+Directory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BDA7E931BABADAED5B13813 /* FileManager+Directory.swift */; };
@@ -323,6 +324,7 @@
 		FA030211A38A41F3E31E7A77 /* AppIcon-Dark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-Dark.png"; sourceTree = "<group>"; };
 		FA46655F474FDCB17B291C50 /* LargeImageViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LargeImageViewer.swift; sourceTree = "<group>"; };
 		FBDE9D68873FE69C35756D06 /* RoutedMoveSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutedMoveSafetyTests.swift; sourceTree = "<group>"; };
+		FDC19379572DF382EC6A8CD5 /* FujifilmLensProfileParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FujifilmLensProfileParser.swift; sourceTree = "<group>"; };
 		FE017BE0830BF044CE0605F2 /* AppIcon-Light.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-Light.png"; sourceTree = "<group>"; };
 		FFA8E2D1217407B4DDD77C5A /* SidecarCorpusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidecarCorpusTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -480,6 +482,7 @@
 			isa = PBXGroup;
 			children = (
 				D6AAF9005D691D216666BC9C /* EditSidecarStore.swift */,
+				FDC19379572DF382EC6A8CD5 /* FujifilmLensProfileParser.swift */,
 				6B6B4B2BC7BE8E56AC9ECA05 /* PhotoEditRenderer.swift */,
 			);
 			path = Editing;
@@ -913,6 +916,7 @@
 				7DB5156AD1B7F9E3004D85A7 /* FloatingWindowManager.swift in Sources */,
 				2F2AFFD234FCC01524AC38BC /* FolderPanel.swift in Sources */,
 				12391A9E9B3D93327DEB8283 /* FolderTreeIndex.swift in Sources */,
+				5588D8567B1E2BD074B69CF1 /* FujifilmLensProfileParser.swift in Sources */,
 				7878744E294125B9DBFA9CA5 /* GridErrorBannerView.swift in Sources */,
 				2EE09B09E9ADF88E57129184 /* HapticFeedbackManager.swift in Sources */,
 				891E066CCACA503894FC149C /* HeaderFilterBar.swift in Sources */,
