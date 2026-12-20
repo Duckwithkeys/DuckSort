@@ -32,6 +32,7 @@ struct LargeImagePane: View {
     var editRecipe: PhotoEditRecipe? = nil
     var showOriginal: Bool = false
     var editVersion: Int = 0
+    var viewModel: PhotoLibraryViewModel? = nil
     var onEdit: (() -> Void)? = nil
     @StateObject private var imageLoader = LargeImageLoader()
     @State private var editedPreview: NSImage? = nil
@@ -87,6 +88,17 @@ struct LargeImagePane: View {
                                     .offset(zoomState.panOffset)
                                     .transition(.opacity)
                                     .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                            }
+
+                            if let vm = viewModel,
+                               vm.viewerInspectorTab == .adjust,
+                               vm.isInspectorOpen,
+                               let activeImg = highResImage ?? lowResImage {
+                                DevelopCanvasOverlay(
+                                    viewModel: vm,
+                                    photo: photoSet,
+                                    imageSize: activeImg.size
+                                )
                             }
                         }
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -153,12 +165,24 @@ struct LargeImagePane: View {
             editedPreview = nil
             editedPreviewPhotoID = nil
             await imageLoader.load(url: photoSet.preferredPreviewURL)
+            if let vm = viewModel,
+               vm.viewerInspectorTab == .adjust,
+               let cg = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil)?
+                .cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                vm.liveHistogram = PhotoEditRenderer.computeHistogram(from: cg)
+            }
         }
         .task(id: EditedPreviewTaskKey(photoID: photoSet.id, version: editVersion, showOriginal: showOriginal, hasRecipe: (editRecipe?.isIdentity == false))) {
             guard let recipe = editRecipe, !recipe.isIdentity, !showOriginal,
                   let sourceURL = photoSet.preferredEditMasterURL ?? photoSet.preferredPreviewURL else {
                 editedPreview = nil
                 editedPreviewPhotoID = nil
+                if let vm = viewModel,
+                   let cg = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil)?
+                    .cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    let hist = PhotoEditRenderer.computeHistogram(from: cg)
+                    vm.liveHistogram = hist
+                }
                 return
             }
             let targetPhotoID = photoSet.id
@@ -166,6 +190,9 @@ struct LargeImagePane: View {
                !Task.isCancelled {
                 editedPreview = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 editedPreviewPhotoID = targetPhotoID
+                if let vm = viewModel {
+                    vm.liveHistogram = PhotoEditRenderer.computeHistogram(from: cg)
+                }
             }
         }
     }

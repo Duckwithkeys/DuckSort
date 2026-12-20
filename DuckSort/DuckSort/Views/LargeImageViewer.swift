@@ -40,6 +40,14 @@ struct LargeImageViewer: View {
                             .padding(.horizontal, Theme.Space.s20)
                             .padding(.top, Theme.Space.s16)
                     }
+                    .overlay(alignment: .topLeading) {
+                        if viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust && viewModel.showHistogramHUD {
+                            FloatingHistogramHUD(histogram: viewModel.liveHistogram)
+                                .padding(.leading, Theme.Space.s20)
+                                .padding(.top, 56)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .overlay(alignment: .bottom) {
                         if let toast = viewModel.cullingToast {
                             HStack(spacing: Theme.Space.s6) {
@@ -213,7 +221,8 @@ struct LargeImageViewer: View {
                     zoomState: viewModel.singleZoomState,
                     editRecipe: viewModel.activeEditRecipe,
                     showOriginal: viewModel.isComparingOriginal,
-                    editVersion: viewModel.editVersionByPhotoID[activePhoto.id] ?? 0
+                    editVersion: viewModel.editVersionByPhotoID[activePhoto.id] ?? 0,
+                    viewModel: viewModel
                 )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))

@@ -126,7 +126,7 @@ struct DevelopEngineTests {
         mask.feather = -10
         mask.adjustments.exposure = -300
         mask.adjustments.contrast = 175
-        mask.adjustments.sharpen = 120
+        mask.adjustments.sharpenIntensity = 120
         r.masks = [mask]
 
         r.clampAll()
@@ -156,7 +156,7 @@ struct DevelopEngineTests {
         #expect(r.masks[0].feather == 0)
         #expect(r.masks[0].adjustments.exposure == -200)
         #expect(r.masks[0].adjustments.contrast == 100)
-        #expect(r.masks[0].adjustments.sharpen == 100)
+        #expect(r.masks[0].adjustments.sharpenIntensity == 100)
     }
 
     @Test("PhotoEditRecipe.isIdentity detects edits across every category and built-in presets are valid")
@@ -419,7 +419,7 @@ struct DevelopEngineTests {
             right: CIColor(red: 0.1, green: 0.1, blue: 0.9, alpha: 1)
         )
         var recipe = PhotoEditRecipe()
-        recipe.blackAndWhite = BlackAndWhiteSettings(isEnabled: true, red: 100, green: 0, blue: -100, contrast: 0)
+        recipe.blackAndWhite = BlackAndWhiteSettings(isEnabled: true, red: 100, green: 0, blue: -100, tone: 0, intensity: 100, contrast: 0)
 
         let cg = try #require(await renderer.renderCGImage(from: split, recipe: recipe))
         let px = renderPixels(cg)
@@ -488,6 +488,7 @@ struct DevelopEngineTests {
         var lMask = SelectiveMaskLayer.makeDefault(kind: .linearGradient, inverted: false)
         lMask.startPoint = NormalizedPoint(x: 0.5, y: 0.95) // bottom
         lMask.endPoint = NormalizedPoint(x: 0.5, y: 0.05)   // top
+        lMask.adjustments.basicEnabled = true
         lMask.adjustments.exposure = 120
         linNorm.masks = [lMask]
         let linCG = try #require(await renderer.renderCGImage(from: gray64, recipe: linNorm))
@@ -841,5 +842,130 @@ struct DevelopEngineTests {
         vm.flushActiveEditSave()
         #expect(vm.activeEditRecipe.isIdentity)
         #expect(!FileManager.default.fileExists(atPath: p1Disk.path))
+    }
+
+    // MARK: - 6. Full Photomator Tool Parity Tests
+
+    @Test("Selective Color 8-band HSL shifts targeted blue hue without altering red")
+    func selectiveColor8BandHSL() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let rb = splitLRCI(
+            left: CIColor(red: 0.85, green: 0.12, blue: 0.12, alpha: 1),
+            right: CIColor(red: 0.12, green: 0.18, blue: 0.88, alpha: 1)
+        )
+        let base = renderPixels(try #require(await renderer.renderCGImage(from: rb, recipe: .identity)))
+
+        var r = PhotoEditRecipe()
+        r.base.selectiveColorEnabled = true
+        r.base.selectiveColor.blue.luminance = -80
+        let out = renderPixels(try #require(await renderer.renderCGImage(from: rb, recipe: r)))
+
+        let redDelta = abs(pixelRGBA(out, width: 64, x: 8, y: 16).0 - pixelRGBA(base, width: 64, x: 8, y: 16).0)
+        let blueDelta = abs(pixelRGBA(out, width: 64, x: 56, y: 16).2 - pixelRGBA(base, width: 64, x: 56, y: 16).2)
+        #expect(blueDelta > redDelta + 20)
+    }
+
+    @Test("3-Way Color Balance wheels tint highlights/shadows and master")
+    func colorBalanceWheels() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.5, 0.5, 0.5)
+        var r = PhotoEditRecipe()
+        r.base.colorBalanceEnabled = true
+        r.base.colorBalance.master = ColorWheelValue(hue: 0, saturation: 80, luminance: 0) // red shift
+        let px = renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: r)))
+        #expect(avgChannel(px, offset: 0) > avgChannel(px, offset: 2) + 10)
+    }
+
+    @Test("Levels, Curves, Replace Color, Channel Mixer, Perspective & Layer Intensity")
+    func proPhotomatorTools() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.45, 0.45, 0.45, width: 64, height: 64)
+        let baseLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: .identity))))
+
+        // Levels: lowering mid gamma (< 0.5) brightens midtones
+        var lv = PhotoEditRecipe()
+        lv.base.levelsEnabled = true
+        lv.base.levels.rgb.mid = 0.28
+        let lvLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: lv))))
+        #expect(lvLuma > baseLuma + 15)
+
+        // Curves: lifting midpoint brightens image
+        var cv = PhotoEditRecipe()
+        cv.base.curvesEnabled = true
+        cv.base.curves.master = [CurvePoint(x: 0, y: 0), CurvePoint(x: 0.5, y: 0.78), CurvePoint(x: 1, y: 1)]
+        let cvLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: cv))))
+        #expect(cvLuma > baseLuma + 20)
+
+        // Replace Color: shifting red (0.0) toward green/cyan (~0.45) boosts green over red
+        let redImg = solidCI(0.85, 0.15, 0.15)
+        var rc = PhotoEditRecipe()
+        rc.base.replaceColor = ReplaceColorSettings(isEnabled: true, fromHue: 0.0, toHue: 0.45, range: 60, intensity: 100)
+        let rcPx = renderPixels(try #require(await renderer.renderCGImage(from: redImg, recipe: rc)))
+        #expect(avgChannel(rcPx, offset: 1) > avgChannel(rcPx, offset: 0) + 15)
+
+        // Channel Mixer: zeroing red channel drops red output near 0
+        var cm = PhotoEditRecipe()
+        cm.base.channelMixerEnabled = true
+        cm.base.channelMixer.redOutR = 0
+        let cmPx = renderPixels(try #require(await renderer.renderCGImage(from: redImg, recipe: cm)))
+        #expect(avgChannel(cmPx, offset: 0) < 20)
+
+        // Perspective transform produces valid non-empty image
+        var persp = PhotoEditRecipe()
+        persp.perspectiveVertical = 40
+        persp.perspectiveHorizontal = -25
+        let perspCG = try #require(await renderer.renderCGImage(from: gray, recipe: persp))
+        #expect(perspCG.width == 64 && perspCG.height == 64)
+
+        // Layer Intensity = 50% blends halfway between original and +100 brightness
+        var fullBright = PhotoEditRecipe(); fullBright.brightness = 100
+        var halfBright = fullBright; halfBright.base.intensity = 50
+        let fullLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: fullBright))))
+        let halfLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: halfBright))))
+        #expect(halfLuma > baseLuma + 5 && halfLuma < fullLuma - 5)
+    }
+
+    @Test("Brush mask renders add/erase strokes and produces overlay & B&W thumbnail + live histogram")
+    func brushMaskOverlayThumbnailAndHistogram() async throws {
+        let dir = try makeTempDir("DuckSortBrush")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let srcURL = dir.appendingPathComponent("BRUSH.png")
+        try CIContext().writePNGRepresentation(
+            of: solidCI(0.35, 0.45, 0.70, width: 64, height: 64),
+            to: srcURL,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        var brush = SelectiveMaskLayer.makeDefault(kind: .brush)
+        brush.feather = 0
+        brush.brushStrokes = [
+            BrushStroke(points: [NormalizedPoint(x: 0.2, y: 0.5)], radius: 0.22, softness: 0.2, isErase: false),
+            BrushStroke(points: [NormalizedPoint(x: 0.2, y: 0.5)], radius: 0.06, softness: 0.0, isErase: true)
+        ]
+        brush.adjustments.basicEnabled = true
+        brush.adjustments.exposure = 120
+
+        var r = PhotoEditRecipe()
+        r.masks = [brush]
+
+        let renderer = PhotoEditRenderer.shared
+        let cg = try #require(await renderer.renderPreview(sourceURL: srcURL, recipe: r, maxDimension: 128))
+        let px = renderPixels(cg)
+        // Painted ring near (0.28, 0.5) should be brighter than untouched right side (0.85, 0.5)
+        let ringL = pixelRGBA(px, width: cg.width, x: Int(Double(cg.width) * 0.28), y: cg.height / 2).0
+        let bgL = pixelRGBA(px, width: cg.width, x: Int(Double(cg.width) * 0.85), y: cg.height / 2).0
+        #expect(ringL > bgL + 15)
+
+        let overlay = try #require(await renderer.renderMaskOverlay(sourceURL: srcURL, recipe: r, layer: brush, maxDimension: 128))
+        #expect(overlay.width == 64 && overlay.height == 64)
+
+        let thumb = try #require(await renderer.renderMaskThumbnail(sourceURL: srcURL, layer: brush))
+        #expect(thumb.width == 64 && thumb.height == 64)
+
+        let hist = PhotoEditRenderer.computeHistogram(from: cg)
+        #expect(hist.red.count == 128 && hist.green.count == 128 && hist.blue.count == 128 && hist.luma.count == 128)
+        #expect(hist.hueSpectrum.count == 64)
+        #expect((hist.luma.max() ?? 0) == 1.0)
     }
 }

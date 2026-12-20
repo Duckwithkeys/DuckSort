@@ -146,14 +146,33 @@ final class PhotoLibraryViewModel: ObservableObject {
         var id: String { rawValue }
     }
 
+    enum DevelopToolMode: String, CaseIterable, Identifiable {
+        case adjust = "Adjustments"
+        case crop = "Crop"
+        var id: String { rawValue }
+    }
+
     @Published var viewerInspectorTab: ViewerInspectorTab = .info
+    @Published var developToolMode: DevelopToolMode = .adjust
     @Published var activeEditRecipe: PhotoEditRecipe = .identity
+    /// `nil` edits the bottom "Image Layer" (`recipe.base`); a UUID edits that selective mask layer.
+    @Published var selectedMaskLayerID: UUID? = nil
+    @Published var showMaskOverlay: Bool = false
+    @Published var showHistogramHUD: Bool = true
+    @Published var isEyedropperActive: Bool = false
+    @Published var brushRadius: Double = 0.06
+    @Published var brushSoftness: Double = 0.50
+    @Published var brushIsErase: Bool = false
+    @Published var liveHistogram: HistogramData? = nil
+    @Published var activeMaskOverlayImage: NSImage? = nil
+    @Published var layerThumbnails: [UUID: NSImage] = [:]
     @Published var isComparingOriginal: Bool = false
     @Published var isAutoEnhancing: Bool = false
     @Published var copiedEditRecipe: PhotoEditRecipe? = nil
     @Published var editVersionByPhotoID: [UUID: Int] = [:]
     private var activeEditPhotoID: UUID? = nil
     private var editSaveTask: Task<Void, Never>? = nil
+    private var maskOverlayTask: Task<Void, Never>? = nil
 
     @Published var speedCullingEnabled: Bool = false {
         didSet {
@@ -3161,6 +3180,11 @@ final class PhotoLibraryViewModel: ObservableObject {
         if activeEditPhotoID != photoID {
             flushActiveEditSave()
             isComparingOriginal = false
+            selectedMaskLayerID = nil
+            showMaskOverlay = false
+            isEyedropperActive = false
+            activeMaskOverlayImage = nil
+            layerThumbnails = [:]
         }
         activeEditPhotoID = photoID
         guard let photoID, let index = photoSetIndex[photoID] else {
@@ -3168,6 +3192,194 @@ final class PhotoLibraryViewModel: ObservableObject {
             return
         }
         activeEditRecipe = EditSidecarStore.load(for: photoSets[index])
+        refreshLayerThumbnails()
+    }
+
+    var selectedMaskLayer: SelectiveMaskLayer? {
+        guard let id = selectedMaskLayerID else { return nil }
+        return activeEditRecipe.masks.first(where: { $0.id == id })
+    }
+
+    func selectMaskLayer(_ id: UUID?) {
+        selectedMaskLayerID = id
+        isEyedropperActive = false
+        if id != nil {
+            showMaskOverlay = true
+            refreshActiveMaskOverlay()
+        } else {
+            showMaskOverlay = false
+            activeMaskOverlayImage = nil
+        }
+    }
+
+    func addMaskLayer(kind: SelectiveMaskKind, inverted: Bool = false) {
+        guard let photo = currentFocusedPhotoSet else { return }
+        var layer = SelectiveMaskLayer.makeDefault(kind: kind, inverted: inverted)
+        if kind == .brush {
+            layer.feather = 0
+        }
+        var recipe = activeEditRecipe
+        recipe.masks.insert(layer, at: 0)
+        updateActiveEditRecipe(recipe, for: photo.id)
+        selectedMaskLayerID = layer.id
+        showMaskOverlay = (kind != .adjustments)
+        refreshActiveMaskOverlay()
+        refreshLayerThumbnails()
+    }
+
+    func deleteMaskLayer(id: UUID) {
+        guard let photo = currentFocusedPhotoSet else { return }
+        var recipe = activeEditRecipe
+        recipe.masks.removeAll { $0.id == id }
+        updateActiveEditRecipe(recipe, for: photo.id)
+        if selectedMaskLayerID == id {
+            selectedMaskLayerID = nil
+            showMaskOverlay = false
+            activeMaskOverlayImage = nil
+        }
+        layerThumbnails.removeValue(forKey: id)
+    }
+
+    func toggleMaskLayer(id: UUID) {
+        guard let photo = currentFocusedPhotoSet,
+              let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == id }) else { return }
+        var recipe = activeEditRecipe
+        recipe.masks[idx].isEnabled.toggle()
+        updateActiveEditRecipe(recipe, for: photo.id)
+    }
+
+    func invertMaskLayer(id: UUID) {
+        guard let photo = currentFocusedPhotoSet,
+              let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == id }) else { return }
+        var recipe = activeEditRecipe
+        recipe.masks[idx].inverted.toggle()
+        updateActiveEditRecipe(recipe, for: photo.id)
+        if selectedMaskLayerID == id {
+            refreshActiveMaskOverlay()
+        }
+        refreshLayerThumbnails()
+    }
+
+    func appendBrushStroke(_ stroke: BrushStroke, to layerID: UUID) {
+        guard let photo = currentFocusedPhotoSet,
+              let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == layerID }) else { return }
+        var recipe = activeEditRecipe
+        recipe.masks[idx].brushStrokes.append(stroke)
+        updateActiveEditRecipe(recipe, for: photo.id)
+        refreshActiveMaskOverlay()
+        refreshLayerThumbnails()
+    }
+
+    func refreshActiveMaskOverlay() {
+        maskOverlayTask?.cancel()
+        guard showMaskOverlay,
+              let layer = selectedMaskLayer,
+              layer.kind != .adjustments,
+              let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else {
+            activeMaskOverlayImage = nil
+            return
+        }
+        let recipe = activeEditRecipe
+        maskOverlayTask = Task {
+            if let cg = await PhotoEditRenderer.shared.renderMaskOverlay(
+                sourceURL: sourceURL,
+                recipe: recipe,
+                layer: layer,
+                maxDimension: 1200
+            ), !Task.isCancelled {
+                await MainActor.run {
+                    self.activeMaskOverlayImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                }
+            }
+        }
+    }
+
+    func refreshLayerThumbnails() {
+        guard let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { return }
+        let masks = activeEditRecipe.masks
+        guard !masks.isEmpty else {
+            layerThumbnails = [:]
+            return
+        }
+        let photoID = photo.id
+        Task {
+            var thumbs: [UUID: NSImage] = [:]
+            for layer in masks {
+                if let cg = await PhotoEditRenderer.shared.renderMaskThumbnail(sourceURL: sourceURL, layer: layer) {
+                    thumbs[layer.id] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                }
+            }
+            await MainActor.run {
+                if self.currentFocusedPhotoSet?.id == photoID {
+                    self.layerThumbnails = thumbs
+                }
+            }
+        }
+    }
+
+    func applyGreyEyedropper(at point: NormalizedPoint) {
+        isEyedropperActive = false
+        guard let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { return }
+        let photoID = photo.id
+        let layerID = selectedMaskLayerID
+        Task {
+            guard let wb = await PhotoEditRenderer.shared.sampleGreyBalance(sourceURL: sourceURL, at: point) else { return }
+            await MainActor.run {
+                guard self.currentFocusedPhotoSet?.id == photoID else { return }
+                var recipe = self.activeEditRecipe
+                if let layerID, let idx = recipe.masks.firstIndex(where: { $0.id == layerID }) {
+                    recipe.masks[idx].adjustments.whiteBalanceEnabled = true
+                    recipe.masks[idx].adjustments.temperature = wb.temperature
+                    recipe.masks[idx].adjustments.tint = wb.tint
+                } else {
+                    recipe.base.whiteBalanceEnabled = true
+                    recipe.base.temperature = wb.temperature
+                    recipe.base.tint = wb.tint
+                }
+                self.updateActiveEditRecipe(recipe, for: photoID)
+                self.showCullingToast(icon: "eyedropper", text: "White Balance Set", isPositive: true)
+            }
+        }
+    }
+
+    func autoEnhanceCard(_ card: AutoEnhanceCardKind) {
+        guard let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { return }
+        let photoID = photo.id
+        let layerID = selectedMaskLayerID
+        let currentAdj = selectedMaskLayer?.adjustments ?? activeEditRecipe.base
+        Task {
+            let nextAdj = await PhotoEditRenderer.shared.autoEnhanceCard(sourceURL: sourceURL, card: card, current: currentAdj)
+            await MainActor.run {
+                guard self.currentFocusedPhotoSet?.id == photoID else { return }
+                var recipe = self.activeEditRecipe
+                if let layerID, let idx = recipe.masks.firstIndex(where: { $0.id == layerID }) {
+                    recipe.masks[idx].adjustments = nextAdj
+                } else {
+                    recipe.base = nextAdj
+                }
+                self.updateActiveEditRecipe(recipe, for: photoID)
+            }
+        }
+    }
+
+    func autoStraightenFocusedPhoto() {
+        guard let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { return }
+        let photoID = photo.id
+        Task {
+            let angle = await PhotoEditRenderer.shared.autoStraighten(sourceURL: sourceURL)
+            await MainActor.run {
+                guard self.currentFocusedPhotoSet?.id == photoID else { return }
+                var recipe = self.activeEditRecipe
+                recipe.straightenAngle = angle
+                self.updateActiveEditRecipe(recipe, for: photoID)
+                self.showCullingToast(icon: "level", text: String(format: "Straightened %.1f°", angle))
+            }
+        }
     }
 
     func updateActiveEditRecipe(_ recipe: PhotoEditRecipe, for photoID: UUID) {
@@ -3240,8 +3452,20 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func resetFocusedPhotoEdits() {
         guard let photo = currentFocusedPhotoSet else { return }
-        updateActiveEditRecipe(.identity, for: photo.id)
-        showCullingToast(icon: "arrow.counterclockwise", text: "Edits Reset")
+        if let layerID = selectedMaskLayerID,
+           let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == layerID }) {
+            var recipe = activeEditRecipe
+            recipe.masks[idx].adjustments = AdjustmentSet()
+            updateActiveEditRecipe(recipe, for: photo.id)
+            showCullingToast(icon: "arrow.counterclockwise", text: "Layer Reset")
+        } else {
+            updateActiveEditRecipe(.identity, for: photo.id)
+            selectedMaskLayerID = nil
+            showMaskOverlay = false
+            activeMaskOverlayImage = nil
+            layerThumbnails = [:]
+            showCullingToast(icon: "arrow.counterclockwise", text: "Edits Reset")
+        }
     }
 
     func copyFocusedPhotoEdits() {

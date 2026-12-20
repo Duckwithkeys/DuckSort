@@ -2,22 +2,31 @@
 //  PhotoEditRecipe.swift
 //  DuckSort
 //
-//  Non-destructive, Photomator-calibrated edit recipe persisted in paired
-//  `.duckedit` JSON sidecar files. Originals (RAW, JPEG, HEIF, DNG, ARW, etc.)
-//  are never modified.
+//  Photomator-faithful non-destructive layer-based edit recipe persisted in
+//  paired `.duckedit` JSON sidecar files. Originals (RAW, JPEG, HEIF, DNG, ARW,
+//  etc.) are never modified.
+//
+//  Every layer (`base` / Image Layer and every selective mask layer) owns a full
+//  `AdjustmentSet` with per-card enable toggles and Photomator-calibrated ranges:
+//  - Exposure: -200%...+200% (asymptotic filmic highlight roll-off)
+//  - Grain Size: 0%...200%
+//  - All other bipolar adjustments: -100%...+100%
+//  - All unipolar adjustments: 0%...100%
 //
 
-import Foundation
 import CoreGraphics
+import Foundation
 
 // MARK: - Photomator-Calibrated Slider Bounds
 
 enum EditSliderRange {
     /// Exposure uses Photomator's extended ±200% scale with soft filmic roll-off.
     static let exposure: ClosedRange<Double> = -200...200
-    /// All other bipolar adjustments are tastefully capped at ±100%.
+    /// Grain size uses Photomator's 0...200% scale.
+    static let grainSize: ClosedRange<Double> = 0...200
+    /// All other bipolar adjustments are capped at ±100%.
     static let bipolar: ClosedRange<Double> = -100...100
-    /// Unipolar adjustments (fade, grain, sharpen, softness, opacity) are capped at 0...100%.
+    /// Unipolar adjustments (fade, grain intensity, sharpen, softness, opacity, intensity) are capped at 0...100%.
     static let unipolar: ClosedRange<Double> = 0...100
     /// Straighten angle in degrees.
     static let straighten: ClosedRange<Double> = -45...45
@@ -27,47 +36,97 @@ enum EditSliderRange {
     }
 }
 
-// MARK: - Selective Adjustment Masks
+// MARK: - Crop & Overlay Enums (Photomator Crop Panel)
 
-enum SelectiveMaskKind: String, Codable, CaseIterable, Hashable, Sendable {
-    case subject         = "subject"
-    case sky             = "sky"
-    case background      = "background"
-    case linearGradient  = "linearGradient"
-    case radialGradient  = "radialGradient"
-    case colorRange      = "colorRange"
-    case luminanceRange  = "luminanceRange"
-    case peopleAll       = "peopleAll"
-    case peopleFaces     = "peopleFaces"
+enum CropOverlayStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case ruleOfThirds = "ruleOfThirds"
+    case grid         = "grid"
+    case diagonal     = "diagonal"
+    case triangle     = "triangle"
+    case goldenRatio  = "goldenRatio"
+    case goldenSpiral = "goldenSpiral"
+    case center       = "center"
+
+    var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .subject:        return "Subject"
-        case .sky:            return "Sky"
-        case .background:     return "Background"
-        case .linearGradient: return "Linear Gradient"
-        case .radialGradient: return "Radial / Vignette"
-        case .colorRange:     return "Color Range"
-        case .luminanceRange: return "Luminance Range"
-        case .peopleAll:      return "All People"
-        case .peopleFaces:    return "Faces"
+        case .ruleOfThirds: return "Rule of Thirds"
+        case .grid:         return "Grid"
+        case .diagonal:     return "Diagonal"
+        case .triangle:     return "Triangle"
+        case .goldenRatio:  return "Golden Ratio"
+        case .goldenSpiral: return "Golden Spiral"
+        case .center:       return "Center"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .subject:        return "person.crop.rectangle"
-        case .sky:            return "cloud.sun"
-        case .background:     return "rectangle.dashed"
-        case .linearGradient: return "rectangle.lefthalf.inset.filled"
-        case .radialGradient: return "circle.dashed"
-        case .colorRange:     return "eyedropper.halffull"
-        case .luminanceRange: return "sun.max.trianglebadge.exclamationmark"
-        case .peopleAll:      return "person.2"
-        case .peopleFaces:    return "face.smiling"
+        case .ruleOfThirds: return "squareshape.split.3x3"
+        case .grid:         return "grid"
+        case .diagonal:     return "xmark.square"
+        case .triangle:     return "triangle"
+        case .goldenRatio:  return "rectangle.split.3x3"
+        case .goldenSpiral: return "hurricane"
+        case .center:       return "plus.square"
         }
     }
 }
+
+enum CropOverlayVisibility: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto   = "auto"
+    case always = "always"
+    case never  = "never"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto:   return "Auto Show Overlay"
+        case .always: return "Always Show Overlay"
+        case .never:  return "Never Show Overlay"
+        }
+    }
+}
+
+enum CropAspectPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case original      = "original"
+    case freeform      = "freeform"
+    case square        = "square"
+    case fourByFive    = "fourByFive"
+    case threeByTwo    = "threeByTwo"
+    case fourByThree   = "fourByThree"
+    case sixteenByNine = "sixteenByNine"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .original:      return "Original"
+        case .freeform:      return "Freeform"
+        case .square:        return "1:1 Square"
+        case .fourByFive:    return "4:5 Portrait"
+        case .threeByTwo:    return "3:2 Photo"
+        case .fourByThree:   return "4:3 Classic"
+        case .sixteenByNine: return "16:9 Wide"
+        }
+    }
+
+    /// Target width/height ratio (nil for Original / Freeform).
+    var ratio: Double? {
+        switch self {
+        case .original, .freeform: return nil
+        case .square:              return 1.0
+        case .fourByFive:          return 4.0 / 5.0
+        case .threeByTwo:          return 3.0 / 2.0
+        case .fourByThree:         return 4.0 / 3.0
+        case .sixteenByNine:       return 16.0 / 9.0
+        }
+    }
+}
+
+// MARK: - Normalized Geometry & Brush Strokes
 
 struct NormalizedPoint: Codable, Hashable, Sendable {
     var x: Double
@@ -85,43 +144,575 @@ struct NormalizedRect: Codable, Hashable, Sendable {
     var isFull: Bool {
         abs(x) < 0.0005 && abs(y) < 0.0005 && abs(width - 1) < 0.0005 && abs(height - 1) < 0.0005
     }
+
+    mutating func clampToUnit() {
+        width = min(max(width, 0.05), 1.0)
+        height = min(max(height, 0.05), 1.0)
+        x = min(max(x, 0.0), 1.0 - width)
+        y = min(max(y, 0.0), 1.0 - height)
+    }
 }
 
-/// Local color/tone adjustments applied inside a selective mask layer.
-struct MaskAdjustments: Codable, Hashable, Sendable {
-    var exposure: Double = 0          // -200...200
-    var brightness: Double = 0        // -100...100
-    var contrast: Double = 0          // -100...100
-    var highlights: Double = 0        // -100...100
-    var shadows: Double = 0           // -100...100
-    var temperature: Double = 0       // -100...100
-    var tint: Double = 0              // -100...100
-    var saturation: Double = 0        // -100...100
-    var vibrance: Double = 0          // -100...100
-    var clarity: Double = 0           // -100...100
-    var sharpen: Double = 0           // 0...100
+struct BrushStroke: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID = UUID()
+    var points: [NormalizedPoint]
+    var radius: Double
+    var softness: Double
+    var isErase: Bool
+}
+
+// MARK: - Selective Adjustment Masks
+
+enum SelectiveMaskKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case adjustments     = "adjustments"
+    case subject         = "subject"
+    case sky             = "sky"
+    case background      = "background"
+    case brush           = "brush"
+    case linearGradient  = "linearGradient"
+    case radialGradient  = "radialGradient"
+    case colorRange      = "colorRange"
+    case luminanceRange  = "luminanceRange"
+    case peopleAll       = "peopleAll"
+    case peopleFaces     = "peopleFaces"
+
+    var displayName: String {
+        switch self {
+        case .adjustments:    return "Adjustments"
+        case .subject:        return "Select Subject"
+        case .sky:            return "Select Sky"
+        case .background:     return "Select Background"
+        case .brush:          return "Brush"
+        case .linearGradient: return "Linear Gradient"
+        case .radialGradient: return "Radial Gradient"
+        case .colorRange:     return "Color Range"
+        case .luminanceRange: return "Luminance Range"
+        case .peopleAll:      return "All People"
+        case .peopleFaces:    return "Faces"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .adjustments:    return "Adjustments"
+        case .subject:        return "Subject"
+        case .sky:            return "Sky"
+        case .background:     return "Background"
+        case .brush:          return "Brush"
+        case .linearGradient: return "Linear Gradient"
+        case .radialGradient: return "Radial Gradient"
+        case .colorRange:     return "Color Range"
+        case .luminanceRange: return "Luminance Range"
+        case .peopleAll:      return "All People"
+        case .peopleFaces:    return "Faces"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .adjustments:    return "slider.horizontal.3"
+        case .subject:        return "person.fill"
+        case .sky:            return "photo.fill"
+        case .background:     return "person.crop.rectangle"
+        case .brush:          return "paintbrush.pointed.fill"
+        case .linearGradient: return "rectangle.topthird.inset.filled"
+        case .radialGradient: return "circle.inset.filled"
+        case .colorRange:     return "circles.hexagonpath.fill"
+        case .luminanceRange: return "sun.max.trianglebadge.exclamationmark"
+        case .peopleAll:      return "person.2.fill"
+        case .peopleFaces:    return "face.smiling.fill"
+        }
+    }
+}
+
+// MARK: - Color Grading Sub-Structures
+
+struct ColorWheelValue: Codable, Hashable, Sendable {
+    /// Hue angle in degrees (0...360).
+    var hue: Double = 0
+    /// Intensity (0...100).
+    var saturation: Double = 0
+    /// Luminance offset (-100...100).
+    var luminance: Double = 0
+
+    var isIdentity: Bool { saturation == 0 && luminance == 0 }
+
+    mutating func clampAll() {
+        hue = hue.truncatingRemainder(dividingBy: 360)
+        if hue < 0 { hue += 360 }
+        saturation = EditSliderRange.clamp(saturation, to: EditSliderRange.unipolar)
+        luminance = EditSliderRange.clamp(luminance, to: EditSliderRange.bipolar)
+    }
+}
+
+struct ColorBalanceSettings: Codable, Hashable, Sendable {
+    var master: ColorWheelValue = ColorWheelValue()
+    var shadows: ColorWheelValue = ColorWheelValue()
+    var midtones: ColorWheelValue = ColorWheelValue()
+    var highlights: ColorWheelValue = ColorWheelValue()
 
     var isIdentity: Bool {
-        exposure == 0 && brightness == 0 && contrast == 0 &&
-        highlights == 0 && shadows == 0 && temperature == 0 &&
-        tint == 0 && saturation == 0 && vibrance == 0 &&
-        clarity == 0 && sharpen == 0
+        master.isIdentity && shadows.isIdentity && midtones.isIdentity && highlights.isIdentity
     }
 
     mutating func clampAll() {
-        exposure = EditSliderRange.clamp(exposure, to: EditSliderRange.exposure)
-        brightness = EditSliderRange.clamp(brightness, to: EditSliderRange.bipolar)
-        contrast = EditSliderRange.clamp(contrast, to: EditSliderRange.bipolar)
-        highlights = EditSliderRange.clamp(highlights, to: EditSliderRange.bipolar)
-        shadows = EditSliderRange.clamp(shadows, to: EditSliderRange.bipolar)
-        temperature = EditSliderRange.clamp(temperature, to: EditSliderRange.bipolar)
-        tint = EditSliderRange.clamp(tint, to: EditSliderRange.bipolar)
-        saturation = EditSliderRange.clamp(saturation, to: EditSliderRange.bipolar)
-        vibrance = EditSliderRange.clamp(vibrance, to: EditSliderRange.bipolar)
-        clarity = EditSliderRange.clamp(clarity, to: EditSliderRange.bipolar)
-        sharpen = EditSliderRange.clamp(sharpen, to: EditSliderRange.unipolar)
+        master.clampAll()
+        shadows.clampAll()
+        midtones.clampAll()
+        highlights.clampAll()
     }
 }
+
+struct HSLBandAdjustment: Codable, Hashable, Sendable {
+    var hue: Double = 0         // -100...100
+    var saturation: Double = 0  // -100...100
+    var luminance: Double = 0   // -100...100
+
+    var isIdentity: Bool { hue == 0 && saturation == 0 && luminance == 0 }
+
+    mutating func clampAll() {
+        hue = EditSliderRange.clamp(hue, to: EditSliderRange.bipolar)
+        saturation = EditSliderRange.clamp(saturation, to: EditSliderRange.bipolar)
+        luminance = EditSliderRange.clamp(luminance, to: EditSliderRange.bipolar)
+    }
+}
+
+enum SelectiveColorBand: String, CaseIterable, Identifiable, Sendable {
+    case red, orange, yellow, green, cyan, blue, purple, magenta
+    var id: String { rawValue }
+
+    /// Nominal hue center in 0...1.
+    var hueCenter: Double {
+        switch self {
+        case .red:     return 0.00
+        case .orange:  return 0.08
+        case .yellow:  return 0.16
+        case .green:   return 0.33
+        case .cyan:    return 0.50
+        case .blue:    return 0.66
+        case .purple:  return 0.77
+        case .magenta: return 0.88
+        }
+    }
+}
+
+struct SelectiveColorSettings: Codable, Hashable, Sendable {
+    var red: HSLBandAdjustment = HSLBandAdjustment()
+    var orange: HSLBandAdjustment = HSLBandAdjustment()
+    var yellow: HSLBandAdjustment = HSLBandAdjustment()
+    var green: HSLBandAdjustment = HSLBandAdjustment()
+    var cyan: HSLBandAdjustment = HSLBandAdjustment()
+    var blue: HSLBandAdjustment = HSLBandAdjustment()
+    var purple: HSLBandAdjustment = HSLBandAdjustment()
+    var magenta: HSLBandAdjustment = HSLBandAdjustment()
+
+    var isIdentity: Bool {
+        red.isIdentity && orange.isIdentity && yellow.isIdentity && green.isIdentity &&
+        cyan.isIdentity && blue.isIdentity && purple.isIdentity && magenta.isIdentity
+    }
+
+    subscript(band: SelectiveColorBand) -> HSLBandAdjustment {
+        get {
+            switch band {
+            case .red:     return red
+            case .orange:  return orange
+            case .yellow:  return yellow
+            case .green:   return green
+            case .cyan:    return cyan
+            case .blue:    return blue
+            case .purple:  return purple
+            case .magenta: return magenta
+            }
+        }
+        set {
+            switch band {
+            case .red:     red = newValue
+            case .orange:  orange = newValue
+            case .yellow:  yellow = newValue
+            case .green:   green = newValue
+            case .cyan:    cyan = newValue
+            case .blue:    blue = newValue
+            case .purple:  purple = newValue
+            case .magenta: magenta = newValue
+            }
+        }
+    }
+
+    mutating func clampAll() {
+        red.clampAll()
+        orange.clampAll()
+        yellow.clampAll()
+        green.clampAll()
+        cyan.clampAll()
+        blue.clampAll()
+        purple.clampAll()
+        magenta.clampAll()
+    }
+}
+
+struct LevelsChannel: Codable, Hashable, Sendable {
+    var black: Double = 0.0   // 0...0.95
+    var mid: Double = 0.5     // 0.05...0.95
+    var white: Double = 1.0   // 0.05...1.0
+
+    var isIdentity: Bool {
+        abs(black) < 0.001 && abs(mid - 0.5) < 0.001 && abs(white - 1.0) < 0.001
+    }
+
+    mutating func clampAll() {
+        black = min(max(black, 0.0), 0.90)
+        white = min(max(white, black + 0.05), 1.0)
+        mid = min(max(mid, 0.05), 0.95)
+    }
+}
+
+enum LevelsTargetChannel: String, CaseIterable, Identifiable, Sendable {
+    case luminance = "Luminance"
+    case rgb       = "RGB"
+    case red       = "Red"
+    case green     = "Green"
+    case blue      = "Blue"
+    var id: String { rawValue }
+}
+
+struct LevelsSettings: Codable, Hashable, Sendable {
+    var rgb: LevelsChannel = LevelsChannel()
+    var red: LevelsChannel = LevelsChannel()
+    var green: LevelsChannel = LevelsChannel()
+    var blue: LevelsChannel = LevelsChannel()
+
+    var isIdentity: Bool {
+        rgb.isIdentity && red.isIdentity && green.isIdentity && blue.isIdentity
+    }
+
+    subscript(channel: LevelsTargetChannel) -> LevelsChannel {
+        get {
+            switch channel {
+            case .luminance, .rgb: return rgb
+            case .red:             return red
+            case .green:           return green
+            case .blue:            return blue
+            }
+        }
+        set {
+            switch channel {
+            case .luminance, .rgb: rgb = newValue
+            case .red:             red = newValue
+            case .green:           green = newValue
+            case .blue:            blue = newValue
+            }
+        }
+    }
+
+    mutating func clampAll() {
+        rgb.clampAll()
+        red.clampAll()
+        green.clampAll()
+        blue.clampAll()
+    }
+}
+
+struct CurvePoint: Codable, Hashable, Sendable {
+    var x: Double // 0...1
+    var y: Double // 0...1
+}
+
+enum CurvesTargetChannel: String, CaseIterable, Identifiable, Sendable {
+    case rgb   = "RGB"
+    case red   = "Red"
+    case green = "Green"
+    case blue  = "Blue"
+    var id: String { rawValue }
+}
+
+struct CurvesSettings: Codable, Hashable, Sendable {
+    var master: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
+    var red: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
+    var green: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
+    var blue: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
+
+    private static func isLinear(_ pts: [CurvePoint]) -> Bool {
+        pts.count == 2 &&
+        abs(pts[0].x) < 0.001 && abs(pts[0].y) < 0.001 &&
+        abs(pts[1].x - 1) < 0.001 && abs(pts[1].y - 1) < 0.001
+    }
+
+    var isIdentity: Bool {
+        Self.isLinear(master) && Self.isLinear(red) && Self.isLinear(green) && Self.isLinear(blue)
+    }
+
+    subscript(channel: CurvesTargetChannel) -> [CurvePoint] {
+        get {
+            switch channel {
+            case .rgb:   return master
+            case .red:   return red
+            case .green: return green
+            case .blue:  return blue
+            }
+        }
+        set {
+            switch channel {
+            case .rgb:   master = newValue
+            case .red:   red = newValue
+            case .green: green = newValue
+            case .blue:  blue = newValue
+            }
+        }
+    }
+}
+
+struct ReplaceColorSettings: Codable, Hashable, Sendable {
+    var isEnabled: Bool = false
+    /// Source hue to replace (0...1).
+    var fromHue: Double = 0.0
+    /// Target replacement hue (0...1).
+    var toHue: Double = 0.5
+    /// Hue tolerance range (0...100).
+    var range: Double = 50
+    /// Replacement strength (0...100).
+    var intensity: Double = 100
+
+    var isIdentity: Bool { !isEnabled || intensity == 0 }
+
+    mutating func clampAll() {
+        fromHue = min(max(fromHue, 0), 1)
+        toHue = min(max(toHue, 0), 1)
+        range = EditSliderRange.clamp(range, to: EditSliderRange.unipolar)
+        intensity = EditSliderRange.clamp(intensity, to: EditSliderRange.unipolar)
+    }
+}
+
+struct ChannelMixerSettings: Codable, Hashable, Sendable {
+    var redOutR: Double = 100
+    var redOutG: Double = 0
+    var redOutB: Double = 0
+    var greenOutR: Double = 0
+    var greenOutG: Double = 100
+    var greenOutB: Double = 0
+    var blueOutR: Double = 0
+    var blueOutG: Double = 0
+    var blueOutB: Double = 100
+
+    var isIdentity: Bool {
+        redOutR == 100 && redOutG == 0 && redOutB == 0 &&
+        greenOutR == 0 && greenOutG == 100 && greenOutB == 0 &&
+        blueOutR == 0 && blueOutG == 0 && blueOutB == 100
+    }
+
+    mutating func clampAll() {
+        redOutR = EditSliderRange.clamp(redOutR, to: -200...200)
+        redOutG = EditSliderRange.clamp(redOutG, to: -200...200)
+        redOutB = EditSliderRange.clamp(redOutB, to: -200...200)
+        greenOutR = EditSliderRange.clamp(greenOutR, to: -200...200)
+        greenOutG = EditSliderRange.clamp(greenOutG, to: -200...200)
+        greenOutB = EditSliderRange.clamp(greenOutB, to: -200...200)
+        blueOutR = EditSliderRange.clamp(blueOutR, to: -200...200)
+        blueOutG = EditSliderRange.clamp(blueOutG, to: -200...200)
+        blueOutB = EditSliderRange.clamp(blueOutB, to: -200...200)
+    }
+}
+
+struct BlackAndWhiteSettings: Codable, Hashable, Sendable {
+    var isEnabled: Bool = false
+    var red: Double = 0         // -100...100
+    var green: Double = 0       // -100...100
+    var blue: Double = 0        // -100...100
+    var tone: Double = 0        // -100...100 (sepia/cool split tone)
+    var intensity: Double = 100 // 0...100
+    /// Contrast helper for preset compatibility (-100...100).
+    var contrast: Double = 0
+
+    var isIdentity: Bool { !isEnabled || intensity == 0 }
+
+    mutating func clampAll() {
+        red = EditSliderRange.clamp(red, to: EditSliderRange.bipolar)
+        green = EditSliderRange.clamp(green, to: EditSliderRange.bipolar)
+        blue = EditSliderRange.clamp(blue, to: EditSliderRange.bipolar)
+        tone = EditSliderRange.clamp(tone, to: EditSliderRange.bipolar)
+        intensity = EditSliderRange.clamp(intensity, to: EditSliderRange.unipolar)
+        contrast = EditSliderRange.clamp(contrast, to: EditSliderRange.bipolar)
+    }
+}
+
+// MARK: - AdjustmentSet (Full Photomator Adjustment Stack per Layer)
+
+struct AdjustmentSet: Codable, Hashable, Sendable {
+    // White Balance
+    var whiteBalanceEnabled: Bool = true
+    var temperature: Double = 0        // -100...100
+    var tint: Double = 0               // -100...100
+
+    // Basic (Lightness & Tone)
+    var basicEnabled: Bool = true
+    var exposure: Double = 0           // -200...200 (asymptotic filmic roll-off)
+    var highlights: Double = 0         // -100...100
+    var shadows: Double = 0            // -100...100
+    var brightness: Double = 0         // -100...100
+    var contrast: Double = 0           // -100...100
+    var blackPoint: Double = 0         // -100...100
+    var whites: Double = 0             // -100...100
+    var texture: Double = 0            // -100...100
+    var clarity: Double = 0            // -100...100
+
+    // Selective Clarity
+    var selectiveClarityEnabled: Bool = false
+    var clarityShadows: Double = 0     // -100...100
+    var clarityMidtones: Double = 0    // -100...100
+    var clarityHighlights: Double = 0  // -100...100
+
+    // Hue & Saturation
+    var hueSaturationEnabled: Bool = true
+    var hue: Double = 0                // -100...100
+    var saturation: Double = 0         // -100...100
+    var vibrance: Double = 0           // -100...100
+
+    // Selective Color (8-Band HSL)
+    var selectiveColorEnabled: Bool = true
+    var selectiveColor: SelectiveColorSettings = SelectiveColorSettings()
+
+    // Color Balance (Master + 3-Way Wheels)
+    var colorBalanceEnabled: Bool = false
+    var colorBalance: ColorBalanceSettings = ColorBalanceSettings()
+
+    // Levels
+    var levelsEnabled: Bool = false
+    var levels: LevelsSettings = LevelsSettings()
+
+    // Curves
+    var curvesEnabled: Bool = false
+    var curves: CurvesSettings = CurvesSettings()
+
+    // Replace Color
+    var replaceColor: ReplaceColorSettings = ReplaceColorSettings()
+
+    // Fade
+    var fadeEnabled: Bool = false
+    var fadeBlacks: Double = 0         // 0...100
+    var fadeWhites: Double = 0         // 0...100
+
+    // Black & White
+    var blackAndWhite: BlackAndWhiteSettings = BlackAndWhiteSettings()
+
+    // Color Monochrome
+    var monochromeEnabled: Bool = false
+    var monochromeHue: Double = 38     // 0...360
+    var monochromeIntensity: Double = 0 // 0...100
+
+    // Channel Mixer
+    var channelMixerEnabled: Bool = false
+    var channelMixer: ChannelMixerSettings = ChannelMixerSettings()
+
+    // LUT
+    var lutEnabled: Bool = false
+    var lutPath: String? = nil
+    var lutIntensity: Double = 100     // 0...100
+
+    // Vignette (-100 dark ... +100 inverted bright vignette)
+    var vignetteEnabled: Bool = false
+    var vignetteExposure: Double = 0   // -100...100
+    var vignetteBlackPoint: Double = 0 // 0...100
+    var vignetteSoftness: Double = 60  // 0...100
+
+    // Sharpen
+    var sharpenEnabled: Bool = false
+    var sharpenIntensity: Double = 0   // 0...100
+    var sharpenRadius: Double = 1.4    // 0.5...4.0
+
+    // Grain
+    var grainEnabled: Bool = false
+    var grainSize: Double = 50         // 0...200
+    var grainIntensity: Double = 0     // 0...100
+
+    // Invert Colors
+    var invertColors: Bool = false
+
+    // Overall Layer Adjustment Blend Intensity (0...100)
+    var intensity: Double = 100
+
+    var isIdentity: Bool {
+        if intensity == 0 { return true }
+        let wbClean = !whiteBalanceEnabled || (temperature == 0 && tint == 0)
+        let basicClean = !basicEnabled || (
+            exposure == 0 && highlights == 0 && shadows == 0 &&
+            brightness == 0 && contrast == 0 && blackPoint == 0 &&
+            whites == 0 && texture == 0 && clarity == 0
+        )
+        let scClarityClean = !selectiveClarityEnabled || (clarityShadows == 0 && clarityMidtones == 0 && clarityHighlights == 0)
+        let hsClean = !hueSaturationEnabled || (hue == 0 && saturation == 0 && vibrance == 0)
+        let scClean = !selectiveColorEnabled || selectiveColor.isIdentity
+        let cbClean = !colorBalanceEnabled || colorBalance.isIdentity
+        let lvClean = !levelsEnabled || levels.isIdentity
+        let cvClean = !curvesEnabled || curves.isIdentity
+        let rcClean = replaceColor.isIdentity
+        let fadeClean = !fadeEnabled || (fadeBlacks == 0 && fadeWhites == 0)
+        let bwClean = blackAndWhite.isIdentity
+        let monoClean = !monochromeEnabled || monochromeIntensity == 0
+        let cmClean = !channelMixerEnabled || channelMixer.isIdentity
+        let lutClean = !lutEnabled || lutPath == nil
+        let vigClean = !vignetteEnabled || vignetteExposure == 0
+        let shClean = !sharpenEnabled || sharpenIntensity == 0
+        let grClean = !grainEnabled || grainIntensity == 0
+        return wbClean && basicClean && scClarityClean && hsClean && scClean &&
+               cbClean && lvClean && cvClean && rcClean && fadeClean && bwClean &&
+               monoClean && cmClean && lutClean && vigClean && shClean && grClean &&
+               !invertColors
+    }
+
+    mutating func clampAll() {
+        temperature = EditSliderRange.clamp(temperature, to: EditSliderRange.bipolar)
+        tint = EditSliderRange.clamp(tint, to: EditSliderRange.bipolar)
+
+        exposure = EditSliderRange.clamp(exposure, to: EditSliderRange.exposure)
+        highlights = EditSliderRange.clamp(highlights, to: EditSliderRange.bipolar)
+        shadows = EditSliderRange.clamp(shadows, to: EditSliderRange.bipolar)
+        brightness = EditSliderRange.clamp(brightness, to: EditSliderRange.bipolar)
+        contrast = EditSliderRange.clamp(contrast, to: EditSliderRange.bipolar)
+        blackPoint = EditSliderRange.clamp(blackPoint, to: EditSliderRange.bipolar)
+        whites = EditSliderRange.clamp(whites, to: EditSliderRange.bipolar)
+        texture = EditSliderRange.clamp(texture, to: EditSliderRange.bipolar)
+        clarity = EditSliderRange.clamp(clarity, to: EditSliderRange.bipolar)
+
+        clarityShadows = EditSliderRange.clamp(clarityShadows, to: EditSliderRange.bipolar)
+        clarityMidtones = EditSliderRange.clamp(clarityMidtones, to: EditSliderRange.bipolar)
+        clarityHighlights = EditSliderRange.clamp(clarityHighlights, to: EditSliderRange.bipolar)
+
+        hue = EditSliderRange.clamp(hue, to: EditSliderRange.bipolar)
+        saturation = EditSliderRange.clamp(saturation, to: EditSliderRange.bipolar)
+        vibrance = EditSliderRange.clamp(vibrance, to: EditSliderRange.bipolar)
+
+        selectiveColor.clampAll()
+        colorBalance.clampAll()
+        levels.clampAll()
+        replaceColor.clampAll()
+
+        fadeBlacks = EditSliderRange.clamp(fadeBlacks, to: EditSliderRange.unipolar)
+        fadeWhites = EditSliderRange.clamp(fadeWhites, to: EditSliderRange.unipolar)
+
+        blackAndWhite.clampAll()
+        monochromeIntensity = EditSliderRange.clamp(monochromeIntensity, to: EditSliderRange.unipolar)
+        channelMixer.clampAll()
+        lutIntensity = EditSliderRange.clamp(lutIntensity, to: EditSliderRange.unipolar)
+
+        vignetteExposure = EditSliderRange.clamp(vignetteExposure, to: EditSliderRange.bipolar)
+        vignetteBlackPoint = EditSliderRange.clamp(vignetteBlackPoint, to: EditSliderRange.unipolar)
+        vignetteSoftness = EditSliderRange.clamp(vignetteSoftness, to: EditSliderRange.unipolar)
+
+        sharpenIntensity = EditSliderRange.clamp(sharpenIntensity, to: EditSliderRange.unipolar)
+        sharpenRadius = min(max(sharpenRadius, 0.5), 4.0)
+
+        grainSize = EditSliderRange.clamp(grainSize, to: EditSliderRange.grainSize)
+        grainIntensity = EditSliderRange.clamp(grainIntensity, to: EditSliderRange.unipolar)
+        intensity = EditSliderRange.clamp(intensity, to: EditSliderRange.unipolar)
+    }
+
+    func clamped() -> AdjustmentSet {
+        var copy = self
+        copy.clampAll()
+        return copy
+    }
+}
+
+// MARK: - SelectiveMaskLayer
 
 struct SelectiveMaskLayer: Identifiable, Codable, Hashable, Sendable {
     var id: UUID = UUID()
@@ -134,7 +725,7 @@ struct SelectiveMaskLayer: Identifiable, Codable, Hashable, Sendable {
     /// Feather softness (0...100).
     var feather: Double = 50
 
-    // Geometry for Linear / Radial gradients (normalized 0...1 image coords)
+    // Geometry for Linear / Radial gradients (normalized 0...1 top-left origin image coords)
     var startPoint: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.85)
     var endPoint: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.35)
     var center: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
@@ -144,13 +735,19 @@ struct SelectiveMaskLayer: Identifiable, Codable, Hashable, Sendable {
     // Range parameters for Color Range & Luminance Range masks
     var targetHue: Double = 0.55        // 0...1 hue
     var colorRangeSoftness: Double = 35 // 0...100
-    var luminanceMin: Double = 0.5      // 0...1
+    var luminanceMin: Double = 0.55     // 0...1
     var luminanceMax: Double = 1.0      // 0...1
 
-    var adjustments: MaskAdjustments = MaskAdjustments()
+    // Manual brush mask strokes
+    var brushStrokes: [BrushStroke] = []
+
+    // Full Photomator adjustment stack scoped to this layer
+    var adjustments: AdjustmentSet = AdjustmentSet()
 
     static func makeDefault(kind: SelectiveMaskKind, inverted: Bool = false) -> SelectiveMaskLayer {
         switch kind {
+        case .adjustments:
+            return SelectiveMaskLayer(name: "Adjustments", kind: kind, inverted: false, feather: 0)
         case .radialGradient:
             return SelectiveMaskLayer(
                 name: inverted ? "Inverted Vignette" : "Radial Gradient",
@@ -170,27 +767,19 @@ struct SelectiveMaskLayer: Identifiable, Codable, Hashable, Sendable {
                 startPoint: NormalizedPoint(x: 0.5, y: 0.9),
                 endPoint: NormalizedPoint(x: 0.5, y: 0.4)
             )
-        case .sky:
+        case .brush:
             return SelectiveMaskLayer(
-                name: "Sky",
+                name: "Brush",
                 kind: kind,
                 inverted: inverted,
                 feather: 25
             )
+        case .sky:
+            return SelectiveMaskLayer(name: "Sky", kind: kind, inverted: inverted, feather: 25)
         case .subject:
-            return SelectiveMaskLayer(
-                name: "Subject",
-                kind: kind,
-                inverted: inverted,
-                feather: 15
-            )
+            return SelectiveMaskLayer(name: "Subject", kind: kind, inverted: inverted, feather: 15)
         case .background:
-            return SelectiveMaskLayer(
-                name: "Background",
-                kind: kind,
-                inverted: inverted,
-                feather: 15
-            )
+            return SelectiveMaskLayer(name: "Background", kind: kind, inverted: inverted, feather: 15)
         case .colorRange:
             return SelectiveMaskLayer(
                 name: "Color Range",
@@ -210,174 +799,29 @@ struct SelectiveMaskLayer: Identifiable, Codable, Hashable, Sendable {
                 luminanceMax: 1.0
             )
         case .peopleAll:
-            return SelectiveMaskLayer(
-                name: "All People",
-                kind: kind,
-                inverted: inverted,
-                feather: 15
-            )
+            return SelectiveMaskLayer(name: "All People", kind: kind, inverted: inverted, feather: 15)
         case .peopleFaces:
-            return SelectiveMaskLayer(
-                name: "Faces",
-                kind: kind,
-                inverted: inverted,
-                feather: 25
-            )
+            return SelectiveMaskLayer(name: "Faces", kind: kind, inverted: inverted, feather: 25)
         }
     }
-}
-
-// MARK: - Color Grading Sub-Structures
-
-struct ColorWheelValue: Codable, Hashable, Sendable {
-    /// Hue angle in degrees (0...360).
-    var hue: Double = 0
-    /// Intensity (0...100).
-    var saturation: Double = 0
-    /// Luminance offset (-100...100).
-    var luminance: Double = 0
-
-    var isIdentity: Bool { saturation == 0 && luminance == 0 }
-}
-
-struct ColorBalanceSettings: Codable, Hashable, Sendable {
-    var shadows: ColorWheelValue = ColorWheelValue()
-    var midtones: ColorWheelValue = ColorWheelValue()
-    var highlights: ColorWheelValue = ColorWheelValue()
-
-    var isIdentity: Bool {
-        shadows.isIdentity && midtones.isIdentity && highlights.isIdentity
-    }
-}
-
-struct HSLBandAdjustment: Codable, Hashable, Sendable {
-    var hue: Double = 0         // -100...100
-    var saturation: Double = 0  // -100...100
-    var luminance: Double = 0   // -100...100
-
-    var isIdentity: Bool { hue == 0 && saturation == 0 && luminance == 0 }
-}
-
-struct SelectiveColorSettings: Codable, Hashable, Sendable {
-    var red: HSLBandAdjustment = HSLBandAdjustment()
-    var orange: HSLBandAdjustment = HSLBandAdjustment()
-    var yellow: HSLBandAdjustment = HSLBandAdjustment()
-    var green: HSLBandAdjustment = HSLBandAdjustment()
-    var cyan: HSLBandAdjustment = HSLBandAdjustment()
-    var blue: HSLBandAdjustment = HSLBandAdjustment()
-    var purple: HSLBandAdjustment = HSLBandAdjustment()
-    var magenta: HSLBandAdjustment = HSLBandAdjustment()
-
-    var isIdentity: Bool {
-        red.isIdentity && orange.isIdentity && yellow.isIdentity && green.isIdentity &&
-        cyan.isIdentity && blue.isIdentity && purple.isIdentity && magenta.isIdentity
-    }
-}
-
-struct CurvePoint: Codable, Hashable, Sendable {
-    var x: Double // 0...1
-    var y: Double // 0...1
-}
-
-struct CurvesSettings: Codable, Hashable, Sendable {
-    var master: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
-    var red: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
-    var green: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
-    var blue: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
-
-    private static func isLinear(_ pts: [CurvePoint]) -> Bool {
-        pts.count == 2 &&
-        abs(pts[0].x) < 0.001 && abs(pts[0].y) < 0.001 &&
-        abs(pts[1].x - 1) < 0.001 && abs(pts[1].y - 1) < 0.001
-    }
-
-    var isIdentity: Bool {
-        Self.isLinear(master) && Self.isLinear(red) && Self.isLinear(green) && Self.isLinear(blue)
-    }
-}
-
-struct BlackAndWhiteSettings: Codable, Hashable, Sendable {
-    var isEnabled: Bool = false
-    var red: Double = 0       // -100...100
-    var green: Double = 0     // -100...100
-    var blue: Double = 0      // -100...100
-    var contrast: Double = 0  // -100...100
-
-    var isIdentity: Bool { !isEnabled }
 }
 
 // MARK: - PhotoEditRecipe (Root Sidecar Model)
 
 struct PhotoEditRecipe: Codable, Hashable, Sendable {
-    var schemaVersion: Int = 1
+    var schemaVersion: Int = 2
 
-    // MARK: Lightness & Tone (Photomator-calibrated ranges)
-    /// Exposure (-200...200) with soft filmic highlight/shadow roll-off.
-    var exposure: Double = 0
-    /// Brightness (-100...100).
-    var brightness: Double = 0
-    /// Contrast (-100...100).
-    var contrast: Double = 0
-    /// Highlights recovery (-100...100).
-    var highlights: Double = 0
-    /// Shadows recovery (-100...100).
-    var shadows: Double = 0
-    /// Whites (-100...100).
-    var whites: Double = 0
-    /// Black point (-100...100).
-    var blackPoint: Double = 0
-    /// Fine texture detail (-100...100).
-    var texture: Double = 0
-    /// Midtone clarity (-100...100).
-    var clarity: Double = 0
-    /// Matte film fade (0...100).
-    var fade: Double = 0
+    /// Base "Image Layer" adjustments (Photomator's bottom layer).
+    var base: AdjustmentSet = AdjustmentSet()
 
-    // MARK: Color
-    /// White balance temperature (-100 cool ... +100 warm).
-    var temperature: Double = 0
-    /// White balance tint (-100 green ... +100 magenta).
-    var tint: Double = 0
-    /// Skin-tone-protecting vibrance (-100...100).
-    var vibrance: Double = 0
-    /// Global saturation (-100...100).
-    var saturation: Double = 0
-    /// Global hue shift (-100...100).
-    var hue: Double = 0
-    /// Color balance 3-way wheels.
-    var colorBalance: ColorBalanceSettings = ColorBalanceSettings()
-    /// 8-band HSL selective color.
-    var selectiveColor: SelectiveColorSettings = SelectiveColorSettings()
-    /// Tone curves.
-    var curves: CurvesSettings = CurvesSettings()
-    /// Black & White conversion.
-    var blackAndWhite: BlackAndWhiteSettings = BlackAndWhiteSettings()
-    /// Color monochrome tint intensity (0...100) and hue (0...360).
-    var monochromeIntensity: Double = 0
-    var monochromeHue: Double = 38
-    /// Invert colors toggle.
-    var invertColors: Bool = false
+    /// Stacked selective adjustment & mask layers rendered on top of `base`.
+    var masks: [SelectiveMaskLayer] = []
 
-    // MARK: Detail, Vignette & Film
-    /// Sharpen intensity (0...100).
-    var sharpen: Double = 0
-    /// Sharpen radius (0.5...4.0).
-    var sharpenRadius: Double = 1.4
-    /// Vignette (-100 dark vignette ... +100 inverted bright vignette).
-    var vignette: Double = 0
-    /// Vignette softness (0...100).
-    var vignetteSoftness: Double = 60
-    /// Vignette black point (0...100).
-    var vignetteBlackPoint: Double = 0
-    /// Organic film grain (0...100).
-    var grain: Double = 0
-    /// Smart deband toggle.
-    var smartDeband: Bool = false
-    /// HDR / EDR preview & export toggle.
-    var hdrEnabled: Bool = false
-
-    // MARK: Geometry & Crop
+    // Geometry, Crop & Overlays
     var cropRect: NormalizedRect = .full
+    var cropAspectPreset: CropAspectPreset = .original
+    var cropOverlayStyle: CropOverlayStyle = .ruleOfThirds
+    var cropOverlayVisibility: CropOverlayVisibility = .always
     var straightenAngle: Double = 0       // -45...45 degrees
     var rotationQuarterTurns: Int = 0     // 0, 1, 2, 3 (90° clockwise steps)
     var flipHorizontal: Bool = false
@@ -385,65 +829,135 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     var perspectiveVertical: Double = 0   // -100...100
     var perspectiveHorizontal: Double = 0 // -100...100
 
-    // MARK: Selective Masks Stack
-    var masks: [SelectiveMaskLayer] = []
-
-    // MARK: Preset / LUT Metadata
+    // Processing Toggles
+    var smartDeband: Bool = false
+    var hdrEnabled: Bool = false
     var appliedPresetName: String? = nil
-    var lutPath: String? = nil
-    var lutIntensity: Double = 100
 
     static let identity = PhotoEditRecipe()
 
+    // MARK: Ergonomic Forwarding Properties to `base` (Image Layer)
+
+    var exposure: Double {
+        get { base.exposure }
+        set { base.exposure = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var brightness: Double {
+        get { base.brightness }
+        set { base.brightness = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var contrast: Double {
+        get { base.contrast }
+        set { base.contrast = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var highlights: Double {
+        get { base.highlights }
+        set { base.highlights = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var shadows: Double {
+        get { base.shadows }
+        set { base.shadows = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var whites: Double {
+        get { base.whites }
+        set { base.whites = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var blackPoint: Double {
+        get { base.blackPoint }
+        set { base.blackPoint = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var texture: Double {
+        get { base.texture }
+        set { base.texture = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var clarity: Double {
+        get { base.clarity }
+        set { base.clarity = newValue; if newValue != 0 { base.basicEnabled = true } }
+    }
+    var fade: Double {
+        get { base.fadeBlacks }
+        set { base.fadeBlacks = newValue; if newValue != 0 { base.fadeEnabled = true } }
+    }
+    var temperature: Double {
+        get { base.temperature }
+        set { base.temperature = newValue; if newValue != 0 { base.whiteBalanceEnabled = true } }
+    }
+    var tint: Double {
+        get { base.tint }
+        set { base.tint = newValue; if newValue != 0 { base.whiteBalanceEnabled = true } }
+    }
+    var vibrance: Double {
+        get { base.vibrance }
+        set { base.vibrance = newValue; if newValue != 0 { base.hueSaturationEnabled = true } }
+    }
+    var saturation: Double {
+        get { base.saturation }
+        set { base.saturation = newValue; if newValue != 0 { base.hueSaturationEnabled = true } }
+    }
+    var hue: Double {
+        get { base.hue }
+        set { base.hue = newValue; if newValue != 0 { base.hueSaturationEnabled = true } }
+    }
+    var blackAndWhite: BlackAndWhiteSettings {
+        get { base.blackAndWhite }
+        set { base.blackAndWhite = newValue }
+    }
+    var monochromeIntensity: Double {
+        get { base.monochromeIntensity }
+        set { base.monochromeIntensity = newValue; if newValue != 0 { base.monochromeEnabled = true } }
+    }
+    var invertColors: Bool {
+        get { base.invertColors }
+        set { base.invertColors = newValue }
+    }
+    var sharpen: Double {
+        get { base.sharpenIntensity }
+        set { base.sharpenIntensity = newValue; if newValue != 0 { base.sharpenEnabled = true } }
+    }
+    var vignette: Double {
+        get { base.vignetteExposure }
+        set { base.vignetteExposure = newValue; if newValue != 0 { base.vignetteEnabled = true } }
+    }
+    var vignetteSoftness: Double {
+        get { base.vignetteSoftness }
+        set { base.vignetteSoftness = newValue }
+    }
+    var vignetteBlackPoint: Double {
+        get { base.vignetteBlackPoint }
+        set { base.vignetteBlackPoint = newValue }
+    }
+    var grain: Double {
+        get { base.grainIntensity }
+        set { base.grainIntensity = newValue; if newValue != 0 { base.grainEnabled = true } }
+    }
+    var lutPath: String? {
+        get { base.lutPath }
+        set { base.lutPath = newValue; if newValue != nil { base.lutEnabled = true } }
+    }
+    var lutIntensity: Double {
+        get { base.lutIntensity }
+        set { base.lutIntensity = newValue }
+    }
+
     var isIdentity: Bool {
-        exposure == 0 && brightness == 0 && contrast == 0 &&
-        highlights == 0 && shadows == 0 && whites == 0 && blackPoint == 0 &&
-        texture == 0 && clarity == 0 && fade == 0 &&
-        temperature == 0 && tint == 0 && vibrance == 0 && saturation == 0 && hue == 0 &&
-        colorBalance.isIdentity && selectiveColor.isIdentity && curves.isIdentity &&
-        blackAndWhite.isIdentity && monochromeIntensity == 0 && !invertColors &&
-        sharpen == 0 && vignette == 0 && grain == 0 && !smartDeband && !hdrEnabled &&
+        base.isIdentity && masks.isEmpty &&
+        !smartDeband && !hdrEnabled &&
         cropRect.isFull && straightenAngle == 0 && (rotationQuarterTurns % 4 == 0) &&
         !flipHorizontal && !flipVertical &&
-        perspectiveVertical == 0 && perspectiveHorizontal == 0 &&
-        masks.isEmpty && lutPath == nil
+        perspectiveVertical == 0 && perspectiveHorizontal == 0
     }
 
     mutating func clampAll() {
-        exposure = EditSliderRange.clamp(exposure, to: EditSliderRange.exposure)
-        brightness = EditSliderRange.clamp(brightness, to: EditSliderRange.bipolar)
-        contrast = EditSliderRange.clamp(contrast, to: EditSliderRange.bipolar)
-        highlights = EditSliderRange.clamp(highlights, to: EditSliderRange.bipolar)
-        shadows = EditSliderRange.clamp(shadows, to: EditSliderRange.bipolar)
-        whites = EditSliderRange.clamp(whites, to: EditSliderRange.bipolar)
-        blackPoint = EditSliderRange.clamp(blackPoint, to: EditSliderRange.bipolar)
-        texture = EditSliderRange.clamp(texture, to: EditSliderRange.bipolar)
-        clarity = EditSliderRange.clamp(clarity, to: EditSliderRange.bipolar)
-        fade = EditSliderRange.clamp(fade, to: EditSliderRange.unipolar)
-
-        temperature = EditSliderRange.clamp(temperature, to: EditSliderRange.bipolar)
-        tint = EditSliderRange.clamp(tint, to: EditSliderRange.bipolar)
-        vibrance = EditSliderRange.clamp(vibrance, to: EditSliderRange.bipolar)
-        saturation = EditSliderRange.clamp(saturation, to: EditSliderRange.bipolar)
-        hue = EditSliderRange.clamp(hue, to: EditSliderRange.bipolar)
-        monochromeIntensity = EditSliderRange.clamp(monochromeIntensity, to: EditSliderRange.unipolar)
-
-        sharpen = EditSliderRange.clamp(sharpen, to: EditSliderRange.unipolar)
-        vignette = EditSliderRange.clamp(vignette, to: EditSliderRange.bipolar)
-        vignetteSoftness = EditSliderRange.clamp(vignetteSoftness, to: EditSliderRange.unipolar)
-        vignetteBlackPoint = EditSliderRange.clamp(vignetteBlackPoint, to: EditSliderRange.unipolar)
-        grain = EditSliderRange.clamp(grain, to: EditSliderRange.unipolar)
-
-        straightenAngle = EditSliderRange.clamp(straightenAngle, to: EditSliderRange.straighten)
-        perspectiveVertical = EditSliderRange.clamp(perspectiveVertical, to: EditSliderRange.bipolar)
-        perspectiveHorizontal = EditSliderRange.clamp(perspectiveHorizontal, to: EditSliderRange.bipolar)
-        lutIntensity = EditSliderRange.clamp(lutIntensity, to: EditSliderRange.unipolar)
-
+        base.clampAll()
         for i in masks.indices {
             masks[i].opacity = EditSliderRange.clamp(masks[i].opacity, to: EditSliderRange.unipolar)
             masks[i].feather = EditSliderRange.clamp(masks[i].feather, to: EditSliderRange.unipolar)
             masks[i].adjustments.clampAll()
         }
+        cropRect.clampToUnit()
+        straightenAngle = EditSliderRange.clamp(straightenAngle, to: EditSliderRange.straighten)
+        perspectiveVertical = EditSliderRange.clamp(perspectiveVertical, to: EditSliderRange.bipolar)
+        perspectiveHorizontal = EditSliderRange.clamp(perspectiveHorizontal, to: EditSliderRange.bipolar)
     }
 
     func clamped() -> PhotoEditRecipe {
@@ -525,7 +1039,7 @@ struct DevelopPreset: Identifiable, Hashable, Sendable {
                 r.highlights = -15
                 r.shadows = 12
                 r.clarity = 18
-                r.blackAndWhite = BlackAndWhiteSettings(isEnabled: true, red: 15, green: 5, blue: -15, contrast: 15)
+                r.blackAndWhite = BlackAndWhiteSettings(isEnabled: true, red: 15, green: 5, blue: -15, tone: 0, intensity: 100, contrast: 15)
                 r.vignette = -20
                 r.grain = 12
                 r.appliedPresetName = "Classic B&W"
