@@ -53,14 +53,7 @@ struct DevelopInspectorView: View {
                 return viewModel.activeEditRecipe.base
             },
             set: { updated in
-                var recipe = viewModel.activeEditRecipe
-                if let id = viewModel.selectedMaskLayerID,
-                   let idx = recipe.masks.firstIndex(where: { $0.id == id }) {
-                    recipe.masks[idx].adjustments = updated
-                } else {
-                    recipe.base = updated
-                }
-                viewModel.updateActiveEditRecipe(recipe, for: photo.id)
+                viewModel.updateActiveAdjustments(updated, for: photo.id)
             }
         )
     }
@@ -1299,7 +1292,7 @@ struct DevelopInspectorView: View {
                             .padding(.vertical, 5)
                     }
                     .buttonStyle(.borderedProminent)
-                    .help("Apply crop and exit Crop mode")
+                    .help("Apply crop and return to Adjust (↩)")
                 }
 
                 if viewModel.developToolMode == .adjust {

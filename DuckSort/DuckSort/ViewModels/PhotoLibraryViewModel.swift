@@ -3219,7 +3219,10 @@ final class PhotoLibraryViewModel: ObservableObject {
     func selectMaskLayer(_ id: UUID?) {
         selectedMaskLayerID = id
         isEyedropperActive = false
-        if id != nil {
+        if let id,
+           let layer = activeEditRecipe.masks.first(where: { $0.id == id }),
+           layer.kind != .adjustments,
+           layer.adjustments.isIdentity {
             showMaskOverlay = true
             refreshActiveMaskOverlay()
         } else {
@@ -3282,8 +3285,24 @@ final class PhotoLibraryViewModel: ObservableObject {
         var recipe = activeEditRecipe
         recipe.masks[idx].brushStrokes.append(stroke)
         updateActiveEditRecipe(recipe, for: photo.id)
+        showMaskOverlay = true
         refreshActiveMaskOverlay()
         refreshLayerThumbnails()
+    }
+
+    func updateActiveAdjustments(_ updated: AdjustmentSet, for photoID: UUID) {
+        var recipe = activeEditRecipe
+        if let id = selectedMaskLayerID,
+           let idx = recipe.masks.firstIndex(where: { $0.id == id }) {
+            if recipe.masks[idx].adjustments != updated && showMaskOverlay {
+                showMaskOverlay = false
+                activeMaskOverlayImage = nil
+            }
+            recipe.masks[idx].adjustments = updated
+        } else {
+            recipe.base = updated
+        }
+        updateActiveEditRecipe(recipe, for: photoID)
     }
 
     func refreshActiveMaskOverlay() {
@@ -3373,6 +3392,10 @@ final class PhotoLibraryViewModel: ObservableObject {
                 guard self.currentFocusedPhotoSet?.id == photoID else { return }
                 var recipe = self.activeEditRecipe
                 if let layerID, let idx = recipe.masks.firstIndex(where: { $0.id == layerID }) {
+                    if self.showMaskOverlay {
+                        self.showMaskOverlay = false
+                        self.activeMaskOverlayImage = nil
+                    }
                     recipe.masks[idx].adjustments = nextAdj
                 } else {
                     recipe.base = nextAdj

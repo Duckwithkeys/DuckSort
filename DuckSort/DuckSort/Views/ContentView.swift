@@ -601,8 +601,16 @@ struct PhotoKeyboardShortcuts {
             }
         }
 
+        let isCropping = viewModel.isInspectorOpen
+            && viewModel.viewerInspectorTab == .adjust
+            && viewModel.developToolMode == .crop
+
         switch event.keyCode {
         case 53: // Esc
+            if isCropping {
+                viewModel.developToolMode = .adjust
+                return true
+            }
             viewModel.closeLargeImageViewer()
             return true
 
@@ -614,7 +622,15 @@ struct PhotoKeyboardShortcuts {
             viewModel.navigateFocusedPhoto(delta: 1)
             return true
 
-        case 36, 49: // Return / Space
+        case 36, 76: // Return / Numpad Enter
+            if isCropping {
+                viewModel.developToolMode = .adjust
+                return true
+            }
+            viewModel.closeLargeImageViewer()
+            return true
+
+        case 49: // Space
             viewModel.closeLargeImageViewer()
             return true
 

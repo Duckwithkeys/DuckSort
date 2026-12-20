@@ -1936,4 +1936,103 @@ struct DevelopEngineTests {
             #expect(diff > 0.25, "\(label) had negligible pixel diff: \(diff)")
         }
     }
+
+    @Test("Editing mask adjustments auto-hides the red mask overlay; painting re-enables it")
+    @MainActor
+    func maskOverlayAutoHidesWhenAdjustingAndShowsWhenBrushing() async throws {
+        let dir = try makeTempDir("DuckSortMaskAutoHide")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpgURL = dir.appendingPathComponent("IMG_03.JPG")
+        try Data([0xFF, 0xD8]).write(to: jpgURL)
+
+        let photo = PhotoSet(baseName: "IMG_03", mediaFiles: [jpgURL], editPath: nil)
+        let vm = PhotoLibraryViewModel()
+        vm.photoSets = [photo]
+        await Task.yield()
+        vm.focusedPhotoIndex = 0
+        vm.loadActiveEditRecipe(for: photo.id)
+
+        // Adding a new unadjusted brush mask shows the red overlay.
+        vm.addMaskLayer(kind: .brush)
+        let layerID = try #require(vm.selectedMaskLayerID)
+        #expect(vm.showMaskOverlay)
+
+        // As soon as adjustments are edited, the red overlay hides automatically.
+        var adj = vm.selectedMaskLayer?.adjustments ?? AdjustmentSet()
+        adj.exposure = 40
+        vm.updateActiveAdjustments(adj, for: photo.id)
+        #expect(!vm.showMaskOverlay)
+        #expect(vm.activeMaskOverlayImage == nil)
+
+        // Re-selecting an already-adjusted mask keeps the overlay hidden.
+        vm.selectMaskLayer(nil)
+        vm.selectMaskLayer(layerID)
+        #expect(!vm.showMaskOverlay)
+
+        // Resuming brush painting shows the red overlay again.
+        vm.appendBrushStroke(
+            BrushStroke(points: [NormalizedPoint(x: 0.4, y: 0.4)], radius: 0.05, softness: 0.5, isErase: false),
+            to: layerID
+        )
+        #expect(vm.showMaskOverlay)
+    }
+
+    @Test("Return, Enter, and Esc finish Crop mode instead of closing viewer to Grid")
+    @MainActor
+    func returnEnterAndEscFinishCropMode() async throws {
+        let dir = try makeTempDir("DuckSortCropEnter")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpgURL = dir.appendingPathComponent("IMG_04.JPG")
+        try Data([0xFF, 0xD8]).write(to: jpgURL)
+
+        let photo = PhotoSet(baseName: "IMG_04", mediaFiles: [jpgURL], editPath: nil)
+        let vm = PhotoLibraryViewModel()
+        vm.photoSets = [photo]
+        await Task.yield()
+        vm.focusedPhotoIndex = 0
+        vm.isLargeImageViewerOpen = true
+        vm.isInspectorOpen = true
+        vm.viewerInspectorTab = .adjust
+        vm.developToolMode = .crop
+
+        let shortcuts = PhotoKeyboardShortcuts(viewModel: vm, autoAdvance: false)
+
+        func makeKeyEvent(_ keyCode: UInt16) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        // Return (36) exits Crop mode to Adjust without closing viewer.
+        #expect(shortcuts.handle(try makeKeyEvent(36), firstResponder: nil))
+        #expect(vm.developToolMode == .adjust)
+        #expect(vm.isLargeImageViewerOpen)
+
+        // Numpad Enter (76) exits Crop mode to Adjust without closing viewer.
+        vm.developToolMode = .crop
+        #expect(shortcuts.handle(try makeKeyEvent(76), firstResponder: nil))
+        #expect(vm.developToolMode == .adjust)
+        #expect(vm.isLargeImageViewerOpen)
+
+        // Esc (53) exits Crop mode to Adjust without closing viewer.
+        vm.developToolMode = .crop
+        #expect(shortcuts.handle(try makeKeyEvent(53), firstResponder: nil))
+        #expect(vm.developToolMode == .adjust)
+        #expect(vm.isLargeImageViewerOpen)
+
+        // Pressing Return (36) again while in Adjust closes the viewer back to Grid.
+        #expect(shortcuts.handle(try makeKeyEvent(36), firstResponder: nil))
+        #expect(!vm.isLargeImageViewerOpen)
+    }
 }
