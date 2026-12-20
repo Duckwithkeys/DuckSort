@@ -170,6 +170,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var isAutoEnhancing: Bool = false
     @Published var copiedEditRecipe: PhotoEditRecipe? = nil
     @Published var editVersionByPhotoID: [UUID: Int] = [:]
+    @Published var focusedPreviewAspectRatio: Double = 1.5
     private var activeEditPhotoID: UUID? = nil
     private var editSaveTask: Task<Void, Never>? = nil
     private var maskOverlayTask: Task<Void, Never>? = nil

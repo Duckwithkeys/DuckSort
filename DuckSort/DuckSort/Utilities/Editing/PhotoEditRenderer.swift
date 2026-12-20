@@ -62,18 +62,222 @@ actor PhotoEditRenderer {
 
     private static let filmicExposureKernel: CIColorKernel? = {
         let source = """
-        kernel vec4 filmicExposure(__sample s, float gain, float shoulder) {
+        kernel vec4 filmicExposure(__sample s, float gain, float sFrac) {
             vec3 c = max(s.rgb, vec3(0.0)) * gain;
-            if (shoulder > 0.0) {
-                float knee = 0.35;
-                float headroom = 0.65;
-                vec3 over = max(c - vec3(knee), vec3(0.0));
-                vec3 rollScale = vec3(headroom * (1.0 + shoulder * 0.45));
-                vec3 compressed = vec3(knee) + headroom * (over / (over + rollScale));
-                vec3 t = smoothstep(vec3(knee * 0.5), vec3(knee * 1.4), c);
-                c = mix(c, compressed, t);
+            if (sFrac > 0.0001) {
+                float peak = max(c.r, max(c.g, c.b));
+                float knee = mix(0.985, 0.42, pow(sFrac, 0.7));
+                float headroom = max(1.0 - knee, 0.005);
+                if (peak > knee) {
+                    float over = peak - knee;
+                    float newPeak = knee + headroom * (over / (over + headroom));
+                    c *= (newPeak / peak);
+                    if (over > headroom * 0.4) {
+                        float desatT = clamp((over - headroom * 0.4) / (headroom * 2.5), 0.0, 0.35);
+                        c = mix(c, vec3(newPeak), desatT);
+                    }
+                }
             }
             return vec4(c, s.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let basicToneKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 basicTone(
+            __sample s,
+            float highlights,
+            float shadows,
+            float brightness,
+            float contrast,
+            float blackPoint,
+            float whites
+        ) {
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float L2 = L;
+
+            // Shadows
+            if (abs(shadows) > 0.0001) {
+                float wS = 1.0 - smoothstep(0.04, 0.52, L2);
+                if (shadows > 0.0) {
+                    L2 += wS * shadows * 0.34 * (1.0 - L2);
+                } else {
+                    L2 *= (1.0 + wS * shadows * 0.48);
+                }
+            }
+
+            // Highlights
+            if (abs(highlights) > 0.0001) {
+                float wH = smoothstep(0.45, 0.96, L2);
+                if (highlights < 0.0) {
+                    L2 += wH * highlights * 0.36 * L2;
+                } else {
+                    L2 += wH * highlights * 0.28 * (1.0 - L2);
+                }
+            }
+
+            // Black Point (positive deepens blacks, negative lifts blacks)
+            if (abs(blackPoint) > 0.0001) {
+                float wBP = 1.0 - smoothstep(0.0, 0.32, L2);
+                L2 = clamp(L2 - wBP * blackPoint * 0.14, 0.0, 1.0);
+            }
+
+            // Whites
+            if (abs(whites) > 0.0001) {
+                float wW = smoothstep(0.68, 1.0, L2);
+                L2 = clamp(L2 + wW * whites * 0.16, 0.0, 1.0);
+            }
+
+            // Brightness (smooth midtone power curve preserving pure black & white)
+            if (abs(brightness) > 0.0001 && L2 > 0.00001) {
+                float expVal = exp(-brightness * 0.72);
+                L2 = pow(clamp(L2, 0.0, 1.0), expVal);
+            }
+
+            // Contrast (smooth perceptual S-curve around 0.50)
+            if (abs(contrast) > 0.0001) {
+                if (contrast > 0.0) {
+                    float p = 1.0 + contrast * 0.85;
+                    float sc = L2 < 0.5
+                        ? 0.5 * pow(max(2.0 * L2, 0.0001), p)
+                        : 1.0 - 0.5 * pow(max(2.0 * (1.0 - L2), 0.0001), p);
+                    L2 = mix(L2, sc, 0.75);
+                } else {
+                    L2 = 0.5 + (L2 - 0.5) * (1.0 + contrast * 0.55);
+                }
+            }
+
+            L2 = clamp(L2, 0.0, 1.0);
+            float baseScale = clamp(L2 / max(L, 0.01), 0.65, 1.15);
+            float chromaScale = L > 0.02 ? baseScale : mix(0.0, baseScale, L / 0.02);
+            vec3 chroma = c - vec3(L);
+            vec3 outC = clamp(vec3(L2) + chroma * chromaScale, 0.0, 1.0);
+            return vec4(outC, s.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let selectiveClarityKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 selectiveClarity(
+            __sample s,
+            __sample blurred,
+            float cShadows,
+            float cMidtones,
+            float cHighlights
+        ) {
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            vec3 b = clamp(blurred.rgb, 0.0, 1.0);
+            float L = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float wS = 1.0 - smoothstep(0.05, 0.45, L);
+            float wH = smoothstep(0.55, 0.95, L);
+            float wM = clamp(1.0 - wS - wH, 0.0, 1.0);
+            float gain = (wS * cShadows + wM * cMidtones + wH * cHighlights) * 0.65;
+            vec3 detail = c - b;
+            return vec4(clamp(c + detail * gain, 0.0, 1.0), s.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let hueSatVibranceKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 hueSatVibrance(__sample s, float hueShift, float satShift, float vibShift) {
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            float cmax = max(c.r, max(c.g, c.b));
+            float cmin = min(c.r, min(c.g, c.b));
+            float delta = cmax - cmin;
+            if (delta < 0.0005) { return vec4(c, s.a); }
+
+            float h = 0.0;
+            if (cmax == c.r) { h = mod((c.g - c.b) / delta, 6.0); }
+            else if (cmax == c.g) { h = (c.b - c.r) / delta + 2.0; }
+            else { h = (c.r - c.g) / delta + 4.0; }
+            h /= 6.0;
+            if (h < 0.0) h += 1.0;
+
+            float l = (cmax + cmin) * 0.5;
+            float sat = delta / max(1.0 - abs(2.0 * l - 1.0), 0.0001);
+
+            h = fract(h + hueShift * 0.25);
+            if (abs(satShift) > 0.0001) {
+                sat = clamp(sat * (1.0 + satShift), 0.0, 1.0);
+            }
+            if (abs(vibShift) > 0.0001 && sat > 0.005) {
+                float skinDist = abs(h - 0.065);
+                skinDist = min(skinDist, 1.0 - skinDist);
+                float skinProtect = 1.0 - 0.55 * (1.0 - smoothstep(0.02, 0.09, skinDist));
+                float vibWeight = vibShift >= 0.0
+                    ? (1.0 - sat * 0.72) * skinProtect
+                    : (0.5 + 0.5 * sat);
+                sat = clamp(sat + vibShift * 0.65 * vibWeight, 0.0, 1.0);
+            }
+
+            float ch = (1.0 - abs(2.0 * l - 1.0)) * sat;
+            float x = ch * (1.0 - abs(mod(h * 6.0, 2.0) - 1.0));
+            float m = l - ch * 0.5;
+            vec3 rgb = vec3(0.0);
+            float hs = h * 6.0;
+            if (hs < 1.0) rgb = vec3(ch, x, 0.0);
+            else if (hs < 2.0) rgb = vec3(x, ch, 0.0);
+            else if (hs < 3.0) rgb = vec3(0.0, ch, x);
+            else if (hs < 4.0) rgb = vec3(0.0, x, ch);
+            else if (hs < 5.0) rgb = vec3(x, 0.0, ch);
+            else rgb = vec3(ch, 0.0, x);
+            return vec4(clamp(rgb + vec3(m), 0.0, 1.0), s.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let curvesLutKernel: CIKernel? = {
+        let source = """
+        kernel vec4 curvesLUT(sampler src, sampler lut) {
+            vec4 c = clamp(sample(src, samplerCoord(src)), 0.0, 1.0);
+            float r = sample(lut, samplerTransform(lut, vec2(c.r * 255.0 + 0.5, 0.5))).r;
+            float g = sample(lut, samplerTransform(lut, vec2(c.g * 255.0 + 0.5, 0.5))).g;
+            float b = sample(lut, samplerTransform(lut, vec2(c.b * 255.0 + 0.5, 0.5))).b;
+            return vec4(clamp(vec3(r, g, b), 0.0, 1.0), c.a);
+        }
+        """
+        return CIKernel(source: source)
+    }()
+
+    private static let fadeKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 applyFade(__sample s, float lift, float drop) {
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            return vec4(vec3(lift) + c * (1.0 - lift - drop), s.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let colorMonochromeKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 colorMonochromeCustom(__sample s, vec3 tintColor, float intensity) {
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            vec3 mono = vec3(
+                l < 0.5 ? (2.0 * l * tintColor.r) : (1.0 - 2.0 * (1.0 - l) * (1.0 - tintColor.r)),
+                l < 0.5 ? (2.0 * l * tintColor.g) : (1.0 - 2.0 * (1.0 - l) * (1.0 - tintColor.g)),
+                l < 0.5 ? (2.0 * l * tintColor.b) : (1.0 - 2.0 * (1.0 - l) * (1.0 - tintColor.b))
+            );
+            return vec4(mix(c, clamp(mono, 0.0, 1.0), intensity), s.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let invertSRGBKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 invertSRGB(__sample s) {
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            return vec4(vec3(1.0) - c, s.a);
         }
         """
         return CIColorKernel(source: source)
@@ -148,14 +352,14 @@ actor PhotoEditRenderer {
         let source = """
         kernel vec4 vignetteEffect(__sample s, __sample maskSample, float strength, float blackPoint) {
             float m = clamp(maskSample.r, 0.0, 1.0);
-            vec3 c = max(s.rgb, vec3(0.0));
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
             if (strength < 0.0) {
-                float factor = 1.0 + strength * 0.78 * m;
-                factor = max(factor, 0.08 + blackPoint * 0.12);
+                float factor = max(1.0 + strength * 0.78 * m, 0.02);
                 c *= factor;
+                c = max(c - vec3(blackPoint * 0.18 * m * abs(strength)), vec3(0.0));
             } else if (strength > 0.0) {
                 float lift = strength * 0.85 * m;
-                c = c + (vec3(1.0) - min(c, vec3(1.0))) * (lift * 0.78);
+                c = c + (vec3(1.0) - c) * (lift * 0.78);
             }
             return vec4(c, s.a);
         }
@@ -186,9 +390,11 @@ actor PhotoEditRenderer {
     private static let grainKernel: CIColorKernel? = {
         let source = """
         kernel vec4 applyGrain(__sample s, __sample noise, float amount) {
-            float g = (noise.r - 0.5) * amount * 0.22;
-            vec3 c = clamp(s.rgb + vec3(g), 0.0, 1.0);
-            return vec4(c, s.a);
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float midWeight = 0.35 + 0.65 * (1.0 - abs(2.0 * l - 1.0));
+            float g = (noise.r - 0.5) * amount * 0.22 * midWeight;
+            return vec4(clamp(c + vec3(g), 0.0, 1.0), s.a);
         }
         """
         return CIColorKernel(source: source)
@@ -356,14 +562,15 @@ actor PhotoEditRenderer {
     func renderPreview(
         sourceURL: URL,
         recipe: PhotoEditRecipe,
-        maxDimension: CGFloat = 1800
+        maxDimension: CGFloat = 1800,
+        skipCropRect: Bool = false
     ) -> CGImage? {
         let clamped = recipe.clamped()
         guard let base = cachedBaseImage(for: sourceURL, maxDimension: maxDimension, hdrEnabled: clamped.hdrEnabled) else {
             return nil
         }
         let masks = resolveMasks(for: base, sourceURL: sourceURL, layers: clamped.masks, cacheKeyPrefix: "prev-\(Int(maxDimension))")
-        let output = apply(clamped, to: base, masks: masks)
+        let output = apply(clamped, to: base, masks: masks, skipCropRect: skipCropRect)
         let extent = output.extent.integral
         guard extent.width > 0, extent.height > 0 else { return nil }
         return ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: outputColorSpace)
@@ -489,8 +696,9 @@ actor PhotoEditRenderer {
         }
 
         func normalize(_ arr: [Float]) -> [Float] {
-            let m = max(arr.max() ?? 1, 1)
-            return arr.map { $0 / m }
+            let interiorMax = arr.count > 2 ? (arr[1..<(arr.count - 1)].max() ?? 0) : 0
+            let scale = interiorMax > 0 ? interiorMax : max(arr.max() ?? 1, 1)
+            return arr.map { min($0 / scale, 1.0) }
         }
         return HistogramData(
             red: normalize(rBins),
@@ -603,7 +811,7 @@ actor PhotoEditRenderer {
         let b = Double(px[2]) / 255.0
         let mean = max((r + g + b) / 3.0, 0.01)
         let temp = EditSliderRange.clamp(((b - r) / mean) * 110.0, to: EditSliderRange.bipolar).rounded()
-        let tint = EditSliderRange.clamp((((r + b) * 0.5 - g) / mean) * 110.0, to: EditSliderRange.bipolar).rounded()
+        let tint = EditSliderRange.clamp(((g - (r + b) * 0.5) / mean) * 110.0, to: EditSliderRange.bipolar).rounded()
         return (temp, tint)
     }
 
@@ -684,7 +892,8 @@ actor PhotoEditRenderer {
     private func apply(
         _ recipe: PhotoEditRecipe,
         to input: CIImage,
-        masks: [UUID: CIImage]
+        masks: [UUID: CIImage],
+        skipCropRect: Bool = false
     ) -> CIImage {
         var img = applyAdjustmentSet(recipe.base, to: input)
 
@@ -711,13 +920,15 @@ actor PhotoEditRenderer {
             if let out = blend.outputImage { img = out }
         }
 
-        img = applyGeometry(recipe, to: img)
+        img = applyGeometry(recipe, to: img, skipCropRect: skipCropRect)
         return img
     }
 
     func applyAdjustmentSet(_ adj: AdjustmentSet, to input: CIImage) -> CIImage {
         guard !adj.isIdentity else { return input }
         var img = input
+
+        // ── Stage 1: Linear Working Space ────────────────────────────────────
 
         // 1. White Balance
         if adj.whiteBalanceEnabled && (adj.temperature != 0 || adj.tint != 0) {
@@ -731,50 +942,75 @@ actor PhotoEditRenderer {
             if let out = wb.outputImage { img = out }
         }
 
-        // 2. Basic (Filmic Exposure ±200%, Highlights/Shadows, Brightness/Contrast, Black Point/Whites, Texture, Clarity)
+        // 2. Exposure (C¹-continuous, peak/hue-preserving filmic ±200% roll-off)
+        if adj.basicEnabled && adj.exposure != 0 {
+            let ev = (adj.exposure / 100.0) * 1.45
+            let gain = Float(pow(2.0, ev))
+            let sFrac: Float = adj.exposure > 0 ? Float(min(max(adj.exposure / 200.0, 0.0), 1.0)) : 0.0
+            if let kernel = Self.filmicExposureKernel,
+               let out = kernel.apply(extent: img.extent, arguments: [img, gain, sFrac]) {
+                img = out
+            }
+        }
+
+        // Check whether any perceptual sRGB stage adjustment is active
+        let needsPerceptualStage =
+            (adj.basicEnabled && (adj.highlights != 0 || adj.shadows != 0 || adj.brightness != 0 || adj.contrast != 0 || adj.blackPoint != 0 || adj.whites != 0 || adj.texture != 0 || adj.clarity != 0)) ||
+            (adj.selectiveClarityEnabled && (adj.clarityShadows != 0 || adj.clarityMidtones != 0 || adj.clarityHighlights != 0)) ||
+            (adj.hueSaturationEnabled && (adj.hue != 0 || adj.saturation != 0 || adj.vibrance != 0)) ||
+            (adj.selectiveColorEnabled && !adj.selectiveColor.isIdentity) ||
+            (adj.colorBalanceEnabled && !adj.colorBalance.isIdentity) ||
+            (adj.levelsEnabled && !adj.levels.isIdentity) ||
+            (adj.curvesEnabled && !adj.curves.isIdentity) ||
+            (adj.replaceColor.isEnabled && adj.replaceColor.intensity > 0) ||
+            (adj.fadeEnabled && (adj.fadeBlacks > 0 || adj.fadeWhites > 0)) ||
+            !adj.blackAndWhite.isIdentity ||
+            (adj.monochromeEnabled && adj.monochromeIntensity > 0) ||
+            (adj.channelMixerEnabled && !adj.channelMixer.isIdentity) ||
+            adj.invertColors ||
+            (adj.sharpenEnabled && adj.sharpenIntensity > 0) ||
+            (adj.vignetteEnabled && adj.vignetteExposure != 0) ||
+            (adj.grainEnabled && adj.grainIntensity > 0)
+
+        guard needsPerceptualStage else {
+            if adj.intensity < 100 {
+                let mix = CIFilter.dissolveTransition()
+                mix.inputImage = input
+                mix.targetImage = img
+                mix.time = Float(adj.intensity / 100.0)
+                if let out = mix.outputImage { img = out }
+            }
+            return img
+        }
+
+        // ── Stage 2: Perceptual sRGB [0, 1] Space ────────────────────────────
+        let inputSRGB = input.applyingFilter("CILinearToSRGBToneCurve")
+        img = img.applyingFilter("CILinearToSRGBToneCurve")
+
+        // 3. Basic Tone (luminance-preserving perceptual kernel: Highlights, Shadows, Brightness, Contrast, Black Point, Whites)
         if adj.basicEnabled {
-            if adj.exposure != 0 {
-                let ev = (adj.exposure / 100.0) * 1.45
-                let gain = Float(pow(2.0, ev))
-                let shoulder: Float = adj.exposure > 0 ? Float((adj.exposure / 200.0) * 1.35) : 0.0
-                if let kernel = Self.filmicExposureKernel,
-                   let out = kernel.apply(extent: img.extent, arguments: [img, gain, shoulder]) {
-                    img = out
-                }
+            let hasTone = adj.highlights != 0 || adj.shadows != 0 || adj.brightness != 0 || adj.contrast != 0 || adj.blackPoint != 0 || adj.whites != 0
+            if hasTone, let kernel = Self.basicToneKernel,
+               let out = kernel.apply(
+                extent: img.extent,
+                arguments: [
+                    img,
+                    Float(adj.highlights / 100.0),
+                    Float(adj.shadows / 100.0),
+                    Float(adj.brightness / 100.0),
+                    Float(adj.contrast / 100.0),
+                    Float(adj.blackPoint / 100.0),
+                    Float(adj.whites / 100.0)
+                ]
+               ) {
+                img = out
             }
-            if adj.highlights != 0 || adj.shadows != 0 {
-                let hs = CIFilter.highlightShadowAdjust()
-                hs.inputImage = img
-                hs.highlightAmount = Float(min(max(1.0 + (adj.highlights / 100.0) * 0.65, 0.2), 1.35))
-                hs.shadowAmount = Float((adj.shadows / 100.0) * 0.85)
-                hs.radius = 8.0
-                if let out = hs.outputImage { img = out }
-            }
-            if adj.brightness != 0 || adj.contrast != 0 {
-                let cc = CIFilter.colorControls()
-                cc.inputImage = img
-                cc.brightness = Float((adj.brightness / 100.0) * 0.24)
-                cc.contrast = Float(1.0 + (adj.contrast / 100.0) * 0.42)
-                cc.saturation = 1.0
-                if let out = cc.outputImage { img = out }
-            }
-            if adj.whites != 0 || adj.blackPoint != 0 {
-                let tc = CIFilter.toneCurve()
-                tc.inputImage = img
-                let bp = (adj.blackPoint / 100.0) * 0.08
-                let w = (adj.whites / 100.0) * 0.10
-                tc.point0 = CGPoint(x: 0.0, y: min(max(bp * 0.55, 0.0), 0.22))
-                tc.point1 = CGPoint(x: 0.25, y: min(max(0.25 + bp * 0.45, 0.05), 0.45))
-                tc.point2 = CGPoint(x: 0.50, y: 0.50)
-                tc.point3 = CGPoint(x: 0.75, y: min(max(0.75 + w * 0.45, 0.55), 0.95))
-                tc.point4 = CGPoint(x: 1.0, y: min(max(1.0 + w * 0.55, 0.82), 1.0))
-                if let out = tc.outputImage { img = out }
-            }
+
             if adj.texture > 0 {
                 let usm = CIFilter.unsharpMask()
                 usm.inputImage = img; usm.radius = 2.8
                 usm.intensity = Float((adj.texture / 100.0) * 0.55)
-                if let out = usm.outputImage { img = out }
+                if let out = usm.outputImage { img = clamp01(out) }
             } else if adj.texture < 0 {
                 let blur = CIFilter.gaussianBlur()
                 blur.inputImage = img.clampedToExtent()
@@ -786,11 +1022,12 @@ actor PhotoEditRenderer {
                     if let out = mix.outputImage { img = out }
                 }
             }
+
             if adj.clarity > 0 {
                 let usm = CIFilter.unsharpMask()
                 usm.inputImage = img; usm.radius = 22.0
                 usm.intensity = Float((adj.clarity / 100.0) * 0.42)
-                if let out = usm.outputImage { img = out }
+                if let out = usm.outputImage { img = clamp01(out) }
             } else if adj.clarity < 0 {
                 let blur = CIFilter.gaussianBlur()
                 blur.inputImage = img.clampedToExtent()
@@ -804,40 +1041,44 @@ actor PhotoEditRenderer {
             }
         }
 
-        // 3. Selective Clarity
-        if adj.selectiveClarityEnabled {
-            let combined = (adj.clarityShadows + adj.clarityMidtones + adj.clarityHighlights) / 3.0
-            if combined > 0 {
-                let usm = CIFilter.unsharpMask()
-                usm.inputImage = img; usm.radius = 18.0
-                usm.intensity = Float((combined / 100.0) * 0.35)
-                if let out = usm.outputImage { img = out }
+        // 4. Selective Clarity (real per-tonal-zone local contrast, supports ±100%)
+        if adj.selectiveClarityEnabled && (adj.clarityShadows != 0 || adj.clarityMidtones != 0 || adj.clarityHighlights != 0),
+           let kernel = Self.selectiveClarityKernel {
+            let blur = CIFilter.gaussianBlur()
+            blur.inputImage = img.clampedToExtent()
+            blur.radius = 18.0
+            if let b = blur.outputImage?.cropped(to: img.extent),
+               let out = kernel.apply(
+                extent: img.extent,
+                arguments: [
+                    img,
+                    b,
+                    Float(adj.clarityShadows / 100.0),
+                    Float(adj.clarityMidtones / 100.0),
+                    Float(adj.clarityHighlights / 100.0)
+                ]
+               ) {
+                img = out
             }
         }
 
-        // 4. Hue & Saturation
-        if adj.hueSaturationEnabled {
-            if adj.saturation != 0 {
-                let cc = CIFilter.colorControls()
-                cc.inputImage = img; cc.brightness = 0; cc.contrast = 1.0
-                cc.saturation = Float(max(0.0, 1.0 + (adj.saturation / 100.0) * 0.85))
-                if let out = cc.outputImage { img = out }
-            }
-            if adj.vibrance != 0 {
-                let vib = CIFilter.vibrance()
-                vib.inputImage = img
-                vib.amount = Float((adj.vibrance / 100.0) * 0.85)
-                if let out = vib.outputImage { img = out }
-            }
-            if adj.hue != 0 {
-                let hue = CIFilter.hueAdjust()
-                hue.inputImage = img
-                hue.angle = Float((adj.hue / 100.0) * (.pi * 0.5))
-                if let out = hue.outputImage { img = out }
+        // 5. Hue & Saturation (with skin-protected Vibrance)
+        if adj.hueSaturationEnabled && (adj.hue != 0 || adj.saturation != 0 || adj.vibrance != 0),
+           let kernel = Self.hueSatVibranceKernel {
+            if let out = kernel.apply(
+                extent: img.extent,
+                arguments: [
+                    img,
+                    Float(adj.hue / 100.0),
+                    Float(adj.saturation / 100.0),
+                    Float(adj.vibrance / 100.0)
+                ]
+            ) {
+                img = out
             }
         }
 
-        // 5. Selective Color (8-Band HSL)
+        // 6. Selective Color (8-Band HSL)
         if adj.selectiveColorEnabled && !adj.selectiveColor.isIdentity, let kernel = Self.hslBandKernel {
             for band in SelectiveColorBand.allCases {
                 let b = adj.selectiveColor[band]
@@ -858,7 +1099,7 @@ actor PhotoEditRenderer {
             }
         }
 
-        // 6. Color Balance (Master + 3-Way Wheels)
+        // 7. Color Balance (Master + 3-Way Wheels)
         if adj.colorBalanceEnabled && !adj.colorBalance.isIdentity, let kernel = Self.colorBalanceKernel {
             func wheelVec(_ w: ColorWheelValue) -> CIVector {
                 let rad = w.hue * .pi / 180.0
@@ -883,43 +1124,60 @@ actor PhotoEditRenderer {
             }
         }
 
-        // 7. Levels
+        // 8. Levels (Master RGB pass, then independent Red/Green/Blue passes)
         if adj.levelsEnabled && !adj.levels.isIdentity, let kernel = Self.levelsKernel {
             func gammaFromMid(_ mid: Double) -> Double {
-                // mid 0.5 -> gamma 1.0; lower mid -> brighten (<1); higher mid -> darken (>1)
                 let m = min(max(mid, 0.05), 0.95)
                 return max(0.25, min(4.0, log(0.5) / log(m)))
             }
-            let rB = adj.levels.rgb.black + adj.levels.red.black * 0.5
-            let gB = adj.levels.rgb.black + adj.levels.green.black * 0.5
-            let bB = adj.levels.rgb.black + adj.levels.blue.black * 0.5
-            let rW = min(adj.levels.rgb.white, adj.levels.red.white)
-            let gW = min(adj.levels.rgb.white, adj.levels.green.white)
-            let bW = min(adj.levels.rgb.white, adj.levels.blue.white)
-            let gM = gammaFromMid(adj.levels.rgb.mid)
+            if !adj.levels.rgb.isIdentity {
+                let m = adj.levels.rgb
+                let gm = gammaFromMid(m.mid)
+                if let out = kernel.apply(
+                    extent: img.extent,
+                    arguments: [
+                        img,
+                        CIVector(x: m.black, y: m.black, z: m.black),
+                        CIVector(x: gm, y: gm, z: gm),
+                        CIVector(x: m.white, y: m.white, z: m.white)
+                    ]
+                ) {
+                    img = out
+                }
+            }
+            if !adj.levels.red.isIdentity || !adj.levels.green.isIdentity || !adj.levels.blue.isIdentity {
+                let r = adj.levels.red, g = adj.levels.green, b = adj.levels.blue
+                if let out = kernel.apply(
+                    extent: img.extent,
+                    arguments: [
+                        img,
+                        CIVector(x: r.black, y: g.black, z: b.black),
+                        CIVector(x: gammaFromMid(r.mid), y: gammaFromMid(g.mid), z: gammaFromMid(b.mid)),
+                        CIVector(x: r.white, y: g.white, z: b.white)
+                    ]
+                ) {
+                    img = out
+                }
+            }
+        }
+
+        // 9. Curves (Master + Independent Red, Green, Blue monotone cubic spline 256×1 LUT)
+        if adj.curvesEnabled && !adj.curves.isIdentity,
+           let kernel = Self.curvesLutKernel,
+           let lutImage = makeCurvesLUTImage(adj.curves) {
+            let extent = img.extent
             if let out = kernel.apply(
-                extent: img.extent,
-                arguments: [
-                    img,
-                    CIVector(x: rB, y: gB, z: bB),
-                    CIVector(x: gM * gammaFromMid(adj.levels.red.mid), y: gM * gammaFromMid(adj.levels.green.mid), z: gM * gammaFromMid(adj.levels.blue.mid)),
-                    CIVector(x: rW, y: gW, z: bW)
-                ]
+                extent: extent,
+                roiCallback: { index, rect in
+                    index == 1 ? CGRect(x: 0, y: 0, width: 256, height: 1) : rect
+                },
+                arguments: [img, lutImage]
             ) {
                 img = out
             }
         }
 
-        // 8. Curves (Master + R/G/B)
-        if adj.curvesEnabled && !adj.curves.isIdentity {
-            let master = sampleCurve5(adj.curves.master)
-            let tc = CIFilter.toneCurve()
-            tc.inputImage = img
-            tc.point0 = master[0]; tc.point1 = master[1]; tc.point2 = master[2]; tc.point3 = master[3]; tc.point4 = master[4]
-            if let out = tc.outputImage { img = out }
-        }
-
-        // 9. Replace Color
+        // 10. Replace Color
         if adj.replaceColor.isEnabled && adj.replaceColor.intensity > 0, let kernel = Self.replaceColorKernel {
             if let out = kernel.apply(
                 extent: img.extent,
@@ -935,21 +1193,16 @@ actor PhotoEditRenderer {
             }
         }
 
-        // 10. Fade (Blacks + Whites)
-        if adj.fadeEnabled && (adj.fadeBlacks > 0 || adj.fadeWhites > 0) {
-            let tc = CIFilter.toneCurve()
-            tc.inputImage = img
-            let lift = (adj.fadeBlacks / 100.0) * 0.16
-            let drop = (adj.fadeWhites / 100.0) * 0.14
-            tc.point0 = CGPoint(x: 0.0, y: lift)
-            tc.point1 = CGPoint(x: 0.25, y: 0.25 + lift * 0.55)
-            tc.point2 = CGPoint(x: 0.50, y: 0.50)
-            tc.point3 = CGPoint(x: 0.75, y: 0.75 - drop * 0.55)
-            tc.point4 = CGPoint(x: 1.0, y: 1.0 - drop)
-            if let out = tc.outputImage { img = out }
+        // 11. Fade (Blacks up to 0.18 perceptual, Whites down to 0.82 perceptual)
+        if adj.fadeEnabled && (adj.fadeBlacks > 0 || adj.fadeWhites > 0), let kernel = Self.fadeKernel {
+            let lift = Float((adj.fadeBlacks / 100.0) * 0.18)
+            let drop = Float((adj.fadeWhites / 100.0) * 0.18)
+            if let out = kernel.apply(extent: img.extent, arguments: [img, lift, drop]) {
+                img = out
+            }
         }
 
-        // 11. Black & White (Red, Green, Blue, Tone, Intensity)
+        // 12. Black & White (Red, Green, Blue, Tone, Intensity)
         if !adj.blackAndWhite.isIdentity, let kernel = Self.bwMixerKernel {
             let bw = adj.blackAndWhite
             let wR = Float(max(0.05, 0.299 + (bw.red / 100.0) * 0.25))
@@ -964,17 +1217,17 @@ actor PhotoEditRenderer {
             }
         }
 
-        // 12. Color Monochrome
-        if adj.monochromeEnabled && adj.monochromeIntensity > 0 {
-            let mono = CIFilter.colorMonochrome()
-            mono.inputImage = img
-            let nsColor = NSColor(hue: CGFloat(adj.monochromeHue / 360.0), saturation: 0.38, brightness: 0.85, alpha: 1.0)
-            mono.color = CIColor(color: nsColor) ?? CIColor(red: 0.8, green: 0.7, blue: 0.55)
-            mono.intensity = Float(adj.monochromeIntensity / 100.0)
-            if let out = mono.outputImage { img = out }
+        // 13. Color Monochrome (perceptual soft-light luminance tint)
+        if adj.monochromeEnabled && adj.monochromeIntensity > 0, let kernel = Self.colorMonochromeKernel {
+            let nsColor = NSColor(hue: CGFloat(adj.monochromeHue / 360.0), saturation: 0.65, brightness: 0.90, alpha: 1.0)
+                .usingColorSpace(.sRGB) ?? NSColor(srgbRed: 0.85, green: 0.68, blue: 0.42, alpha: 1.0)
+            let tint = CIVector(x: nsColor.redComponent, y: nsColor.greenComponent, z: nsColor.blueComponent)
+            if let out = kernel.apply(extent: img.extent, arguments: [img, tint, Float(adj.monochromeIntensity / 100.0)]) {
+                img = out
+            }
         }
 
-        // 13. Channel Mixer
+        // 14. Channel Mixer
         if adj.channelMixerEnabled && !adj.channelMixer.isIdentity {
             let cm = adj.channelMixer
             let mat = CIFilter.colorMatrix()
@@ -982,26 +1235,26 @@ actor PhotoEditRenderer {
             mat.rVector = CIVector(x: cm.redOutR / 100.0, y: cm.redOutG / 100.0, z: cm.redOutB / 100.0, w: 0)
             mat.gVector = CIVector(x: cm.greenOutR / 100.0, y: cm.greenOutG / 100.0, z: cm.greenOutB / 100.0, w: 0)
             mat.bVector = CIVector(x: cm.blueOutR / 100.0, y: cm.blueOutG / 100.0, z: cm.blueOutB / 100.0, w: 0)
-            if let out = mat.outputImage { img = out }
+            if let out = mat.outputImage { img = clamp01(out) }
         }
 
-        // 14. Invert Colors
-        if adj.invertColors {
-            let inv = CIFilter.colorInvert()
-            inv.inputImage = img
-            if let out = inv.outputImage { img = out }
+        // 15. Invert Colors (perceptual sRGB 1 - c)
+        if adj.invertColors, let kernel = Self.invertSRGBKernel {
+            if let out = kernel.apply(extent: img.extent, arguments: [img]) {
+                img = out
+            }
         }
 
-        // 15. Sharpen
+        // 16. Sharpen
         if adj.sharpenEnabled && adj.sharpenIntensity > 0 {
             let sh = CIFilter.sharpenLuminance()
             sh.inputImage = img
             sh.sharpness = Float((adj.sharpenIntensity / 100.0) * 1.15)
             sh.radius = Float(adj.sharpenRadius)
-            if let out = sh.outputImage { img = out }
+            if let out = sh.outputImage { img = clamp01(out) }
         }
 
-        // 16. Vignette (-100 dark ... +100 inverted bright vignette)
+        // 17. Vignette (-100 dark ... +100 inverted bright vignette)
         if adj.vignetteEnabled && adj.vignetteExposure != 0 {
             let extent = img.extent
             let center = CGPoint(x: extent.midX, y: extent.midY)
@@ -1024,7 +1277,7 @@ actor PhotoEditRenderer {
             }
         }
 
-        // 17. Grain (Size 0...200%, Intensity 0...100%)
+        // 18. Grain (Size 0...200%, Intensity 0...100%, midtone-weighted)
         if adj.grainEnabled && adj.grainIntensity > 0 {
             let random = CIFilter.randomGenerator()
             if let rawNoise = random.outputImage {
@@ -1040,37 +1293,143 @@ actor PhotoEditRenderer {
             }
         }
 
-        // 18. Blend by overall Layer Intensity (0...100%)
+        // 19. Blend by overall Layer Intensity (0...100%) in perceptual sRGB
         if adj.intensity < 100 {
             let mix = CIFilter.dissolveTransition()
-            mix.inputImage = input
+            mix.inputImage = inputSRGB
             mix.targetImage = img
             mix.time = Float(adj.intensity / 100.0)
             if let out = mix.outputImage { img = out }
         }
-        return img
+
+        // ── Return to Linear Working Space ───────────────────────────────────
+        return img.applyingFilter("CISRGBToneCurveToLinear")
     }
 
-    private func sampleCurve5(_ points: [CurvePoint]) -> [CGPoint] {
-        let sorted = points.sorted { $0.x < $1.x }
-        guard sorted.count >= 2 else {
-            return [CGPoint(x: 0, y: 0), CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.75, y: 0.75), CGPoint(x: 1, y: 1)]
+    private func clamp01(_ img: CIImage) -> CIImage {
+        let clamp = CIFilter.colorClamp()
+        clamp.inputImage = img
+        clamp.minComponents = CIVector(x: 0, y: 0, z: 0, w: 0)
+        clamp.maxComponents = CIVector(x: 1, y: 1, z: 1, w: 1)
+        return clamp.outputImage ?? img
+    }
+
+    private func makeCurvesLUTImage(_ curves: CurvesSettings) -> CIImage? {
+        let count = 256
+        let masterLUT = evaluateMonotoneCurve(curves.master, samples: count)
+        let redLUT = evaluateMonotoneCurve(curves.red, samples: count)
+        let greenLUT = evaluateMonotoneCurve(curves.green, samples: count)
+        let blueLUT = evaluateMonotoneCurve(curves.blue, samples: count)
+
+        func sampleLUT(_ lut: [Float], at x: Float) -> Float {
+            let pos = min(max(x, 0), 1) * Float(lut.count - 1)
+            let i0 = Int(pos)
+            let i1 = min(i0 + 1, lut.count - 1)
+            let frac = pos - Float(i0)
+            return lut[i0] + (lut[i1] - lut[i0]) * frac
         }
-        return [0.0, 0.25, 0.5, 0.75, 1.0].map { x in
-            if x <= sorted.first!.x { return CGPoint(x: x, y: min(max(sorted.first!.y, 0), 1)) }
-            if x >= sorted.last!.x { return CGPoint(x: x, y: min(max(sorted.last!.y, 0), 1)) }
-            for i in 0..<(sorted.count - 1) {
-                let a = sorted[i], b = sorted[i + 1]
-                if x >= a.x && x <= b.x {
-                    let t = (b.x - a.x) > 0.0001 ? (x - a.x) / (b.x - a.x) : 0
-                    return CGPoint(x: x, y: min(max(a.y + t * (b.y - a.y), 0), 1))
+
+        var bytes = [UInt8](repeating: 255, count: count * 4)
+        for i in 0..<count {
+            let m = masterLUT[i]
+            let r = sampleLUT(redLUT, at: m)
+            let g = sampleLUT(greenLUT, at: m)
+            let b = sampleLUT(blueLUT, at: m)
+            bytes[i * 4] = UInt8(min(max((r * 255.0).rounded(), 0), 255))
+            bytes[i * 4 + 1] = UInt8(min(max((g * 255.0).rounded(), 0), 255))
+            bytes[i * 4 + 2] = UInt8(min(max((b * 255.0).rounded(), 0), 255))
+            bytes[i * 4 + 3] = 255
+        }
+
+        let data = Data(bytes)
+        return CIImage(
+            bitmapData: data,
+            bytesPerRow: count * 4,
+            size: CGSize(width: count, height: 1),
+            format: .RGBA8,
+            colorSpace: nil
+        )
+    }
+
+    private func evaluateMonotoneCurve(_ rawPoints: [CurvePoint], samples: Int = 256) -> [Float] {
+        // Deduplicate very close x coordinates and sort
+        let sorted = rawPoints.sorted { $0.x < $1.x }
+        var pts: [CurvePoint] = []
+        for p in sorted {
+            let clamped = CurvePoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+            if let last = pts.last, abs(clamped.x - last.x) < 0.0005 {
+                pts[pts.count - 1] = clamped
+            } else {
+                pts.append(clamped)
+            }
+        }
+        guard pts.count >= 2 else {
+            return (0..<samples).map { Float($0) / Float(max(samples - 1, 1)) }
+        }
+
+        let n = pts.count
+        var secants = [Double](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            let dx = pts[i + 1].x - pts[i].x
+            secants[i] = dx > 0.00001 ? (pts[i + 1].y - pts[i].y) / dx : 0
+        }
+
+        // Fritsch-Carlson monotone cubic tangents
+        var tangents = [Double](repeating: 0, count: n)
+        tangents[0] = secants[0]
+        tangents[n - 1] = secants[n - 2]
+        if n > 2 {
+            for i in 1..<(n - 1) {
+                if secants[i - 1] * secants[i] <= 0 {
+                    tangents[i] = 0
+                } else {
+                    tangents[i] = (secants[i - 1] + secants[i]) * 0.5
                 }
             }
-            return CGPoint(x: x, y: x)
+            for i in 0..<(n - 1) {
+                let d = secants[i]
+                if abs(d) < 1e-8 {
+                    tangents[i] = 0
+                    tangents[i + 1] = 0
+                } else {
+                    let a = tangents[i] / d
+                    let b = tangents[i + 1] / d
+                    let h = hypot(a, b)
+                    if h > 3.0 {
+                        let tau = 3.0 / h
+                        tangents[i] = tau * a * d
+                        tangents[i + 1] = tau * b * d
+                    }
+                }
+            }
+        }
+
+        return (0..<samples).map { idx in
+            let x = Double(idx) / Double(max(samples - 1, 1))
+            if x <= pts[0].x { return Float(pts[0].y) }
+            if x >= pts[n - 1].x { return Float(pts[n - 1].y) }
+            var seg = 0
+            for i in 0..<(n - 1) {
+                if x >= pts[i].x && x <= pts[i + 1].x {
+                    seg = i
+                    break
+                }
+            }
+            let h = pts[seg + 1].x - pts[seg].x
+            if h < 1e-6 { return Float(pts[seg].y) }
+            let t = (x - pts[seg].x) / h
+            let t2 = t * t
+            let t3 = t2 * t
+            let h00 = 2 * t3 - 3 * t2 + 1
+            let h10 = t3 - 2 * t2 + t
+            let h01 = -2 * t3 + 3 * t2
+            let h11 = t3 - t2
+            let y = h00 * pts[seg].y + h10 * h * tangents[seg] + h01 * pts[seg + 1].y + h11 * h * tangents[seg + 1]
+            return Float(min(max(y, 0.0), 1.0))
         }
     }
 
-    private func applyGeometry(_ recipe: PhotoEditRecipe, to input: CIImage) -> CIImage {
+    private func applyGeometry(_ recipe: PhotoEditRecipe, to input: CIImage, skipCropRect: Bool = false) -> CIImage {
         var img = input
         let turns = ((recipe.rotationQuarterTurns % 4) + 4) % 4
         if turns > 0 {
@@ -1110,7 +1469,7 @@ actor PhotoEditRenderer {
             t = t.concatenating(CGAffineTransform(translationX: ext.midX, y: ext.midY))
             img = img.transformed(by: t).cropped(to: ext)
         }
-        if !recipe.cropRect.isFull {
+        if !skipCropRect && !recipe.cropRect.isFull {
             let ext = img.extent
             let r = recipe.cropRect
             let cropCGRect = CGRect(
@@ -1212,17 +1571,20 @@ actor PhotoEditRenderer {
 
         case .colorRange:
             guard let kernel = Self.colorRangeKernel else { return nil }
-            return kernel.apply(extent: extent, arguments: [image, Float(layer.targetHue), Float(layer.colorRangeSoftness / 100.0)])
+            let srgb = image.applyingFilter("CILinearToSRGBToneCurve")
+            return kernel.apply(extent: extent, arguments: [srgb, Float(layer.targetHue), Float(layer.colorRangeSoftness / 100.0)])
 
         case .luminanceRange:
             guard let kernel = Self.luminanceRangeKernel else { return nil }
-            return kernel.apply(extent: extent, arguments: [image, Float(layer.luminanceMin), Float(layer.luminanceMax), Float(max(0.02, layer.feather / 100.0 * 0.3))])
+            let srgb = image.applyingFilter("CILinearToSRGBToneCurve")
+            return kernel.apply(extent: extent, arguments: [srgb, Float(layer.luminanceMin), Float(layer.luminanceMax), Float(max(0.02, layer.feather / 100.0 * 0.3))])
 
         case .sky:
             let cacheKey = sourceURL.map { "\(cacheKeyPrefix)|sky|\($0.standardizedFileURL.path)" }
             if let key = cacheKey, let hit = visionMaskCache[key] { return hit }
+            let srgb = image.applyingFilter("CILinearToSRGBToneCurve")
             guard let kernel = Self.skyHeuristicKernel,
-                  var sky = kernel.apply(extent: extent, arguments: [image, Float(extent.height)]) else {
+                  var sky = kernel.apply(extent: extent, arguments: [srgb, Float(extent.height)]) else {
                 return nil
             }
             if let fg = generateForegroundMask(for: image, extent: extent) {

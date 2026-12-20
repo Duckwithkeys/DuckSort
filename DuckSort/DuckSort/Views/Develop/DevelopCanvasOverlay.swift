@@ -21,6 +21,7 @@ struct DevelopCanvasOverlay: View {
     @State private var currentStrokePoints: [NormalizedPoint] = []
     @State private var hoverLocation: CGPoint? = nil
     @State private var cropDragStartRect: NormalizedRect? = nil
+    @State private var cropPanStartRect: NormalizedRect? = nil
 
     private func fittedRect(in containerSize: CGSize) -> CGRect {
         guard imageSize.width > 0, imageSize.height > 0,
@@ -259,7 +260,7 @@ struct DevelopCanvasOverlay: View {
             height: cr.height * rect.height
         )
         let showGuide = viewModel.activeEditRecipe.cropOverlayVisibility == .always
-            || (viewModel.activeEditRecipe.cropOverlayVisibility == .auto && cropDragStartRect != nil)
+            || (viewModel.activeEditRecipe.cropOverlayVisibility == .auto && (cropDragStartRect != nil || cropPanStartRect != nil))
 
         return ZStack {
             // Subtle dim outside crop rect
@@ -270,12 +271,47 @@ struct DevelopCanvasOverlay: View {
             .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
             .allowsHitTesting(false)
 
+            // Interior drag surface to pan crop rect
+            Color.clear
+                .contentShape(Rectangle())
+                .frame(width: frame.width, height: frame.height)
+                .position(x: frame.midX, y: frame.midY)
+                .gesture(
+                    DragGesture(minimumDistance: 2)
+                        .onChanged { val in
+                            if cropPanStartRect == nil { cropPanStartRect = viewModel.activeEditRecipe.cropRect }
+                            guard let start = cropPanStartRect else { return }
+                            let dx = Double(val.translation.width / max(rect.width, 1))
+                            let dy = Double(val.translation.height / max(rect.height, 1))
+                            var next = start
+                            next.x = min(max(start.x + dx, 0), 1.0 - start.width)
+                            next.y = min(max(start.y + dy, 0), 1.0 - start.height)
+                            var r = viewModel.activeEditRecipe
+                            r.cropRect = next
+                            viewModel.updateActiveEditRecipe(r, for: photo.id)
+                        }
+                        .onEnded { _ in
+                            cropPanStartRect = nil
+                        }
+                )
+
             // Guide lines
             if showGuide {
-                cropGuidePath(style: viewModel.activeEditRecipe.cropOverlayStyle, in: frame)
-                    .stroke(Color.white.opacity(0.65), lineWidth: 0.9)
-                    .shadow(color: .black.opacity(0.4), radius: 1)
-                    .allowsHitTesting(false)
+                if viewModel.activeEditRecipe.cropOverlayStyle == .goldenSpiral {
+                    Self.goldenSpiralSubdivisions(in: frame)
+                        .stroke(Color.white.opacity(0.32), lineWidth: 0.7)
+                        .shadow(color: .black.opacity(0.35), radius: 1)
+                        .allowsHitTesting(false)
+                    Self.goldenSpiralPath(in: frame)
+                        .stroke(Color.white.opacity(0.85), lineWidth: 1.2)
+                        .shadow(color: .black.opacity(0.45), radius: 1)
+                        .allowsHitTesting(false)
+                } else {
+                    cropGuidePath(style: viewModel.activeEditRecipe.cropOverlayStyle, in: frame)
+                        .stroke(Color.white.opacity(0.65), lineWidth: 0.9)
+                        .shadow(color: .black.opacity(0.4), radius: 1)
+                        .allowsHitTesting(false)
+                }
             }
 
             // White border + bold corner brackets (Photomator style)
@@ -312,23 +348,71 @@ struct DevelopCanvasOverlay: View {
                         let dx = Double(val.translation.width / max(rect.width, 1))
                         let dy = Double(val.translation.height / max(rect.height, 1))
                         var next = start
-                        switch corner {
-                        case .topLeft:
-                            next.x = min(max(start.x + dx, 0), start.x + start.width - 0.1)
-                            next.y = min(max(start.y + dy, 0), start.y + start.height - 0.1)
-                            next.width = start.x + start.width - next.x
-                            next.height = start.y + start.height - next.y
-                        case .topRight:
-                            next.y = min(max(start.y + dy, 0), start.y + start.height - 0.1)
-                            next.width = min(max(start.width + dx, 0.1), 1.0 - start.x)
-                            next.height = start.y + start.height - next.y
-                        case .bottomLeft:
-                            next.x = min(max(start.x + dx, 0), start.x + start.width - 0.1)
-                            next.width = start.x + start.width - next.x
-                            next.height = min(max(start.height + dy, 0.1), 1.0 - start.y)
-                        case .bottomRight:
-                            next.width = min(max(start.width + dx, 0.1), 1.0 - start.x)
-                            next.height = min(max(start.height + dy, 0.1), 1.0 - start.y)
+                        let preset = viewModel.activeEditRecipe.cropAspectPreset
+                        let lockedRatio: Double? = {
+                            if let ratio = preset.ratio { return ratio }
+                            if preset == .original {
+                                return Double(rect.width / max(rect.height, 1))
+                            }
+                            return nil
+                        }()
+
+                        if let targetRatio = lockedRatio {
+                            let normRatio = targetRatio * Double(rect.height / max(rect.width, 1))
+                            let anchorX = (corner == .topLeft || corner == .bottomLeft) ? (start.x + start.width) : start.x
+                            let anchorY = (corner == .topLeft || corner == .topRight) ? (start.y + start.height) : start.y
+
+                            let rawW: Double = (corner == .topLeft || corner == .bottomLeft)
+                                ? (start.width - dx) : (start.width + dx)
+                            let rawH: Double = (corner == .topLeft || corner == .topRight)
+                                ? (start.height - dy) : (start.height + dy)
+
+                            // Pick whichever axis moved more in ratio-normalized space
+                            var newH = max(rawH, rawW / max(normRatio, 0.001))
+                            var newW = newH * normRatio
+
+                            let maxW = (corner == .topLeft || corner == .bottomLeft) ? anchorX : (1.0 - anchorX)
+                            let maxH = (corner == .topLeft || corner == .topRight) ? anchorY : (1.0 - anchorY)
+                            let scaleCap = min(maxW / max(newW, 0.0001), maxH / max(newH, 0.0001), 1.0)
+                            newW *= scaleCap
+                            newH *= scaleCap
+
+                            let minSize = 0.08
+                            if newW < minSize {
+                                newW = minSize
+                                newH = newW / max(normRatio, 0.001)
+                            }
+                            if newH < minSize {
+                                newH = minSize
+                                newW = newH * normRatio
+                            }
+                            let finalCap = min(maxW / max(newW, 0.0001), maxH / max(newH, 0.0001), 1.0)
+                            newW *= finalCap
+                            newH *= finalCap
+
+                            next.width = newW
+                            next.height = newH
+                            next.x = (corner == .topLeft || corner == .bottomLeft) ? (anchorX - newW) : anchorX
+                            next.y = (corner == .topLeft || corner == .topRight) ? (anchorY - newH) : anchorY
+                        } else {
+                            switch corner {
+                            case .topLeft:
+                                next.x = min(max(start.x + dx, 0), start.x + start.width - 0.1)
+                                next.y = min(max(start.y + dy, 0), start.y + start.height - 0.1)
+                                next.width = start.x + start.width - next.x
+                                next.height = start.y + start.height - next.y
+                            case .topRight:
+                                next.y = min(max(start.y + dy, 0), start.y + start.height - 0.1)
+                                next.width = min(max(start.width + dx, 0.1), 1.0 - start.x)
+                                next.height = start.y + start.height - next.y
+                            case .bottomLeft:
+                                next.x = min(max(start.x + dx, 0), start.x + start.width - 0.1)
+                                next.width = start.x + start.width - next.x
+                                next.height = min(max(start.height + dy, 0.1), 1.0 - start.y)
+                            case .bottomRight:
+                                next.width = min(max(start.width + dx, 0.1), 1.0 - start.x)
+                                next.height = min(max(start.height + dy, 0.1), 1.0 - start.y)
+                            }
                         }
                         next.clampToUnit()
                         var r = viewModel.activeEditRecipe
@@ -377,8 +461,12 @@ struct DevelopCanvasOverlay: View {
             p.move(to: CGPoint(x: f.maxX, y: f.minY)); p.addLine(to: CGPoint(x: f.minX, y: f.maxY))
         case .triangle:
             p.move(to: CGPoint(x: f.minX, y: f.maxY)); p.addLine(to: CGPoint(x: f.maxX, y: f.minY))
-            p.move(to: CGPoint(x: f.minX, y: f.minY)); p.addLine(to: CGPoint(x: f.minX + f.width * 0.35, y: f.minY + f.height * 0.65))
-            p.move(to: CGPoint(x: f.maxX, y: f.maxY)); p.addLine(to: CGPoint(x: f.maxX - f.width * 0.35, y: f.maxY - f.height * 0.65))
+            let denom = max(f.width * f.width + f.height * f.height, 1.0)
+            let t = (f.height * f.height) / denom
+            let foot1 = CGPoint(x: f.minX + f.width * t, y: f.maxY - f.height * t)
+            let foot2 = CGPoint(x: f.minX + f.width * (1.0 - t), y: f.maxY - f.height * (1.0 - t))
+            p.move(to: CGPoint(x: f.minX, y: f.minY)); p.addLine(to: foot1)
+            p.move(to: CGPoint(x: f.maxX, y: f.maxY)); p.addLine(to: foot2)
         case .goldenRatio:
             let g1: CGFloat = 0.382, g2: CGFloat = 0.618
             for g in [g1, g2] {
@@ -386,14 +474,97 @@ struct DevelopCanvasOverlay: View {
                 p.move(to: CGPoint(x: f.minX, y: f.minY + f.height * g)); p.addLine(to: CGPoint(x: f.maxX, y: f.minY + f.height * g))
             }
         case .goldenSpiral:
-            let g: CGFloat = 0.618
-            p.move(to: CGPoint(x: f.minX + f.width * g, y: f.minY)); p.addLine(to: CGPoint(x: f.minX + f.width * g, y: f.maxY))
-            p.move(to: CGPoint(x: f.minX + f.width * g, y: f.minY + f.height * g)); p.addLine(to: CGPoint(x: f.maxX, y: f.minY + f.height * g))
-            let spiral = CGRect(x: f.minX + f.width * 0.15, y: f.minY + f.height * 0.15, width: f.width * 0.7, height: f.height * 0.7)
-            p.addEllipse(in: spiral)
+            p.addPath(Self.goldenSpiralSubdivisions(in: f))
+            p.addPath(Self.goldenSpiralPath(in: f))
         case .center:
             p.move(to: CGPoint(x: f.midX, y: f.minY)); p.addLine(to: CGPoint(x: f.midX, y: f.maxY))
             p.move(to: CGPoint(x: f.minX, y: f.midY)); p.addLine(to: CGPoint(x: f.maxX, y: f.midY))
+        }
+        return p
+    }
+
+    static func goldenSpiralPath(in f: CGRect) -> Path {
+        var p = Path()
+        guard f.width > 0, f.height > 0 else { return p }
+        let invPhi: CGFloat = (sqrt(5.0) - 1.0) / 2.0
+        let k: CGFloat = 4.0 * (sqrt(2.0) - 1.0) / 3.0
+        var r = f
+        p.move(to: CGPoint(x: r.minX, y: r.maxY))
+
+        for iter in 0..<10 {
+            guard r.width > 0.5, r.height > 0.5 else { break }
+            switch iter % 4 {
+            case 0: // Left golden slice
+                let splitX = r.minX + r.width * invPhi
+                let w = splitX - r.minX
+                let h = r.height
+                p.addCurve(
+                    to: CGPoint(x: splitX, y: r.minY),
+                    control1: CGPoint(x: r.minX, y: r.maxY - k * h),
+                    control2: CGPoint(x: splitX - k * w, y: r.minY)
+                )
+                r = CGRect(x: splitX, y: r.minY, width: r.maxX - splitX, height: r.height)
+            case 1: // Top golden slice
+                let splitY = r.minY + r.height * invPhi
+                let w = r.width
+                let h = splitY - r.minY
+                p.addCurve(
+                    to: CGPoint(x: r.maxX, y: splitY),
+                    control1: CGPoint(x: r.minX + k * w, y: r.minY),
+                    control2: CGPoint(x: r.maxX, y: splitY - k * h)
+                )
+                r = CGRect(x: r.minX, y: splitY, width: r.width, height: r.maxY - splitY)
+            case 2: // Right golden slice
+                let splitX = r.maxX - r.width * invPhi
+                let w = r.maxX - splitX
+                let h = r.height
+                p.addCurve(
+                    to: CGPoint(x: splitX, y: r.maxY),
+                    control1: CGPoint(x: r.maxX, y: r.minY + k * h),
+                    control2: CGPoint(x: splitX + k * w, y: r.maxY)
+                )
+                r = CGRect(x: r.minX, y: r.minY, width: splitX - r.minX, height: r.height)
+            default: // Bottom golden slice
+                let splitY = r.maxY - r.height * invPhi
+                let w = r.width
+                let h = r.maxY - splitY
+                p.addCurve(
+                    to: CGPoint(x: r.minX, y: splitY),
+                    control1: CGPoint(x: r.maxX - k * w, y: r.maxY),
+                    control2: CGPoint(x: r.minX, y: splitY + k * h)
+                )
+                r = CGRect(x: r.minX, y: r.minY, width: r.width, height: splitY - r.minY)
+            }
+        }
+        return p
+    }
+
+    static func goldenSpiralSubdivisions(in f: CGRect) -> Path {
+        var p = Path()
+        guard f.width > 0, f.height > 0 else { return p }
+        let invPhi: CGFloat = (sqrt(5.0) - 1.0) / 2.0
+        var r = f
+
+        for iter in 0..<10 {
+            guard r.width > 0.5, r.height > 0.5 else { break }
+            switch iter % 4 {
+            case 0:
+                let splitX = r.minX + r.width * invPhi
+                p.move(to: CGPoint(x: splitX, y: r.minY)); p.addLine(to: CGPoint(x: splitX, y: r.maxY))
+                r = CGRect(x: splitX, y: r.minY, width: r.maxX - splitX, height: r.height)
+            case 1:
+                let splitY = r.minY + r.height * invPhi
+                p.move(to: CGPoint(x: r.minX, y: splitY)); p.addLine(to: CGPoint(x: r.maxX, y: splitY))
+                r = CGRect(x: r.minX, y: splitY, width: r.width, height: r.maxY - splitY)
+            case 2:
+                let splitX = r.maxX - r.width * invPhi
+                p.move(to: CGPoint(x: splitX, y: r.minY)); p.addLine(to: CGPoint(x: splitX, y: r.maxY))
+                r = CGRect(x: r.minX, y: r.minY, width: splitX - r.minX, height: r.height)
+            default:
+                let splitY = r.maxY - r.height * invPhi
+                p.move(to: CGPoint(x: r.minX, y: splitY)); p.addLine(to: CGPoint(x: r.maxX, y: splitY))
+                r = CGRect(x: r.minX, y: r.minY, width: r.width, height: splitY - r.minY)
+            }
         }
         return p
     }

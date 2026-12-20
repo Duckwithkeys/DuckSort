@@ -51,8 +51,9 @@ struct LargeImagePane: View {
                 Color.clear
                     .ignoresSafeArea()
 
+                let isCropMode = (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
                 let activeEditImage: NSImage? = {
-                    guard let recipe = editRecipe, !recipe.isIdentity, !showOriginal,
+                    guard let recipe = editRecipe, (!recipe.isIdentity || isCropMode), !showOriginal,
                           editedPreviewPhotoID == photoSet.id else { return nil }
                     return editedPreview
                 }()
@@ -166,31 +167,55 @@ struct LargeImagePane: View {
             editedPreviewPhotoID = nil
             await imageLoader.load(url: photoSet.preferredPreviewURL)
             if let vm = viewModel,
-               vm.viewerInspectorTab == .adjust,
-               let cg = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil)?
-                .cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                vm.liveHistogram = PhotoEditRenderer.computeHistogram(from: cg)
+               let img = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil) {
+                if img.size.height > 0 {
+                    vm.focusedPreviewAspectRatio = Double(img.size.width / img.size.height)
+                }
+                if vm.viewerInspectorTab == .adjust,
+                   let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    vm.liveHistogram = PhotoEditRenderer.computeHistogram(from: cg)
+                }
             }
         }
-        .task(id: EditedPreviewTaskKey(photoID: photoSet.id, version: editVersion, showOriginal: showOriginal, hasRecipe: (editRecipe?.isIdentity == false))) {
-            guard let recipe = editRecipe, !recipe.isIdentity, !showOriginal,
+        .task(id: EditedPreviewTaskKey(
+            photoID: photoSet.id,
+            version: editVersion,
+            showOriginal: showOriginal,
+            hasRecipe: (editRecipe?.isIdentity == false),
+            isCropMode: (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
+        )) {
+            let isCropMode = (viewModel?.developToolMode == .crop && viewModel?.isInspectorOpen == true && viewModel?.viewerInspectorTab == .adjust)
+            let hasRecipe = (editRecipe?.isIdentity == false)
+            let needsUncroppedRender = isCropMode && editRecipe != nil && !(editRecipe?.cropRect.isFull ?? true)
+            guard let recipe = editRecipe, (hasRecipe || needsUncroppedRender), !showOriginal,
                   let sourceURL = photoSet.preferredEditMasterURL ?? photoSet.preferredPreviewURL else {
                 editedPreview = nil
                 editedPreviewPhotoID = nil
                 if let vm = viewModel,
-                   let cg = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil)?
-                    .cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                    let hist = PhotoEditRenderer.computeHistogram(from: cg)
-                    vm.liveHistogram = hist
+                   let img = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil) {
+                    if img.size.height > 0 {
+                        vm.focusedPreviewAspectRatio = Double(img.size.width / img.size.height)
+                    }
+                    if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                        let hist = PhotoEditRenderer.computeHistogram(from: cg)
+                        vm.liveHistogram = hist
+                    }
                 }
                 return
             }
             let targetPhotoID = photoSet.id
-            if let cg = await PhotoEditRenderer.shared.renderPreview(sourceURL: sourceURL, recipe: recipe, maxDimension: 1800),
-               !Task.isCancelled {
+            if let cg = await PhotoEditRenderer.shared.renderPreview(
+                sourceURL: sourceURL,
+                recipe: recipe,
+                maxDimension: 1800,
+                skipCropRect: isCropMode
+            ), !Task.isCancelled {
                 editedPreview = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 editedPreviewPhotoID = targetPhotoID
                 if let vm = viewModel {
+                    if cg.height > 0 && isCropMode {
+                        vm.focusedPreviewAspectRatio = Double(cg.width) / Double(cg.height)
+                    }
                     vm.liveHistogram = PhotoEditRenderer.computeHistogram(from: cg)
                 }
             }
@@ -202,6 +227,7 @@ struct LargeImagePane: View {
         let version: Int
         let showOriginal: Bool
         let hasRecipe: Bool
+        let isCropMode: Bool
     }
 
     @MainActor

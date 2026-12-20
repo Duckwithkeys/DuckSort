@@ -24,10 +24,18 @@ struct DevelopInspectorView: View {
 
     @State private var showLayersPopover = false
     @State private var activeWheelMode: WheelViewMode = .threeWay
+    @State private var activeChannelMixerOutput: ChannelMixerOutput = .red
 
     enum WheelViewMode: String, CaseIterable, Identifiable {
         case master = "Master"
         case threeWay = "3-Way Color"
+        var id: String { rawValue }
+    }
+
+    enum ChannelMixerOutput: String, CaseIterable, Identifiable {
+        case red = "Red"
+        case green = "Green"
+        case blue = "Blue"
         var id: String { rawValue }
     }
 
@@ -560,6 +568,7 @@ struct DevelopInspectorView: View {
             PhotomatorCard(
                 title: "Replace Color",
                 isEnabled: adj.replaceColor.isEnabled,
+                isModified: adj.wrappedValue.replaceColor.fromHue != 0 || adj.wrappedValue.replaceColor.toHue != 0.5 || adj.wrappedValue.replaceColor.range != 50 || adj.wrappedValue.replaceColor.intensity != 100,
                 onReset: {
                     var a = adj.wrappedValue
                     a.replaceColor = ReplaceColorSettings()
@@ -613,6 +622,7 @@ struct DevelopInspectorView: View {
             PhotomatorCard(
                 title: "Black & White",
                 isEnabled: adj.blackAndWhite.isEnabled,
+                isModified: adj.wrappedValue.blackAndWhite.red != 0 || adj.wrappedValue.blackAndWhite.green != 0 || adj.wrappedValue.blackAndWhite.blue != 0 || adj.wrappedValue.blackAndWhite.tone != 0 || adj.wrappedValue.blackAndWhite.intensity != 100 || adj.wrappedValue.blackAndWhite.contrast != 0,
                 onReset: {
                     var a = adj.wrappedValue
                     a.blackAndWhite = BlackAndWhiteSettings()
@@ -632,7 +642,12 @@ struct DevelopInspectorView: View {
             PhotomatorCard(
                 title: "Color Monochrome",
                 isEnabled: adj.monochromeEnabled,
-                isModified: adj.wrappedValue.monochromeIntensity > 0
+                isModified: adj.wrappedValue.monochromeHue != 38 || adj.wrappedValue.monochromeIntensity > 0,
+                onReset: {
+                    var a = adj.wrappedValue
+                    a.monochromeHue = 38; a.monochromeIntensity = 0
+                    adj.wrappedValue = a
+                }
             ) {
                 VStack(spacing: 8) {
                     PhotomatorGradientSlider(
@@ -648,7 +663,7 @@ struct DevelopInspectorView: View {
                 }
             }
 
-            // 13. Channel Mixer
+            // 13. Channel Mixer (Full 3×3 matrix)
             PhotomatorCard(
                 title: "Channel Mixer",
                 isEnabled: adj.channelMixerEnabled,
@@ -660,9 +675,29 @@ struct DevelopInspectorView: View {
                 }
             ) {
                 VStack(spacing: 8) {
-                    PhotomatorGradientSlider(title: "Red → R", value: adj.channelMixer.redOutR, range: -200...200, resetValue: 100)
-                    PhotomatorGradientSlider(title: "Green → G", value: adj.channelMixer.greenOutG, range: -200...200, resetValue: 100)
-                    PhotomatorGradientSlider(title: "Blue → B", value: adj.channelMixer.blueOutB, range: -200...200, resetValue: 100)
+                    Picker("Output Channel", selection: $activeChannelMixerOutput) {
+                        ForEach(ChannelMixerOutput.allCases) { out in
+                            Text(out.rawValue).tag(out)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+
+                    switch activeChannelMixerOutput {
+                    case .red:
+                        PhotomatorGradientSlider(title: "Red", value: adj.channelMixer.redOutR, range: -200...200, resetValue: 100, trackColors: [Color(white: 0.25), .red])
+                        PhotomatorGradientSlider(title: "Green", value: adj.channelMixer.redOutG, range: -200...200, resetValue: 0, trackColors: [Color(white: 0.25), .green])
+                        PhotomatorGradientSlider(title: "Blue", value: adj.channelMixer.redOutB, range: -200...200, resetValue: 0, trackColors: [Color(white: 0.25), .blue])
+                    case .green:
+                        PhotomatorGradientSlider(title: "Red", value: adj.channelMixer.greenOutR, range: -200...200, resetValue: 0, trackColors: [Color(white: 0.25), .red])
+                        PhotomatorGradientSlider(title: "Green", value: adj.channelMixer.greenOutG, range: -200...200, resetValue: 100, trackColors: [Color(white: 0.25), .green])
+                        PhotomatorGradientSlider(title: "Blue", value: adj.channelMixer.greenOutB, range: -200...200, resetValue: 0, trackColors: [Color(white: 0.25), .blue])
+                    case .blue:
+                        PhotomatorGradientSlider(title: "Red", value: adj.channelMixer.blueOutR, range: -200...200, resetValue: 0, trackColors: [Color(white: 0.25), .red])
+                        PhotomatorGradientSlider(title: "Green", value: adj.channelMixer.blueOutG, range: -200...200, resetValue: 0, trackColors: [Color(white: 0.25), .green])
+                        PhotomatorGradientSlider(title: "Blue", value: adj.channelMixer.blueOutB, range: -200...200, resetValue: 100, trackColors: [Color(white: 0.25), .blue])
+                    }
                 }
             }
 
@@ -717,6 +752,26 @@ struct DevelopInspectorView: View {
                     PhotomatorGradientSlider(title: "Intensity", value: adj.grainIntensity, range: EditSliderRange.unipolar)
                 }
             }
+
+            // 17. Invert Colors
+            HStack {
+                Text("Invert Colors")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Toggle("", isOn: adj.invertColors)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(Color.accentColor)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.06), lineWidth: 1)
+            )
         }
     }
 
@@ -817,10 +872,37 @@ struct DevelopInspectorView: View {
 
     // MARK: - Photomator Crop Panel (Screenshots 15–18)
 
+    private var cropAspectBinding: Binding<CropAspectPreset> {
+        Binding(
+            get: { viewModel.activeEditRecipe.cropAspectPreset },
+            set: { preset in
+                var r = viewModel.activeEditRecipe
+                r.cropAspectPreset = preset
+                if let targetRatio = preset.ratio {
+                    let rawAspect = max(viewModel.focusedPreviewAspectRatio, 0.1)
+                    let isRotated = (r.rotationQuarterTurns % 2) != 0
+                    let imageAspect = isRotated ? (1.0 / rawAspect) : rawAspect
+                    if targetRatio >= imageAspect {
+                        let w = 1.0
+                        let h = min(max(imageAspect / targetRatio, 0.05), 1.0)
+                        r.cropRect = NormalizedRect(x: 0, y: (1.0 - h) * 0.5, width: w, height: h)
+                    } else {
+                        let h = 1.0
+                        let w = min(max(targetRatio / imageAspect, 0.05), 1.0)
+                        r.cropRect = NormalizedRect(x: (1.0 - w) * 0.5, y: 0, width: w, height: h)
+                    }
+                } else if preset == .original {
+                    r.cropRect = .full
+                }
+                viewModel.updateActiveEditRecipe(r, for: photo.id)
+            }
+        )
+    }
+
     private var cropInspectorContent: some View {
         VStack(spacing: 10) {
             // Aspect Ratio Picker
-            Picker("Aspect", selection: recipeBinding.cropAspectPreset) {
+            Picker("Aspect", selection: cropAspectBinding) {
                 ForEach(CropAspectPreset.allCases) { p in
                     Text(p.displayName).tag(p)
                 }
@@ -1013,6 +1095,13 @@ struct DevelopInspectorView: View {
                             viewModel.updateActiveEditRecipe(r, for: photo.id)
                         } label: {
                             Label(viewModel.activeEditRecipe.hdrEnabled ? "Disable HDR" : "Enable HDR", systemImage: "sun.max")
+                        }
+                        Button {
+                            var a = activeAdjustmentBinding.wrappedValue
+                            a.invertColors.toggle()
+                            activeAdjustmentBinding.wrappedValue = a
+                        } label: {
+                            Label(activeAdjustmentBinding.wrappedValue.invertColors ? "Disable Invert Colors" : "Invert Colors", systemImage: "circle.lefthalf.filled")
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")

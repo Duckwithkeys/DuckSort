@@ -12,6 +12,7 @@
 import CoreImage
 import Foundation
 import ImageIO
+import SwiftUI
 import Testing
 @testable import DuckSort
 
@@ -967,5 +968,265 @@ struct DevelopEngineTests {
         #expect(hist.red.count == 128 && hist.green.count == 128 && hist.blue.count == 128 && hist.luma.count == 128)
         #expect(hist.hueSpectrum.count == 64)
         #expect((hist.luma.max() ?? 0) == 1.0)
+    }
+
+    // MARK: - 5. Color-Managed Pipeline & Control Accuracy Regression Tests
+
+    @Test("Screenshot settings keep skin tone natural (not neon red) and preserve dark shadow detail")
+    func skinToneAndShadowsNoRedCastOrCrush() async throws {
+        let renderer = PhotoEditRenderer.shared
+
+        var recipe = PhotoEditRecipe()
+        recipe.temperature = 2
+        recipe.tint = -1
+        recipe.exposure = 14
+        recipe.highlights = -8
+        recipe.shadows = -27
+        recipe.contrast = 61
+
+        let skin = solidCI(0.76, 0.54, 0.44)
+        let skinBase = renderPixels(try #require(await renderer.renderCGImage(from: skin, recipe: .identity)))
+        let skinAfter = renderPixels(try #require(await renderer.renderCGImage(from: skin, recipe: recipe)))
+
+        let baseR = avgChannel(skinBase, offset: 0)
+        let baseG = avgChannel(skinBase, offset: 1)
+        let baseB = avgChannel(skinBase, offset: 2)
+        let afterR = avgChannel(skinAfter, offset: 0)
+        let afterG = avgChannel(skinAfter, offset: 1)
+        let afterB = avgChannel(skinAfter, offset: 2)
+
+        // Green and blue must remain close in proportion to red (no glowing tomato-red shift)
+        let baseGR = baseG / max(baseR, 1)
+        let afterGR = afterG / max(afterR, 1)
+        let baseBR = baseB / max(baseR, 1)
+        let afterBR = afterB / max(afterR, 1)
+        #expect(abs(afterGR - baseGR) < 0.12)
+        #expect(abs(afterBR - baseBR) < 0.12)
+
+        // Dark shadow swatch must remain clearly visible (> 12/255), not crushed to pure black
+        let dark = solidCI(0.16, 0.16, 0.16)
+        let darkAfter = renderPixels(try #require(await renderer.renderCGImage(from: dark, recipe: recipe)))
+        #expect(avgLuma(darkAfter) > 12.0)
+    }
+
+    @Test("Exposure +1% is continuous on white (no sudden roll-off drop)")
+    func exposurePlusOneContinuity() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let white = solidCI(1.0, 1.0, 1.0)
+        var plusOne = PhotoEditRecipe()
+        plusOne.exposure = 1
+        let px = renderPixels(try #require(await renderer.renderCGImage(from: white, recipe: plusOne)))
+        #expect(avgChannel(px, offset: 0) >= 245.0)
+        #expect(avgChannel(px, offset: 1) >= 245.0)
+        #expect(avgChannel(px, offset: 2) >= 245.0)
+    }
+
+    @Test("White Balance Tint and Grey Eyedropper neutralize green, magenta, and blue casts")
+    func tintAndGreyEyedropperDirection() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.5, 0.5, 0.5)
+
+        var magenta = PhotoEditRecipe(); magenta.tint = 80
+        let magPx = renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: magenta)))
+        #expect(avgChannel(magPx, offset: 0) > avgChannel(magPx, offset: 1) + 5)
+        #expect(avgChannel(magPx, offset: 2) > avgChannel(magPx, offset: 1) + 5)
+
+        var green = PhotoEditRecipe(); green.tint = -80
+        let grnPx = renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: green)))
+        #expect(avgChannel(grnPx, offset: 1) > avgChannel(grnPx, offset: 0) + 5)
+        #expect(avgChannel(grnPx, offset: 1) > avgChannel(grnPx, offset: 2) + 5)
+
+        // Grey eyedropper sampling on temp files with known color casts
+        let dir = try makeTempDir("DuckSortEyedropper")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ctx = CIContext()
+
+        func writeSwatch(_ name: String, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            try ctx.writePNGRepresentation(
+                of: solidCI(r, g, b, width: 32, height: 32),
+                to: url,
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+            return url
+        }
+
+        let greenURL = try writeSwatch("green.png", 0.4, 0.7, 0.4)
+        let magentaURL = try writeSwatch("magenta.png", 0.7, 0.4, 0.7)
+        let blueURL = try writeSwatch("blue.png", 0.35, 0.45, 0.75)
+
+        let gWB = try #require(await renderer.sampleGreyBalance(sourceURL: greenURL, at: NormalizedPoint(x: 0.5, y: 0.5)))
+        #expect(gWB.tint > 0)
+
+        let mWB = try #require(await renderer.sampleGreyBalance(sourceURL: magentaURL, at: NormalizedPoint(x: 0.5, y: 0.5)))
+        #expect(mWB.tint < 0)
+
+        let bWB = try #require(await renderer.sampleGreyBalance(sourceURL: blueURL, at: NormalizedPoint(x: 0.5, y: 0.5)))
+        #expect(bWB.temperature > 0)
+    }
+
+    @Test("Basic controls: Highlights (+/−), Black Point (+/−), and Brightness preserve exact polarity")
+    func basicControlsPolarity() async throws {
+        let renderer = PhotoEditRenderer.shared
+
+        // Highlights
+        let bright = solidCI(0.82, 0.82, 0.82)
+        let baseHi = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: bright, recipe: .identity))))
+        var hiUp = PhotoEditRecipe(); hiUp.highlights = 100
+        var hiDown = PhotoEditRecipe(); hiDown.highlights = -100
+        let upLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: bright, recipe: hiUp))))
+        let downLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: bright, recipe: hiDown))))
+        #expect(upLuma > baseHi + 3)
+        #expect(downLuma < baseHi - 10)
+
+        // Black Point (positive deepens, negative lifts)
+        let dark = solidCI(0.14, 0.14, 0.14)
+        let baseDark = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: dark, recipe: .identity))))
+        var bpPos = PhotoEditRecipe(); bpPos.blackPoint = 80
+        var bpNeg = PhotoEditRecipe(); bpNeg.blackPoint = -80
+        let bpPosLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: dark, recipe: bpPos))))
+        let bpNegLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: dark, recipe: bpNeg))))
+        #expect(bpPosLuma < baseDark - 5)
+        #expect(bpNegLuma > baseDark + 5)
+
+        // Brightness keeps pure black at 0 (no milky lift)
+        let black = solidCI(0.0, 0.0, 0.0)
+        var brUp = PhotoEditRecipe(); brUp.brightness = 100
+        let blackAfter = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: black, recipe: brUp))))
+        #expect(blackAfter < 2.0)
+    }
+
+    @Test("Selective Clarity boosts/softens edge contrast in shadows without altering flat highlights")
+    func selectiveClarityTonalZones() async throws {
+        let renderer = PhotoEditRenderer.shared
+        // Left half: dark shadow edge (0.08 vs 0.24); Right half: flat highlight (0.88)
+        let darkL = CIImage(color: CIColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 32))
+        let darkR = CIImage(color: CIColor(red: 0.24, green: 0.24, blue: 0.24, alpha: 1))
+            .cropped(to: CGRect(x: 16, y: 0, width: 16, height: 32))
+        let bright = CIImage(color: CIColor(red: 0.88, green: 0.88, blue: 0.88, alpha: 1))
+            .cropped(to: CGRect(x: 32, y: 0, width: 32, height: 32))
+        let scene = bright.composited(over: darkR.composited(over: darkL)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
+
+        let basePx = renderPixels(try #require(await renderer.renderCGImage(from: scene, recipe: .identity)))
+        let baseEdge = abs(pixelRGBA(basePx, width: 64, x: 18, y: 16).0 - pixelRGBA(basePx, width: 64, x: 14, y: 16).0)
+        let baseFlat = pixelRGBA(basePx, width: 64, x: 52, y: 16).0
+
+        var pos = PhotoEditRecipe()
+        pos.base.selectiveClarityEnabled = true
+        pos.base.clarityShadows = 100
+        let posPx = renderPixels(try #require(await renderer.renderCGImage(from: scene, recipe: pos)))
+        let posEdge = abs(pixelRGBA(posPx, width: 64, x: 18, y: 16).0 - pixelRGBA(posPx, width: 64, x: 14, y: 16).0)
+        let posFlat = pixelRGBA(posPx, width: 64, x: 52, y: 16).0
+        #expect(posEdge > baseEdge + 3)
+        #expect(abs(posFlat - baseFlat) <= 2.0)
+
+        var neg = PhotoEditRecipe()
+        neg.base.selectiveClarityEnabled = true
+        neg.base.clarityShadows = -100
+        let negPx = renderPixels(try #require(await renderer.renderCGImage(from: scene, recipe: neg)))
+        let negEdge = abs(pixelRGBA(negPx, width: 64, x: 18, y: 16).0 - pixelRGBA(negPx, width: 64, x: 14, y: 16).0)
+        #expect(negEdge < baseEdge - 3)
+    }
+
+    @Test("Per-channel RGB Curves affect Red and Blue channels independently")
+    func perChannelRGBCurves() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.5, 0.5, 0.5)
+        func nativePixels(_ cg: CGImage) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+            let cs = cg.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: &px,
+                width: cg.width,
+                height: cg.height,
+                bitsPerComponent: 8,
+                bytesPerRow: cg.width * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return px }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            return px
+        }
+
+        let basePx = nativePixels(try #require(await renderer.renderCGImage(from: gray, recipe: .identity)))
+        let baseR = avgChannel(basePx, offset: 0)
+        let baseG = avgChannel(basePx, offset: 1)
+        let baseB = avgChannel(basePx, offset: 2)
+
+        var redLift = PhotoEditRecipe()
+        redLift.base.curvesEnabled = true
+        redLift.base.curves.red = [
+            CurvePoint(x: 0, y: 0),
+            CurvePoint(x: 0.5, y: 0.8),
+            CurvePoint(x: 1, y: 1)
+        ]
+        let redPx = nativePixels(try #require(await renderer.renderCGImage(from: gray, recipe: redLift)))
+        #expect(avgChannel(redPx, offset: 0) > baseR + 30)
+        #expect(abs(avgChannel(redPx, offset: 1) - baseG) <= 2)
+        #expect(abs(avgChannel(redPx, offset: 2) - baseB) <= 2)
+
+        var blueDrop = PhotoEditRecipe()
+        blueDrop.base.curvesEnabled = true
+        blueDrop.base.curves.blue = [
+            CurvePoint(x: 0, y: 0),
+            CurvePoint(x: 0.5, y: 0.2),
+            CurvePoint(x: 1, y: 1)
+        ]
+        let bluePx = nativePixels(try #require(await renderer.renderCGImage(from: gray, recipe: blueDrop)))
+        #expect(avgChannel(bluePx, offset: 2) < baseB - 30)
+        #expect(abs(avgChannel(bluePx, offset: 0) - baseR) <= 2)
+        #expect(abs(avgChannel(bluePx, offset: 1) - baseG) <= 2)
+    }
+
+    @Test("Vignette Black Point deepens dark vignette corners rather than lightening them")
+    func vignetteBlackPointDeepensCorners() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.5, 0.5, 0.5, width: 64, height: 64)
+
+        var vig0 = PhotoEditRecipe()
+        vig0.vignette = -80; vig0.vignetteSoftness = 50; vig0.vignetteBlackPoint = 0
+        var vig100 = vig0
+        vig100.vignetteBlackPoint = 100
+
+        let cg0 = try #require(await renderer.renderCGImage(from: gray, recipe: vig0))
+        let cg100 = try #require(await renderer.renderCGImage(from: gray, recipe: vig100))
+        let corner0 = pixelRGBA(renderPixels(cg0), width: cg0.width, x: 0, y: 0).0
+        let corner100 = pixelRGBA(renderPixels(cg100), width: cg100.width, x: 0, y: 0).0
+        #expect(corner100 < corner0 - 8)
+    }
+
+    @Test("Histogram ignores extreme clipped black/white spikes when scaling interior bins")
+    func histogramResilientToClippedSpikes() {
+        let w = 100, h = 10
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        for i in 0..<(w * h) {
+            // 60% pure black (0), 40% mid-grey (128)
+            let v: UInt8 = (i % 10 < 6) ? 0 : 128
+            px[i * 4] = v; px[i * 4 + 1] = v; px[i * 4 + 2] = v; px[i * 4 + 3] = 255
+        }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let cg = ctx.makeImage()!
+        let hist = PhotoEditRenderer.computeHistogram(from: cg)
+        #expect(hist.luma[64] > 0.5)
+    }
+
+    @Test("Golden Spiral path is continuous, bounded, and uses cubic curves")
+    func goldenSpiralPathGeometry() {
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 200)
+        let path = DevelopCanvasOverlay.goldenSpiralPath(in: rect)
+        #expect(!path.isEmpty)
+
+        let bounds = path.boundingRect
+        #expect(bounds.minX >= rect.minX - 1 && bounds.maxX <= rect.maxX + 1)
+        #expect(bounds.minY >= rect.minY - 1 && bounds.maxY <= rect.maxY + 1)
+
+        var curveCount = 0
+        path.forEach { elem in
+            if case .curve = elem { curveCount += 1 }
+        }
+        #expect(curveCount == 10)
     }
 }
