@@ -195,8 +195,100 @@ private struct RuleEditorDetail: View {
             } header: {
                 Text("Subfolder Hierarchy")
             }
+
+            Section {
+                Toggle(isOn: Binding(
+                    get: { rule.exportDevelopedCompanion },
+                    set: { on in
+                        var updated = rule
+                        updated.exportDevelopedCompanion = on
+                        ruleStore.updateRule(updated)
+                    }
+                )) {
+                    Text("Also export developed photos via DuckDevelop")
+                }
+
+                if rule.exportDevelopedCompanion {
+                    TextField("Companion Folder Suffix", text: Binding(
+                        get: { rule.developedFolderSuffix },
+                        set: { val in
+                            var updated = rule
+                            updated.developedFolderSuffix = val
+                            ruleStore.updateRule(updated)
+                        }
+                    ))
+
+                    Picker("Export Format", selection: Binding(
+                        get: { rule.developedFormat },
+                        set: { fmt in
+                            var updated = rule
+                            updated.developedFormat = fmt
+                            ruleStore.updateRule(updated)
+                        }
+                    )) {
+                        Text("JPEG (.jpg)").tag("jpg")
+                        Text("TIFF 16-bit (.tif)").tag("tif")
+                        Text("PNG (.png)").tag("png")
+                        Text("JPEG XL (.jxl)").tag("jxl")
+                    }
+
+                    if rule.developedFormat == "jpg" || rule.developedFormat == "jxl" {
+                        HStack {
+                            Text("Quality")
+                            Slider(value: Binding(
+                                get: { Double(rule.developedQuality) },
+                                set: { q in
+                                    var updated = rule
+                                    updated.developedQuality = Int(q.rounded())
+                                    ruleStore.updateRule(updated)
+                                }
+                            ), in: 60...100, step: 1)
+                            Text("\(rule.developedQuality)%")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { rule.embedXMPInDeveloped },
+                        set: { on in
+                            var updated = rule
+                            updated.embedXMPInDeveloped = on
+                            ruleStore.updateRule(updated)
+                        }
+                    )) {
+                        Text("Embed full XMP metadata (tags, ratings & IPTC)")
+                    }
+
+                    LabeledContent("Edited Preview") {
+                        Text(editedPathPreview(for: rule))
+                            .font(.system(.subheadline, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            } header: {
+                Text("DuckDevelop Edited Companion Folder")
+            } footer: {
+                Text("Keeps your routed RAWs, JPEGs, .duckdevelop, and .xmp untouched in the main folder while exporting developed copies with embedded XMP into a parallel sibling folder (e.g. Game One Edited/Cash).")
+            }
         }
         .formStyle(.grouped)
+    }
+
+    private func editedPathPreview(for rule: ExportPathRule) -> String {
+        let suffix = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSuffix = suffix.isEmpty ? "Edited" : suffix
+        if rule.components.isEmpty {
+            return "\(effectiveSuffix)/"
+        }
+        let described = ExportPathRouter.describe(rule.components) { tagStore.categoryName(id: $0) }
+        let parts = described.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let first = parts.first else { return "\(effectiveSuffix)/" }
+        let rest = parts.dropFirst()
+        return ([ "\(first) \(effectiveSuffix)" ] + rest).joined(separator: " / ")
     }
 
     private func addComponent(_ component: ExportPathComponent, to rule: ExportPathRule) {
