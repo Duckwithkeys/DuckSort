@@ -334,7 +334,20 @@ private struct ArcSliderShape: Shape {
 struct SelectiveColorControl: View {
     @Binding var settings: SelectiveColorSettings
     let histogram: HistogramData?
-    @State private var activeBand: SelectiveColorBand = .red
+    var selectedBand: Binding<SelectiveColorBand>? = nil
+    @State private var localBand: SelectiveColorBand = .red
+
+    private var activeBand: SelectiveColorBand {
+        selectedBand?.wrappedValue ?? localBand
+    }
+
+    private func setActiveBand(_ band: SelectiveColorBand) {
+        if let selectedBand {
+            selectedBand.wrappedValue = band
+        } else {
+            localBand = band
+        }
+    }
 
     private func swatchColor(_ band: SelectiveColorBand) -> Color {
         switch band {
@@ -371,7 +384,7 @@ struct SelectiveColorControl: View {
                 ForEach(SelectiveColorBand.allCases) { band in
                     let isSelected = activeBand == band
                     Button {
-                        activeBand = band
+                        setActiveBand(band)
                     } label: {
                         RoundedRectangle(cornerRadius: 3.5)
                             .fill(swatchColor(band))

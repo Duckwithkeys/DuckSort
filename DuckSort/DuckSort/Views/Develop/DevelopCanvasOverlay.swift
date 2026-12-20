@@ -74,9 +74,26 @@ struct DevelopCanvasOverlay: View {
                         )
                 }
 
+                // 2.5. Selective Color Eyedropper click layer
+                if viewModel.isSelectiveColorEyedropperActive {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onEnded { val in
+                                    let nx = min(max(Double(val.location.x / max(rect.width, 1)), 0), 1)
+                                    let ny = min(max(Double(val.location.y / max(rect.height, 1)), 0), 1)
+                                    viewModel.sampleSelectiveColorBand(at: NormalizedPoint(x: nx, y: ny))
+                                }
+                        )
+                }
+
                 // 3. Active Mask On-Canvas Handles
                 if viewModel.developToolMode == .adjust,
                    !viewModel.isEyedropperActive,
+                   !viewModel.isSelectiveColorEyedropperActive,
                    let layerID = viewModel.selectedMaskLayerID,
                    let layerIndex = viewModel.activeEditRecipe.masks.firstIndex(where: { $0.id == layerID }) {
                     let layer = viewModel.activeEditRecipe.masks[layerIndex]
@@ -87,9 +104,16 @@ struct DevelopCanvasOverlay: View {
                         radialGradientOverlay(layerIndex: layerIndex, layer: layer, rect: rect)
                     case .brush:
                         brushPainterOverlay(layerID: layer.id, rect: rect)
+                    case .objectSelect:
+                        objectSelectOverlay(layer: layer, rect: rect)
                     default:
                         EmptyView()
                     }
+                }
+
+                // 3.5. Interactive Retouching Overlay (Repair & Clone Brushes)
+                if viewModel.developToolMode == .retouch {
+                    retouchOverlay(rect: rect)
                 }
 
                 // 4. Interactive Parametric Vignette Handle
@@ -708,6 +732,124 @@ struct DevelopCanvasOverlay: View {
             }
         }
         return p
+    }
+
+    private func objectSelectOverlay(layer: SelectiveMaskLayer, rect: CGRect) -> some View {
+        ZStack {
+            Color.clear
+                .contentShape(Rectangle())
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onEnded { val in
+                            let nx = min(max(Double(val.location.x / max(rect.width, 1)), 0), 1)
+                            let ny = min(max(Double(val.location.y / max(rect.height, 1)), 0), 1)
+                            viewModel.addObjectSelectPoint(NormalizedPoint(x: nx, y: ny), to: layer.id)
+                        }
+                )
+
+            ForEach(Array(layer.objectPoints.enumerated()), id: \.offset) { _, pt in
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 10 * invZoom, height: 10 * invZoom)
+                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5 * invZoom))
+                    .position(x: pt.x * rect.width, y: pt.y * rect.height)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func retouchOverlay(rect: CGRect) -> some View {
+        let minDim = min(rect.width, rect.height)
+        let cursorDiameter = max(8, CGFloat(viewModel.retouchBrushSize) * minDim * 2.0)
+
+        return ZStack {
+            if !currentStrokePoints.isEmpty {
+                Canvas { ctx, size in
+                    var path = Path()
+                    for (idx, pt) in currentStrokePoints.enumerated() {
+                        let p = CGPoint(x: pt.x * size.width, y: pt.y * size.height)
+                        if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                    }
+                    let color = viewModel.retouchMode == .repair ? Color.green.opacity(0.45) : Color.cyan.opacity(0.45)
+                    ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: cursorDiameter, lineCap: .round, lineJoin: .round))
+                }
+                .allowsHitTesting(false)
+            }
+
+            if viewModel.retouchMode == .clone, let src = viewModel.cloneSourcePoint {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 16 * invZoom, weight: .bold))
+                    .foregroundStyle(Color.cyan)
+                    .shadow(color: .black.opacity(0.7), radius: 2 * invZoom)
+                    .position(x: src.x * rect.width, y: src.y * rect.height)
+                    .allowsHitTesting(false)
+            }
+
+            if let hover = hoverLocation {
+                Circle()
+                    .stroke(viewModel.retouchMode == .repair ? Color.green : Color.cyan, lineWidth: 1.3 * invZoom)
+                    .frame(width: cursorDiameter, height: cursorDiameter)
+                    .position(hover)
+                    .allowsHitTesting(false)
+            }
+
+            Color.clear
+                .contentShape(Rectangle())
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let loc): hoverLocation = loc
+                    case .ended: hoverLocation = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            hoverLocation = val.location
+                            if NSEvent.modifierFlags.contains(.option) && viewModel.retouchMode == .clone {
+                                return
+                            }
+                            let nx = min(max(Double(val.location.x / max(rect.width, 1)), 0), 1)
+                            let ny = min(max(Double(val.location.y / max(rect.height, 1)), 0), 1)
+                            currentStrokePoints.append(NormalizedPoint(x: nx, y: ny))
+                        }
+                        .onEnded { val in
+                            let nx = min(max(Double(val.startLocation.x / max(rect.width, 1)), 0), 1)
+                            let ny = min(max(Double(val.startLocation.y / max(rect.height, 1)), 0), 1)
+                            if NSEvent.modifierFlags.contains(.option) && viewModel.retouchMode == .clone {
+                                viewModel.cloneSourcePoint = NormalizedPoint(x: nx, y: ny)
+                                currentStrokePoints.removeAll()
+                                return
+                            }
+                            if !currentStrokePoints.isEmpty {
+                                if viewModel.retouchMode == .repair {
+                                    viewModel.appendRepairStroke(
+                                        RepairStroke(
+                                            points: currentStrokePoints,
+                                            radius: viewModel.retouchBrushSize,
+                                            softness: viewModel.retouchBrushSoftness
+                                        )
+                                    )
+                                } else if let src = viewModel.cloneSourcePoint, let first = currentStrokePoints.first {
+                                    let offset = NormalizedPoint(x: src.x - first.x, y: src.y - first.y)
+                                    viewModel.appendCloneStroke(
+                                        CloneStroke(
+                                            points: currentStrokePoints,
+                                            sourceOffset: offset,
+                                            radius: viewModel.retouchBrushSize,
+                                            softness: viewModel.retouchBrushSoftness,
+                                            opacity: viewModel.retouchBrushOpacity
+                                        )
+                                    )
+                                }
+                                currentStrokePoints.removeAll()
+                            }
+                        }
+                )
+        }
     }
 
     private func handleDot(at point: CGPoint, color: Color, onDrag: @escaping (CGPoint) -> Void) -> some View {

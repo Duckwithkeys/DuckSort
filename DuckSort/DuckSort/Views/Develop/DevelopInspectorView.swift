@@ -25,6 +25,9 @@ struct DevelopInspectorView: View {
     @State private var showLayersPopover = false
     @State private var activeWheelMode: WheelViewMode = .threeWay
     @State private var activeChannelMixerOutput: ChannelMixerOutput = .red
+    @State private var showSavePresetPopover = false
+    @State private var newPresetName = ""
+    @ObservedObject private var userPresets = UserDevelopPresetStore.shared
 
     enum WheelViewMode: String, CaseIterable, Identifiable {
         case master = "Master"
@@ -82,10 +85,14 @@ struct DevelopInspectorView: View {
             Divider().background(Color.white.opacity(0.08))
 
             ScrollView {
-                if viewModel.developToolMode == .crop {
+                switch viewModel.developToolMode {
+                case .crop:
                     cropInspectorContent
                         .padding(10)
-                } else {
+                case .retouch:
+                    retouchInspectorContent
+                        .padding(10)
+                case .adjust:
                     adjustmentsInspectorContent
                         .padding(10)
                 }
@@ -104,14 +111,14 @@ struct DevelopInspectorView: View {
         HStack(spacing: 6) {
             Picker("Develop Mode", selection: $viewModel.developToolMode) {
                 ForEach(PhotoLibraryViewModel.DevelopToolMode.allCases) { mode in
-                    Image(systemName: mode == .adjust ? "slider.horizontal.3" : "crop")
+                    Image(systemName: mode == .adjust ? "slider.horizontal.3" : (mode == .crop ? "crop" : "bandage"))
                         .help(mode.rawValue)
                         .tag(mode)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 84)
+            .frame(width: 112)
 
             Spacer()
 
@@ -199,8 +206,23 @@ struct DevelopInspectorView: View {
                     addMaskItem(.subject)
                     addMaskItem(.sky)
                     addMaskItem(.background)
+                    addMaskItem(.objectSelect)
                     addMaskItem(.peopleAll)
                     addMaskItem(.peopleFaces)
+                    let people = viewModel.confirmedPeopleNamesForFocusedPhoto()
+                    if !people.isEmpty {
+                        Menu {
+                            ForEach(people, id: \.self) { name in
+                                Button {
+                                    viewModel.addPersonMaskLayer(personName: name)
+                                } label: {
+                                    Label(name, systemImage: "person.crop.circle")
+                                }
+                            }
+                        } label: {
+                            Label("Select Person", systemImage: "person.crop.circle")
+                        }
+                    }
                 }
                 Divider()
                 addMaskItem(.brush)
@@ -409,13 +431,33 @@ struct DevelopInspectorView: View {
                 }
             ) {
                 VStack(spacing: 8) {
-                    HStack {
-                        Text("Grey")
+                    HStack(spacing: 6) {
+                        Text("Preset")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.white.opacity(0.85))
+                        Menu {
+                            ForEach(WhiteBalancePreset.allCases) { wb in
+                                Button(wb.rawValue) {
+                                    var a = adj.wrappedValue
+                                    let pair = wb.temperatureAndTint
+                                    a.temperature = pair.temperature
+                                    a.tint = pair.tint
+                                    adj.wrappedValue = a
+                                }
+                            }
+                        } label: {
+                            Text("Choose…")
+                                .font(.system(size: 10.5))
+                        }
+                        .controlSize(.small)
+                        .frame(maxWidth: 96)
+
                         Spacer()
                         Button {
                             viewModel.isEyedropperActive.toggle()
+                            if viewModel.isEyedropperActive {
+                                viewModel.isSelectiveColorEyedropperActive = false
+                            }
                         } label: {
                             Image(systemName: "eyedropper")
                                 .font(.system(size: 11))
@@ -531,7 +573,37 @@ struct DevelopInspectorView: View {
                     adj.wrappedValue = a
                 }
             ) {
-                SelectiveColorControl(settings: adj.selectiveColor, histogram: viewModel.liveHistogram)
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Sample Color Range")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.7))
+                        Spacer()
+                        Button {
+                            viewModel.isSelectiveColorEyedropperActive.toggle()
+                            if viewModel.isSelectiveColorEyedropperActive {
+                                viewModel.isEyedropperActive = false
+                            }
+                        } label: {
+                            Image(systemName: "eyedropper")
+                                .font(.system(size: 11))
+                                .foregroundStyle(viewModel.isSelectiveColorEyedropperActive ? .black : .white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    viewModel.isSelectiveColorEyedropperActive ? Color.accentColor : Color.white.opacity(0.14),
+                                    in: RoundedRectangle(cornerRadius: 6)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Click any color on the photo to select its HSL band")
+                    }
+                    SelectiveColorControl(
+                        settings: adj.selectiveColor,
+                        histogram: viewModel.liveHistogram,
+                        selectedBand: $viewModel.activeSelectiveColorBand
+                    )
+                }
             }
 
             // 6. Color Balance (Master + 3-Way Wheels, Screenshots 6 & 7)
@@ -836,6 +908,76 @@ struct DevelopInspectorView: View {
                 }
             }
 
+            // 16.5. Denoise (Luminance + Color)
+            PhotomatorCard(
+                title: "Denoise",
+                isEnabled: adj.denoiseEnabled,
+                isModified: adj.wrappedValue.denoiseLuminance > 0 || adj.wrappedValue.denoiseColor > 0,
+                onReset: {
+                    var a = adj.wrappedValue
+                    a.denoiseLuminance = 0; a.denoiseColor = 0
+                    adj.wrappedValue = a
+                }
+            ) {
+                VStack(spacing: 8) {
+                    PhotomatorGradientSlider(title: "Luminance", value: adj.denoiseLuminance, range: EditSliderRange.unipolar)
+                    PhotomatorGradientSlider(title: "Color", value: adj.denoiseColor, range: EditSliderRange.unipolar)
+                }
+            }
+
+            // 16.8. 3D .cube LUT
+            PhotomatorCard(
+                title: "LUT (.cube)",
+                isEnabled: adj.lutEnabled,
+                isModified: adj.wrappedValue.lutPath != nil,
+                onReset: {
+                    var a = adj.wrappedValue
+                    a.lutPath = nil; a.lutIntensity = 100
+                    adj.wrappedValue = a
+                }
+            ) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Button {
+                            viewModel.importCubeLUTForActiveLayer()
+                        } label: {
+                            Label("Import .cube…", systemImage: "square.and.arrow.down")
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+
+                        if adj.wrappedValue.lutPath != nil {
+                            Button {
+                                var a = adj.wrappedValue
+                                a.lutPath = nil
+                                adj.wrappedValue = a
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .frame(width: 24, height: 24)
+                                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Clear LUT")
+                        }
+                    }
+
+                    if let path = adj.wrappedValue.lutPath {
+                        Text(URL(fileURLWithPath: path).lastPathComponent)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    PhotomatorGradientSlider(title: "Intensity", value: adj.lutIntensity, range: EditSliderRange.unipolar, resetValue: 100)
+                }
+            }
+
             // 17. Invert Colors
             HStack {
                 Text("Invert Colors")
@@ -990,12 +1132,186 @@ struct DevelopInspectorView: View {
             } else if layer.kind == .luminanceRange {
                 PhotomatorGradientSlider(title: "Min Luma", value: layerBinding.luminanceMin, range: 0...0.95, suffix: "", resetValue: 0.55, decimals: 2)
                 PhotomatorGradientSlider(title: "Max Luma", value: layerBinding.luminanceMax, range: 0.05...1.0, suffix: "", resetValue: 1.0, decimals: 2)
+            } else if layer.kind == .objectSelect {
+                Text(layer.objectPoints.isEmpty
+                     ? "Click any object on the photo to select it."
+                     : "\(layer.objectPoints.count) object point(s) selected.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+
+            // Composite Sub-Masks (Add / Subtract / Intersect)
+            Divider().background(Color.white.opacity(0.10))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 4) {
+                    Text("Combine")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Spacer()
+                    ForEach(MaskCombineOperation.allCases) { op in
+                        Menu {
+                            ForEach([SelectiveMaskKind.subject, .sky, .background, .brush, .linearGradient, .radialGradient, .colorRange, .luminanceRange], id: \.self) { kind in
+                                Button {
+                                    viewModel.addSubMask(to: layer.id, kind: kind, operation: op)
+                                } label: {
+                                    Label(kind.displayName, systemImage: kind.systemImage)
+                                }
+                            }
+                        } label: {
+                            Text(op.symbol)
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(width: 24, height: 20)
+                                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .frame(width: 24)
+                        .help("\(op.displayName) a sub-mask to this layer")
+                    }
+                }
+
+                if !layer.subMasks.isEmpty {
+                    ForEach(layer.subMasks) { sub in
+                        HStack(spacing: 6) {
+                            Text(sub.operation.symbol)
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 14)
+                            Image(systemName: sub.kind.systemImage)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.8))
+                            Text(sub.kind.shortName)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.white.opacity(0.9))
+                            Spacer()
+                            Button {
+                                viewModel.removeSubMask(id: sub.id, from: layer.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.6))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor.opacity(0.32), lineWidth: 1))
+    }
+
+    // MARK: - Retouch & AI Enhancement Panel
+
+    private var retouchInspectorContent: some View {
+        let totalStrokes = viewModel.activeEditRecipe.repairStrokes.count + viewModel.activeEditRecipe.cloneStrokes.count
+
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Healing & Clone")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+
+                Picker("Retouch Tool", selection: $viewModel.retouchMode) {
+                    ForEach(PhotoLibraryViewModel.RetouchToolKind.allCases) { tool in
+                        Text(tool.rawValue).tag(tool)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                Text(viewModel.retouchMode == .repair
+                     ? "Paint over blemishes or distractions to heal them non-destructively."
+                     : "Option-click to set the source point, then drag to clone.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.72))
+
+                PhotomatorGradientSlider(title: "Brush Size", value: $viewModel.retouchBrushSize, range: 0.01...0.16, suffix: "", resetValue: 0.04, decimals: 2)
+                PhotomatorGradientSlider(title: "Softness", value: $viewModel.retouchBrushSoftness, range: 0...1, suffix: "", resetValue: 0.65, decimals: 2)
+                if viewModel.retouchMode == .clone {
+                    PhotomatorGradientSlider(title: "Opacity", value: $viewModel.retouchBrushOpacity, range: 0.05...1, suffix: "", resetValue: 1.0, decimals: 2)
+                }
+
+                if totalStrokes > 0 {
+                    Button(role: .destructive) {
+                        viewModel.clearRetouchStrokes()
+                    } label: {
+                        Text("Clear \(totalStrokes) Stroke\(totalStrokes == 1 ? "" : "s")")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.8))
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("AI Enhancement")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+
+                Toggle("Smart Deband", isOn: recipeBinding.smartDeband)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 11.5))
+
+                Toggle("Super Resolution (2×)", isOn: recipeBinding.superResolutionEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 11.5))
+
+                Toggle("HDR / EDR Mode", isOn: recipeBinding.hdrEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.system(size: 11.5))
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.8))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Optional CoreML Packs")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+
+                ForEach(DevelopModelKind.allCases) { kind in
+                    let status = DevelopModelStore.shared.status(for: kind)
+                    HStack {
+                        Text(kind.displayName)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.white.opacity(0.85))
+                        Spacer()
+                        Text(status.label)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(status == .builtInFallback ? .white.opacity(0.55) : Color.green)
+                    }
+                }
+
+                Button {
+                    DevelopModelStore.shared.ensureRootDirectoryExists()
+                    NSWorkspace.shared.open(DevelopModelStore.shared.rootDirectory)
+                } label: {
+                    Label("Open Models Folder", systemImage: "folder")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 2)
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.8))
+        }
     }
 
     // MARK: - Photomator Crop Panel (Screenshots 15–18)
@@ -1065,15 +1381,28 @@ struct DevelopInspectorView: View {
             // Straighten card
             VStack(spacing: 8) {
                 PhotomatorGradientSlider(title: "Straighten", value: recipeBinding.straightenAngle, range: EditSliderRange.straighten, suffix: "°")
-                Button {
-                    viewModel.autoStraightenFocusedPhoto()
-                } label: {
-                    Text("Auto Straighten")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
+                HStack(spacing: 6) {
+                    Button {
+                        viewModel.autoStraightenFocusedPhoto()
+                    } label: {
+                        Text("Auto Straighten")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        viewModel.autoComposeFocusedPhoto()
+                    } label: {
+                        Label("Auto Crop", systemImage: "sparkles")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.bordered)
+                    .help("ML Auto-Compose crop from faces and salient subject")
                 }
-                .buttonStyle(.bordered)
             }
             .padding(12)
             .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1199,6 +1528,63 @@ struct DevelopInspectorView: View {
     private var presetsStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                Button {
+                    newPresetName = ""
+                    showSavePresetPopover = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .frame(width: 24, height: 22)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Save current adjustments as a custom preset")
+                .popover(isPresented: $showSavePresetPopover, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Save Preset")
+                            .font(.system(size: 12, weight: .semibold))
+                        TextField("Preset name", text: $newPresetName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 180)
+                        HStack {
+                            Spacer()
+                            Button("Cancel") { showSavePresetPopover = false }
+                                .buttonStyle(.bordered)
+                            Button("Save") {
+                                userPresets.savePreset(name: newPresetName, adjustments: viewModel.activeEditRecipe.base)
+                                showSavePresetPopover = false
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(newPresetName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }
+                    .padding(12)
+                }
+
+                ForEach(userPresets.presets) { preset in
+                    let isActive = viewModel.activeEditRecipe.appliedPresetName == preset.name
+                    Button {
+                        var next = viewModel.activeEditRecipe
+                        next.base = preset.adjustments
+                        next.appliedPresetName = preset.name
+                        viewModel.updateActiveEditRecipe(next, for: photo.id)
+                    } label: {
+                        Text(preset.name)
+                            .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(isActive ? Color.accentColor : Color.blue.opacity(0.24), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Delete Preset", role: .destructive) {
+                            userPresets.deletePreset(id: preset.id)
+                        }
+                    }
+                }
+
                 ForEach(DevelopPreset.builtIns) { preset in
                     let isActive = viewModel.activeEditRecipe.appliedPresetName == preset.name
                     Button {
@@ -1301,6 +1687,20 @@ struct DevelopInspectorView: View {
                             viewModel.autoEnhanceFocusedPhoto()
                         } label: {
                             Label("Auto Enhance (ML)", systemImage: "sparkles")
+                        }
+                        if viewModel.selectedCount > 1 {
+                            Button {
+                                viewModel.autoEnhanceSelectedPhotos()
+                            } label: {
+                                Label("Batch Auto Enhance (\(viewModel.selectedCount))", systemImage: "wand.and.stars")
+                            }
+                        }
+                        Button {
+                            var r = viewModel.activeEditRecipe
+                            r.smartDeband.toggle()
+                            viewModel.updateActiveEditRecipe(r, for: photo.id)
+                        } label: {
+                            Label(viewModel.activeEditRecipe.smartDeband ? "Disable Smart Deband" : "Enable Smart Deband", systemImage: "waveform.path.ecg")
                         }
                         Button(role: .destructive) {
                             viewModel.revertFocusedPhotoToOriginal()

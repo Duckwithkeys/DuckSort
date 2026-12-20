@@ -140,14 +140,16 @@ struct ContentView: View {
 
             if let photo = activePhoto {
                 ToolbarItem(placement: .navigation) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Text(photo.baseName)
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .frame(maxWidth: 110, alignment: .leading)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: 50, maxWidth: 160, alignment: .leading)
 
                         ViewerToolbarSourceBadge(viewModel: viewModel, photo: photo)
+                            .fixedSize()
                     }
                     .padding(.horizontal, 4)
                 }
@@ -195,7 +197,21 @@ struct ContentView: View {
                                 .foregroundStyle(viewModel.isComparingOriginal ? Theme.Color.warning : .primary)
                         }
                     }
-                    .help("Compare Original vs Edited")
+                    .help("Before / After Split Compare (\\)")
+                }
+
+                if viewModel.viewerInspectorTab == .adjust {
+                    Button {
+                        viewModel.showClippingOverlay.toggle()
+                    } label: {
+                        Label {
+                            Text("Clipping")
+                        } icon: {
+                            Image(systemName: viewModel.showClippingOverlay ? "sun.max.trianglebadge.exclamationmark.fill" : "sun.max.trianglebadge.exclamationmark")
+                                .foregroundStyle(viewModel.showClippingOverlay ? Color.red : .primary)
+                        }
+                    }
+                    .help("Toggle Highlight (Red) & Shadow (Blue) Clipping Warnings (J)")
                 }
 
                 Menu {
@@ -248,7 +264,7 @@ struct ContentView: View {
                 .help("Switch between Info and Adjust inspector")
             }
 
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         viewModel.isInspectorOpen.toggle()
@@ -257,13 +273,6 @@ struct ContentView: View {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
                 .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
-
-                Button {
-                    viewModel.closeLargeImageViewer()
-                } label: {
-                    Label("Close", systemImage: "xmark")
-                }
-                .help("Close Viewer (Esc)")
             }
         } else {
             ToolbarItem(placement: .navigation) {
@@ -737,6 +746,14 @@ struct PhotoKeyboardShortcuts {
                 viewModel.rejectAndAdvance(for: photo.id)
                 if viewer { viewModel.showCullingToast(icon: "flag.slash.fill", text: "Rejected", isWarning: true) }
                 return true
+            case "j":
+                guard viewer, viewModel.viewerInspectorTab == .adjust else { return false }
+                viewModel.showClippingOverlay.toggle()
+                return true
+            case "\\":
+                guard viewer, !viewModel.activeEditRecipe.isIdentity else { return false }
+                viewModel.isComparingOriginal.toggle()
+                return true
             case "u":
                 guard !viewModel.batchTargetPhotoSets.isEmpty else { return false }
                 guard viewModel.batchTargetPhotoSets.contains(where: { $0.sidecarConflicts.isEmpty }) else { return true }
@@ -1143,8 +1160,8 @@ private struct ViewerToolbarSourceBadge: View {
                 }
             }
             .padding(2)
-            .background(Color.white.opacity(0.08), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.7))
+            .background(Color.white.opacity(0.06), in: Capsule())
+            .fixedSize()
             .help(hasDevelopEdit
                   ? "Developing non-destructively from RAW master (Blue). Toggle Compare to inspect original JPEG."
                   : "Active preview source — Blue = RAW, Green = JPEG. Click to switch.")
@@ -1157,11 +1174,12 @@ private struct ViewerToolbarSourceBadge: View {
                 Text(activeKind.rawValue)
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
+                    .fixedSize()
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
             .background(col.opacity(0.28), in: Capsule())
-            .overlay(Capsule().stroke(col.opacity(0.75), lineWidth: 0.8))
+            .fixedSize()
             .help("Viewing \(activeKind.rawValue) (\(viewModel.activeViewerSourceFilename))")
         }
     }
@@ -1184,17 +1202,16 @@ private struct ViewerToolbarSourceBadge: View {
                         .shadow(color: color.opacity(0.9), radius: 2)
                 }
                 Text(label)
-                    .font(.system(size: 9.5, weight: isActive ? .bold : .medium, design: .rounded))
-                    .foregroundStyle(isActive ? .white : Theme.Color.textTertiary)
+                    .font(.system(size: 10, weight: isActive ? .bold : .medium, design: .rounded))
+                    .foregroundStyle(isActive ? .white : Theme.Color.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(isActive ? color.opacity(0.32) : Color.clear, in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(isActive ? color.opacity(0.85) : Color.clear, lineWidth: 0.8)
-            )
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(isActive ? color.opacity(0.35) : Color.clear, in: Capsule())
             .contentShape(Capsule())
+            .fixedSize()
         }
         .buttonStyle(.plain)
     }
@@ -1231,7 +1248,7 @@ private struct ViewerToolbarZoomControl: View {
                 in: -1.0...5.0
             )
             .controlSize(.mini)
-            .frame(width: 82)
+            .frame(width: 84)
             .help("Pixel-level Zoom (\(Int((zoomState.effectiveZoom * 100).rounded()))%)")
 
             Button {
@@ -1255,11 +1272,12 @@ private struct ViewerToolbarZoomControl: View {
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(abs(zoomState.effectiveZoom - 1.0) < 0.02 ? Theme.Color.textSecondary : .white)
-                    .frame(minWidth: 38)
-                    .padding(.horizontal, 5)
+                    .fixedSize()
+                    .frame(minWidth: 40)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(
-                        abs(zoomState.effectiveZoom - 1.0) < 0.02 ? Color.white.opacity(0.08) : Color.accentColor.opacity(0.35),
+                        abs(zoomState.effectiveZoom - 1.0) < 0.02 ? Color.white.opacity(0.08) : Color.accentColor.opacity(0.38),
                         in: Capsule()
                     )
             }

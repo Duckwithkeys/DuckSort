@@ -116,6 +116,8 @@ struct LargeImagePane: View {
     var developToolMode: PhotoLibraryViewModel.DevelopToolMode = .adjust
     var preferRAWPreview: Bool = false
     var hasInteractiveOverlayTool: Bool = false
+    var showClippingOverlay: Bool = false
+    var isSplitCompare: Bool = false
     var clipsToBounds: Bool = true
     var onEdit: (() -> Void)? = nil
     @StateObject private var imageLoader = LargeImageLoader()
@@ -181,12 +183,83 @@ struct LargeImagePane: View {
                                 }
 
                                 if let highRes = highResImage {
-                                    Image(nsImage: highRes)
-                                        .resizable()
-                                        .interpolation(effZoom >= 10.0 ? .none : .high)
+                                    let originalImg = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil)
+                                        ?? LargeImageLoader.cachedImage(for: photoSet.preferredPreviewURL)
+                                    let editedImg = (editedPreviewPhotoID == photoSet.id) ? editedPreview : nil
+                                    let showingSplit = showOriginal && isSplitCompare && editedImg != nil && originalImg != nil && (editRecipe?.isIdentity == false)
+
+                                    if showingSplit, let ed = editedImg, let orig = originalImg, let vm = viewModel {
+                                        let splitPos = min(max(vm.splitComparePosition, 0.04), 0.96)
+                                        let splitX = fitSize.width * splitPos
+
+                                        ZStack(alignment: .leading) {
+                                            Image(nsImage: ed)
+                                                .resizable()
+                                                .interpolation(effZoom >= 10.0 ? .none : .high)
+                                                .frame(width: fitSize.width, height: fitSize.height)
+
+                                            Image(nsImage: orig)
+                                                .resizable()
+                                                .interpolation(effZoom >= 10.0 ? .none : .high)
+                                                .frame(width: fitSize.width, height: fitSize.height)
+                                                .mask(alignment: .leading) {
+                                                    Rectangle().frame(width: splitX, height: fitSize.height)
+                                                }
+
+                                            // Labels
+                                            HStack {
+                                                Text("Original")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(.ultraThinMaterial, in: Capsule())
+                                                Spacer()
+                                                Text("Edited")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(.ultraThinMaterial, in: Capsule())
+                                            }
+                                            .padding(10)
+                                            .frame(width: fitSize.width, height: fitSize.height, alignment: .top)
+                                            .allowsHitTesting(false)
+
+                                            // Draggable divider line + handle
+                                            Rectangle()
+                                                .fill(Color.white.opacity(0.9))
+                                                .frame(width: 1.5, height: fitSize.height)
+                                                .shadow(color: .black.opacity(0.6), radius: 2)
+                                                .overlay {
+                                                    Circle()
+                                                        .fill(.ultraThinMaterial)
+                                                        .frame(width: 26, height: 26)
+                                                        .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.2))
+                                                        .overlay {
+                                                            Image(systemName: "chevron.left.chevron.right")
+                                                                .font(.system(size: 9, weight: .bold))
+                                                                .foregroundStyle(.white)
+                                                        }
+                                                        .shadow(color: .black.opacity(0.45), radius: 4)
+                                                }
+                                                .position(x: splitX, y: fitSize.height * 0.5)
+                                                .gesture(
+                                                    DragGesture(minimumDistance: 0)
+                                                        .onChanged { drag in
+                                                            vm.splitComparePosition = min(max(drag.location.x / max(fitSize.width, 1), 0.04), 0.96)
+                                                        }
+                                                )
+                                        }
                                         .frame(width: fitSize.width, height: fitSize.height)
-                                        .transition(.opacity)
-                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                    } else {
+                                        Image(nsImage: highRes)
+                                            .resizable()
+                                            .interpolation(effZoom >= 10.0 ? .none : .high)
+                                            .frame(width: fitSize.width, height: fitSize.height)
+                                            .transition(.opacity)
+                                            .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                    }
                                 }
 
                                 if let vm = viewModel, isAdjustOverlayVisible {
@@ -338,14 +411,15 @@ struct LargeImagePane: View {
             hasRecipe: (editRecipe?.isIdentity == false),
             isCropMode: (isAdjustOverlayVisible && developToolMode == .crop),
             preferRAW: preferRAWPreview,
-            highResZoom: zoomState.zoomScale > 2.2
+            highResZoom: zoomState.zoomScale > 2.2,
+            clipping: showClippingOverlay
         )) {
             let isCropMode = (isAdjustOverlayVisible && developToolMode == .crop)
             let hasRecipe = (editRecipe?.isIdentity == false)
             let preferRAW = (preferRAWPreview && photoSet.hasRAWAndJPEG)
             let highResZoom = zoomState.zoomScale > 2.2
             let needsUncroppedRender = isCropMode && editRecipe != nil && !(editRecipe?.cropRect.isFull ?? true)
-            let shouldRenderFromMaster = (hasRecipe || needsUncroppedRender || preferRAW) && !showOriginal
+            let shouldRenderFromMaster = (hasRecipe || needsUncroppedRender || preferRAW || showClippingOverlay) && (!showOriginal || isSplitCompare)
 
             if let vm = viewModel {
                 let resolved = photoSet.activeViewerSource(
@@ -374,11 +448,14 @@ struct LargeImagePane: View {
             }
             let targetPhotoID = photoSet.id
             let recipeToRender = editRecipe ?? .identity
+            let regions = viewModel?.personRegions(for: targetPhotoID) ?? [:]
             if let cg = await PhotoEditRenderer.shared.renderPreview(
                 sourceURL: sourceURL,
                 recipe: recipeToRender,
                 maxDimension: highResZoom ? 3600 : 1800,
-                skipCropRect: isCropMode
+                skipCropRect: isCropMode,
+                showClippingOverlay: showClippingOverlay,
+                personRegions: regions
             ), !Task.isCancelled {
                 editedPreview = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 editedPreviewPhotoID = targetPhotoID
@@ -400,6 +477,7 @@ struct LargeImagePane: View {
         let isCropMode: Bool
         let preferRAW: Bool
         let highResZoom: Bool
+        let clipping: Bool
     }
 }
 

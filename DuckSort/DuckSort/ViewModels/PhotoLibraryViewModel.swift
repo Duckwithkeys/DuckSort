@@ -149,6 +149,13 @@ final class PhotoLibraryViewModel: ObservableObject {
     enum DevelopToolMode: String, CaseIterable, Identifiable {
         case adjust = "Adjustments"
         case crop = "Crop"
+        case retouch = "Retouch"
+        var id: String { rawValue }
+    }
+
+    enum RetouchToolKind: String, CaseIterable, Identifiable {
+        case repair = "Repair"
+        case clone = "Clone"
         var id: String { rawValue }
     }
 
@@ -158,18 +165,29 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// `nil` edits the bottom "Image Layer" (`recipe.base`); a UUID edits that selective mask layer.
     @Published var selectedMaskLayerID: UUID? = nil
     @Published var showMaskOverlay: Bool = false
+    @Published var showClippingOverlay: Bool = false
     @Published var showHistogramHUD: Bool = true
     @Published var isEyedropperActive: Bool = false
+    @Published var isSelectiveColorEyedropperActive: Bool = false
+    @Published var activeSelectiveColorBand: SelectiveColorBand = .red
     @Published var brushRadius: Double = 0.06
     @Published var brushSoftness: Double = 0.50
     @Published var brushIsErase: Bool = false
+    @Published var retouchMode: RetouchToolKind = .repair
+    @Published var retouchBrushSize: Double = 0.04
+    @Published var retouchBrushSoftness: Double = 0.65
+    @Published var retouchBrushOpacity: Double = 1.0
+    @Published var cloneSourcePoint: NormalizedPoint? = nil
     @Published var liveHistogram: HistogramData? = nil
     @Published var activeMaskOverlayImage: NSImage? = nil
     @Published var layerThumbnails: [UUID: NSImage] = [:]
     @Published var isComparingOriginal: Bool = false
+    @Published var isSplitCompareEnabled: Bool = true
+    @Published var splitComparePosition: CGFloat = 0.5
     @Published var isAutoEnhancing: Bool = false
     @Published var copiedEditRecipe: PhotoEditRecipe? = nil
     @Published var editVersionByPhotoID: [UUID: Int] = [:]
+    @Published var persistedEditVersionByPhotoID: [UUID: Int] = [:]
     @Published var focusedPreviewAspectRatio: Double = 1.5
     @Published var showVignetteOnCanvas: Bool = false
     @Published var preferRAWPreviewInViewer: Bool = false
@@ -178,6 +196,10 @@ final class PhotoLibraryViewModel: ObservableObject {
     private var activeEditPhotoID: UUID? = nil
     private var editSaveTask: Task<Void, Never>? = nil
     private var maskOverlayTask: Task<Void, Never>? = nil
+    private var developUndoStacks: [UUID: [PhotoEditRecipe]] = [:]
+    private var developRedoStacks: [UUID: [PhotoEditRecipe]] = [:]
+    private var lastDevelopUndoCommitAt: Date? = nil
+    private var isRestoringDevelopHistory: Bool = false
 
     @Published var speedCullingEnabled: Bool = false {
         didSet {
@@ -1613,11 +1635,42 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
-    var canUndo: Bool { !isApplyingPeople && undoManager.canUndo }
-    var canRedo: Bool { !isApplyingPeople && undoManager.canRedo }
+    var canUndo: Bool {
+        guard !isApplyingPeople else { return false }
+        if isLargeImageViewerOpen && isInspectorOpen && viewerInspectorTab == .adjust,
+           let id = currentFocusedPhotoSet?.id,
+           !(developUndoStacks[id]?.isEmpty ?? true) {
+            return true
+        }
+        return undoManager.canUndo
+    }
+
+    var canRedo: Bool {
+        guard !isApplyingPeople else { return false }
+        if isLargeImageViewerOpen && isInspectorOpen && viewerInspectorTab == .adjust,
+           let id = currentFocusedPhotoSet?.id,
+           !(developRedoStacks[id]?.isEmpty ?? true) {
+            return true
+        }
+        return undoManager.canRedo
+    }
 
     func undo() {
         guard !isApplyingPeople else { return }
+        if isLargeImageViewerOpen && isInspectorOpen && viewerInspectorTab == .adjust,
+           let id = currentFocusedPhotoSet?.id,
+           var stack = developUndoStacks[id],
+           let previous = stack.popLast() {
+            developUndoStacks[id] = stack
+            developRedoStacks[id, default: []].append(activeEditRecipe)
+            isRestoringDevelopHistory = true
+            updateActiveEditRecipe(previous, for: id)
+            isRestoringDevelopHistory = false
+            lastDevelopUndoCommitAt = nil
+            statusMessage = "Undid edit."
+            showCullingToast(icon: "arrow.uturn.backward", text: "Undo Edit")
+            return
+        }
         guard let before = undoManager.popUndo(pushingRedo: { ids in captureState(for: ids) }) else {
             statusMessage = "Nothing to undo."
             return
@@ -1629,6 +1682,20 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func redo() {
         guard !isApplyingPeople else { return }
+        if isLargeImageViewerOpen && isInspectorOpen && viewerInspectorTab == .adjust,
+           let id = currentFocusedPhotoSet?.id,
+           var stack = developRedoStacks[id],
+           let next = stack.popLast() {
+            developRedoStacks[id] = stack
+            developUndoStacks[id, default: []].append(activeEditRecipe)
+            isRestoringDevelopHistory = true
+            updateActiveEditRecipe(next, for: id)
+            isRestoringDevelopHistory = false
+            lastDevelopUndoCommitAt = nil
+            statusMessage = "Redid edit."
+            showCullingToast(icon: "arrow.uturn.forward", text: "Redo Edit")
+            return
+        }
         guard let after = undoManager.popRedo(pushingUndo: { ids in captureState(for: ids) }) else {
             statusMessage = "Nothing to redo."
             return
@@ -3423,9 +3490,30 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func updateActiveEditRecipe(_ recipe: PhotoEditRecipe, for photoID: UUID) {
         let clamped = recipe.clamped()
+        let previous = (activeEditPhotoID == photoID) ? activeEditRecipe : clamped
+        if !isRestoringDevelopHistory && clamped != previous {
+            let now = Date()
+            let shouldCoalesce: Bool
+            if let last = lastDevelopUndoCommitAt, now.timeIntervalSince(last) < 0.45,
+               !(developUndoStacks[photoID]?.isEmpty ?? true) {
+                shouldCoalesce = true
+            } else {
+                shouldCoalesce = false
+            }
+            if !shouldCoalesce {
+                var stack = developUndoStacks[photoID, default: []]
+                stack.append(previous)
+                if stack.count > 50 { stack.removeFirst(stack.count - 50) }
+                developUndoStacks[photoID] = stack
+            }
+            lastDevelopUndoCommitAt = now
+            developRedoStacks[photoID] = []
+        }
+
         activeEditPhotoID = photoID
         activeEditRecipe = clamped
         editVersionByPhotoID[photoID, default: 0] += 1
+        persistedEditVersionByPhotoID[photoID, default: 0] += 1
 
         if let index = photoSetIndex[photoID] {
             let expectedURL: URL? = clamped.isIdentity ? nil : EditSidecarStore.sidecarURL(for: photoSets[index])
@@ -3467,6 +3555,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 updated[index] = updated[index].withDuckEditPath(savedURL)
                 photoSets = updated
             }
+            persistedEditVersionByPhotoID[photoID, default: 0] += 1
         } catch {
             errorMessage = "Failed to save edit sidecar for \(photo.baseName): \(error.localizedDescription)"
         }
@@ -3534,6 +3623,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         activeEditPhotoID = photoID
         activeEditRecipe = .identity
         editVersionByPhotoID[photoID, default: 0] += 1
+        persistedEditVersionByPhotoID[photoID, default: 0] += 1
         selectedMaskLayerID = nil
         showMaskOverlay = false
         showVignetteOnCanvas = false
@@ -3633,6 +3723,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 let savedURL = try EditSidecarStore.save(merged, for: photo)
                 updated[index] = updated[index].withDuckEditPath(savedURL)
                 editVersionByPhotoID[photo.id, default: 0] += 1
+                persistedEditVersionByPhotoID[photo.id, default: 0] += 1
                 if photo.id == activeEditPhotoID {
                     activeEditRecipe = merged
                 }
@@ -3661,6 +3752,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 let savedURL = try EditSidecarStore.save(recipe, for: photo)
                 updated[index] = updated[index].withDuckEditPath(savedURL)
                 editVersionByPhotoID[photo.id, default: 0] += 1
+                persistedEditVersionByPhotoID[photo.id, default: 0] += 1
                 if photo.id == activeEditPhotoID {
                     activeEditRecipe = recipe
                 }
@@ -3670,6 +3762,200 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
         photoSets = updated
         showCullingToast(icon: "wand.and.stars", text: preset.name, isPositive: true)
+    }
+
+    // MARK: - Advanced Masks, Retouch, LUT, Auto-Compose & Batch Auto Enhance
+
+    func confirmedPeopleNamesForFocusedPhoto() -> [String] {
+        guard let photo = currentFocusedPhotoSet else { return [] }
+        var names = Set<String>()
+        if let faces = peopleReview.faces[photo.id] {
+            for face in faces {
+                if let name = peopleReview.confirmed[face.id], !name.isEmpty {
+                    names.insert(name)
+                }
+            }
+        }
+        return names.sorted()
+    }
+
+    func personRegions(for photoID: UUID) -> [String: [CGRect]] {
+        var map: [String: [CGRect]] = [:]
+        guard let faces = peopleReview.faces[photoID] else { return map }
+        for face in faces {
+            guard let name = peopleReview.confirmed[face.id], !name.isEmpty else { continue }
+            map[name, default: []].append(face.box)
+        }
+        return map
+    }
+
+    func addPersonMaskLayer(personName: String) {
+        guard let photo = currentFocusedPhotoSet else { return }
+        var layer = SelectiveMaskLayer.makeDefault(kind: .peoplePerson)
+        layer.name = personName
+        layer.targetPersonName = personName
+        var recipe = activeEditRecipe
+        recipe.masks.insert(layer, at: 0)
+        updateActiveEditRecipe(recipe, for: photo.id)
+        selectedMaskLayerID = layer.id
+        showMaskOverlay = true
+        refreshActiveMaskOverlay()
+        refreshLayerThumbnails()
+    }
+
+    func addSubMask(to layerID: UUID, kind: SelectiveMaskKind, operation: MaskCombineOperation) {
+        guard let photo = currentFocusedPhotoSet,
+              let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == layerID }) else { return }
+        var sub = CompositeSubMask(operation: operation, kind: kind)
+        if kind == .brush {
+            sub.brushStrokes = []
+        }
+        var recipe = activeEditRecipe
+        recipe.masks[idx].subMasks.append(sub)
+        updateActiveEditRecipe(recipe, for: photo.id)
+        refreshActiveMaskOverlay()
+        refreshLayerThumbnails()
+    }
+
+    func removeSubMask(id: UUID, from layerID: UUID) {
+        guard let photo = currentFocusedPhotoSet,
+              let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == layerID }) else { return }
+        var recipe = activeEditRecipe
+        recipe.masks[idx].subMasks.removeAll { $0.id == id }
+        updateActiveEditRecipe(recipe, for: photo.id)
+        refreshActiveMaskOverlay()
+        refreshLayerThumbnails()
+    }
+
+    func addObjectSelectPoint(_ point: NormalizedPoint, to layerID: UUID) {
+        guard let photo = currentFocusedPhotoSet,
+              let idx = activeEditRecipe.masks.firstIndex(where: { $0.id == layerID }) else { return }
+        var recipe = activeEditRecipe
+        recipe.masks[idx].objectPoints.append(point)
+        updateActiveEditRecipe(recipe, for: photo.id)
+        showMaskOverlay = true
+        refreshActiveMaskOverlay()
+        refreshLayerThumbnails()
+    }
+
+    func appendRepairStroke(_ stroke: RepairStroke) {
+        guard let photo = currentFocusedPhotoSet else { return }
+        var recipe = activeEditRecipe
+        recipe.repairStrokes.append(stroke)
+        updateActiveEditRecipe(recipe, for: photo.id)
+    }
+
+    func appendCloneStroke(_ stroke: CloneStroke) {
+        guard let photo = currentFocusedPhotoSet else { return }
+        var recipe = activeEditRecipe
+        recipe.cloneStrokes.append(stroke)
+        updateActiveEditRecipe(recipe, for: photo.id)
+    }
+
+    func clearRetouchStrokes() {
+        guard let photo = currentFocusedPhotoSet else { return }
+        var recipe = activeEditRecipe
+        recipe.repairStrokes.removeAll()
+        recipe.cloneStrokes.removeAll()
+        updateActiveEditRecipe(recipe, for: photo.id)
+        cloneSourcePoint = nil
+    }
+
+    func sampleSelectiveColorBand(at point: NormalizedPoint) {
+        guard let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { return }
+        isSelectiveColorEyedropperActive = false
+        Task {
+            if let band = await PhotoEditRenderer.shared.sampleSelectiveColorBand(sourceURL: sourceURL, at: point) {
+                await MainActor.run {
+                    self.activeSelectiveColorBand = band
+                    self.showCullingToast(icon: "eyedropper", text: "Selected \(band.rawValue)")
+                }
+            }
+        }
+    }
+
+    func autoComposeFocusedPhoto() {
+        guard let photo = currentFocusedPhotoSet,
+              let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { return }
+        let photoID = photo.id
+        Task {
+            let crop = await PhotoEditRenderer.shared.autoComposeCrop(sourceURL: sourceURL)
+            await MainActor.run {
+                guard self.currentFocusedPhotoSet?.id == photoID else { return }
+                var recipe = self.activeEditRecipe
+                recipe.cropRect = crop
+                self.updateActiveEditRecipe(recipe, for: photoID)
+                self.showCullingToast(icon: "sparkles", text: "Auto-Composed Crop", isPositive: true)
+            }
+        }
+    }
+
+    func autoEnhanceSelectedPhotos() {
+        let targets = batchTargetPhotoSets
+        guard !targets.isEmpty, !isAutoEnhancing else { return }
+        isAutoEnhancing = true
+        let activeID = currentFocusedPhotoSet?.id
+        Task {
+            var updatedCount = 0
+            for photo in targets {
+                guard let sourceURL = photo.preferredEditMasterURL ?? photo.preferredPreviewURL else { continue }
+                let existing = EditSidecarStore.load(for: photo)
+                let enhanced = await PhotoEditRenderer.shared.autoEnhance(
+                    sourceURL: sourceURL,
+                    preservingGeometryFrom: existing
+                )
+                do {
+                    let savedURL = try EditSidecarStore.save(enhanced, for: photo)
+                    updatedCount += 1
+                    await MainActor.run {
+                        if let idx = self.photoSetIndex[photo.id] {
+                            var copy = self.photoSets
+                            copy[idx] = copy[idx].withDuckEditPath(savedURL)
+                            self.photoSets = copy
+                        }
+                        self.editVersionByPhotoID[photo.id, default: 0] += 1
+                        self.persistedEditVersionByPhotoID[photo.id, default: 0] += 1
+                        if photo.id == activeID {
+                            self.activeEditRecipe = enhanced
+                        }
+                    }
+                } catch {
+                    // Continue batch gracefully
+                }
+            }
+            let finalCount = updatedCount
+            await MainActor.run {
+                self.isAutoEnhancing = false
+                self.showCullingToast(icon: "wand.and.stars", text: "Enhanced \(finalCount)", isPositive: true)
+            }
+        }
+    }
+
+    func importCubeLUTForActiveLayer() {
+        guard let photo = currentFocusedPhotoSet else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = []
+        panel.allowsOtherFileTypes = true
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.title = "Import 3D .cube LUT"
+        panel.message = "Choose a .cube LUT file to apply non-destructively."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard url.pathExtension.lowercased() == "cube" else {
+            showCullingToast(icon: "exclamationmark.triangle", text: "Choose a .cube file", isWarning: true)
+            return
+        }
+        guard CubeLUTParser.parse(url: url) != nil else {
+            showCullingToast(icon: "exclamationmark.triangle", text: "Invalid 3D .cube LUT", isWarning: true)
+            return
+        }
+        var adj = selectedMaskLayer?.adjustments ?? activeEditRecipe.base
+        adj.lutEnabled = true
+        adj.lutPath = url.path
+        if adj.lutIntensity == 0 { adj.lutIntensity = 100 }
+        updateActiveAdjustments(adj, for: photo.id)
+        showCullingToast(icon: "cube", text: url.deletingPathExtension().lastPathComponent, isPositive: true)
     }
 
     // MARK: - External Editor Handoff

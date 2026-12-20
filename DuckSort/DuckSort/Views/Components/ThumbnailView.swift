@@ -32,6 +32,9 @@ struct ThumbnailView: View {
     var size: CGSize = CGSize(width: 600, height: 600)
     var cornerRadius: CGFloat = Theme.Radius.xl
     var contentMode: ContentMode = .fill
+    var duckEditURL: URL? = nil
+    var editMasterURL: URL? = nil
+    var editVersion: Int = 0
     @StateObject private var loader = ThumbnailLoader()
 
     var body: some View {
@@ -67,7 +70,7 @@ struct ThumbnailView: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
-        .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
+        .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width), duckEditURL: duckEditURL, editVersion: editVersion)) {
             loader.image = nil
             loader.url = url
             guard let url else {
@@ -80,39 +83,62 @@ struct ThumbnailView: View {
                     loader.isLoading = false
                 }
             }
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+
+            // Fast path for edited photos: hit EditedThumbnailCache immediately if available.
+            if let duckEditURL {
+                let mtime = ((try? FileManager.default.attributesOfItem(atPath: duckEditURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                let editKey = "\(duckEditURL.path)|\(editVersion)|\(Int(mtime))|\(Int(bucketed.width))"
+                if let cachedEdited = EditedThumbnailCache.shared.image(forKey: editKey) {
+                    loader.image = cachedEdited
+                    return
+                }
+            }
+
             guard let source = await ThumbnailService.shared.source(for: url),
                   !Task.isCancelled else { return }
             if let hit = ThumbnailCache.global.image(for: source, size: bucketed) {
                 loader.image = hit
-                return
-            }
-            loader.image = ThumbnailCache.global.anyCachedImage(for: source)
-            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            } else {
+                loader.image = ThumbnailCache.global.anyCachedImage(for: source)
 
-            // Stage 1 (Instant, ~0.3–1 ms for ALL photo types: JPEG, HEIF, RAW):
-            // Grab the embedded EXIF/header thumbnail first (~15 KB read instead of
-            // decoding a full 15 MB 26 MP image) on its own high-speed fast lane so
-            // scrolling at 120 FPS populates every tile instantaneously.
-            if loader.image == nil,
-               let preview = await ThumbnailService.shared.embeddedPreview(for: source, maxPixels: 320) {
+                // Stage 1 (Instant, ~0.3–1 ms for ALL photo types: JPEG, HEIF, RAW):
+                if loader.image == nil,
+                   let preview = await ThumbnailService.shared.embeddedPreview(for: source, maxPixels: 320) {
+                    guard !Task.isCancelled else { return }
+                    loader.image = preview
+                }
+
+                // While actively scrolling, hold off on full-resolution Retina upgrades
+                // until scroll settles if we already have an embedded preview on screen.
+                if loader.image != nil && ScrollStateObserver.shared.isScrolling {
+                    for await isScrolling in ScrollStateObserver.shared.$isScrolling.values {
+                        if !isScrolling { break }
+                    }
+                }
+
                 guard !Task.isCancelled else { return }
-                loader.image = preview
-            }
 
-            // While actively scrolling, hold off on full-resolution Retina upgrades
-            // until scroll settles if we already have an embedded preview on screen.
-            if loader.image != nil && ScrollStateObserver.shared.isScrolling {
-                for await isScrolling in ScrollStateObserver.shared.$isScrolling.values {
-                    if !isScrolling { break }
+                // Stage 2 (Crisp Retina Upgrade): decode full bucketed resolution.
+                if let result = await ThumbnailService.shared.thumbnail(for: source, size: bucketed, scale: scale) {
+                    guard !Task.isCancelled else { return }
+                    loader.image = result
                 }
             }
 
-            guard !Task.isCancelled else { return }
-
-            // Stage 2 (Crisp Retina Upgrade): decode full bucketed resolution.
-            if let result = await ThumbnailService.shared.thumbnail(for: source, size: bucketed, scale: scale) {
+            // Stage 3 (Only for photos with a `.duckedit` sidecar): render non-destructive edits.
+            if let duckEditURL, let recipe = EditSidecarStore.load(from: duckEditURL), !recipe.isIdentity {
                 guard !Task.isCancelled else { return }
-                loader.image = result
+                let mtime = ((try? FileManager.default.attributesOfItem(atPath: duckEditURL.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                let editKey = "\(duckEditURL.path)|\(editVersion)|\(Int(mtime))|\(Int(bucketed.width))"
+                let masterURL = editMasterURL ?? url
+                let maxDim = max(bucketed.width, bucketed.height) * scale
+                if let cg = await PhotoEditRenderer.shared.renderPreview(sourceURL: masterURL, recipe: recipe, maxDimension: maxDim),
+                   !Task.isCancelled {
+                    let rendered = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    EditedThumbnailCache.shared.insert(rendered, forKey: editKey)
+                    loader.image = rendered
+                }
             }
         }
     }
@@ -121,6 +147,29 @@ struct ThumbnailView: View {
 private struct ThumbnailTaskKey: Equatable {
     let url: URL?
     let bucket: Int
+    let duckEditURL: URL?
+    let editVersion: Int
+}
+
+final class EditedThumbnailCache: @unchecked Sendable {
+    static let shared = EditedThumbnailCache()
+    private let cache = NSCache<NSString, NSImage>()
+
+    private init() {
+        cache.countLimit = 400
+    }
+
+    func image(forKey key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func insert(_ image: NSImage, forKey key: String) {
+        cache.setObject(image, forKey: key as NSString)
+    }
+
+    func evictAll() {
+        cache.removeAllObjects()
+    }
 }
 
 // MARK: - Loader

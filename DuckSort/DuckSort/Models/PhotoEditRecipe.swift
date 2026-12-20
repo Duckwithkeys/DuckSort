@@ -179,6 +179,8 @@ enum SelectiveMaskKind: String, Codable, CaseIterable, Hashable, Sendable {
     case luminanceRange  = "luminanceRange"
     case peopleAll       = "peopleAll"
     case peopleFaces     = "peopleFaces"
+    case peoplePerson    = "peoplePerson"
+    case objectSelect    = "objectSelect"
 
     var displayName: String {
         switch self {
@@ -193,6 +195,8 @@ enum SelectiveMaskKind: String, Codable, CaseIterable, Hashable, Sendable {
         case .luminanceRange: return "Luminance Range"
         case .peopleAll:      return "All People"
         case .peopleFaces:    return "Faces"
+        case .peoplePerson:   return "Select Person"
+        case .objectSelect:   return "Select Object"
         }
     }
 
@@ -209,6 +213,8 @@ enum SelectiveMaskKind: String, Codable, CaseIterable, Hashable, Sendable {
         case .luminanceRange: return "Luminance Range"
         case .peopleAll:      return "All People"
         case .peopleFaces:    return "Faces"
+        case .peoplePerson:   return "Person"
+        case .objectSelect:   return "Object"
         }
     }
 
@@ -225,8 +231,93 @@ enum SelectiveMaskKind: String, Codable, CaseIterable, Hashable, Sendable {
         case .luminanceRange: return "sun.max.trianglebadge.exclamationmark"
         case .peopleAll:      return "person.2.fill"
         case .peopleFaces:    return "face.smiling.fill"
+        case .peoplePerson:   return "person.crop.circle"
+        case .objectSelect:   return "cursorarrow.rays"
         }
     }
+}
+
+enum WhiteBalancePreset: String, CaseIterable, Identifiable, Sendable {
+    case asShot      = "As Shot"
+    case daylight    = "Daylight"
+    case cloudy      = "Cloudy"
+    case shade       = "Shade"
+    case tungsten    = "Tungsten"
+    case fluorescent = "Fluorescent"
+    case flash       = "Flash"
+
+    var id: String { rawValue }
+
+    var temperatureAndTint: (temperature: Double, tint: Double) {
+        switch self {
+        case .asShot:      return (0, 0)
+        case .daylight:    return (8, 2)
+        case .cloudy:      return (24, 6)
+        case .shade:       return (38, 10)
+        case .tungsten:    return (-42, -6)
+        case .fluorescent: return (-12, 26)
+        case .flash:       return (14, 4)
+        }
+    }
+}
+
+enum MaskCombineOperation: String, Codable, CaseIterable, Identifiable, Sendable {
+    case add       = "add"
+    case subtract  = "subtract"
+    case intersect = "intersect"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .add:       return "Add"
+        case .subtract:  return "Subtract"
+        case .intersect: return "Intersect"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .add:       return "+"
+        case .subtract:  return "−"
+        case .intersect: return "∩"
+        }
+    }
+}
+
+struct CompositeSubMask: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var operation: MaskCombineOperation = .add
+    var kind: SelectiveMaskKind
+    var inverted: Bool = false
+    var brushStrokes: [BrushStroke] = []
+    var startPoint: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.85)
+    var endPoint: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.35)
+    var center: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5)
+    var radiusX: Double = 0.42
+    var radiusY: Double = 0.42
+    var targetHue: Double = 0.55
+    var colorRangeSoftness: Double = 35
+    var luminanceMin: Double = 0.55
+    var luminanceMax: Double = 1.0
+    var objectPoints: [NormalizedPoint] = []
+    var targetPersonName: String? = nil
+}
+
+struct RepairStroke: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var points: [NormalizedPoint]
+    var radius: Double = 0.04
+    var softness: Double = 0.65
+}
+
+struct CloneStroke: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var points: [NormalizedPoint]
+    var sourceOffset: NormalizedPoint
+    var radius: Double = 0.04
+    var softness: Double = 0.65
+    var opacity: Double = 1.0
 }
 
 // MARK: - Color Grading Sub-Structures
@@ -633,6 +724,11 @@ struct AdjustmentSet: Codable, Hashable, Sendable {
     var grainSize: Double = 50         // 0...200
     var grainIntensity: Double = 0     // 0...100
 
+    // Denoise (Luminance + Color)
+    var denoiseEnabled: Bool = false
+    var denoiseLuminance: Double = 0   // 0...100
+    var denoiseColor: Double = 0       // 0...100
+
     // Invert Colors
     var invertColors: Bool = false
 
@@ -718,6 +814,10 @@ struct AdjustmentSet: Codable, Hashable, Sendable {
         grainSize = try c.decodeIfPresent(Double.self, forKey: .grainSize) ?? 50
         grainIntensity = try c.decodeIfPresent(Double.self, forKey: .grainIntensity) ?? 0
 
+        denoiseEnabled = try c.decodeIfPresent(Bool.self, forKey: .denoiseEnabled) ?? false
+        denoiseLuminance = try c.decodeIfPresent(Double.self, forKey: .denoiseLuminance) ?? 0
+        denoiseColor = try c.decodeIfPresent(Double.self, forKey: .denoiseColor) ?? 0
+
         invertColors = try c.decodeIfPresent(Bool.self, forKey: .invertColors) ?? false
         intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 100
     }
@@ -745,10 +845,11 @@ struct AdjustmentSet: Codable, Hashable, Sendable {
         let vigClean = !vignetteEnabled || vignetteExposure == 0
         let shClean = !sharpenEnabled || sharpenIntensity == 0
         let grClean = !grainEnabled || grainIntensity == 0
+        let dnClean = !denoiseEnabled || (denoiseLuminance == 0 && denoiseColor == 0)
         return wbClean && basicClean && scClarityClean && hsClean && scClean &&
                cbClean && lvClean && cvClean && rcClean && fadeClean && bwClean &&
                monoClean && cmClean && lutClean && vigClean && shClean && grClean &&
-               !invertColors
+               dnClean && !invertColors
     }
 
     mutating func clampAll() {
@@ -801,6 +902,8 @@ struct AdjustmentSet: Codable, Hashable, Sendable {
 
         grainSize = EditSliderRange.clamp(grainSize, to: EditSliderRange.grainSize)
         grainIntensity = EditSliderRange.clamp(grainIntensity, to: EditSliderRange.unipolar)
+        denoiseLuminance = EditSliderRange.clamp(denoiseLuminance, to: EditSliderRange.unipolar)
+        denoiseColor = EditSliderRange.clamp(denoiseColor, to: EditSliderRange.unipolar)
         intensity = EditSliderRange.clamp(intensity, to: EditSliderRange.unipolar)
     }
 
@@ -840,8 +943,86 @@ struct SelectiveMaskLayer: Identifiable, Codable, Hashable, Sendable {
     // Manual brush mask strokes
     var brushStrokes: [BrushStroke] = []
 
+    // Specific person targeting (.peoplePerson) & click/box object points (.objectSelect)
+    var targetPersonName: String? = nil
+    var objectPoints: [NormalizedPoint] = []
+
+    // Composite sub-masks combined sequentially (Add / Subtract / Intersect)
+    var subMasks: [CompositeSubMask] = []
+
     // Full Photomator adjustment stack scoped to this layer
     var adjustments: AdjustmentSet = AdjustmentSet()
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        kind: SelectiveMaskKind,
+        isEnabled: Bool = true,
+        inverted: Bool = false,
+        opacity: Double = 100,
+        feather: Double = 50,
+        startPoint: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.85),
+        endPoint: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.35),
+        center: NormalizedPoint = NormalizedPoint(x: 0.5, y: 0.5),
+        radiusX: Double = 0.42,
+        radiusY: Double = 0.42,
+        targetHue: Double = 0.55,
+        colorRangeSoftness: Double = 35,
+        luminanceMin: Double = 0.55,
+        luminanceMax: Double = 1.0,
+        brushStrokes: [BrushStroke] = [],
+        targetPersonName: String? = nil,
+        objectPoints: [NormalizedPoint] = [],
+        subMasks: [CompositeSubMask] = [],
+        adjustments: AdjustmentSet = AdjustmentSet()
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.isEnabled = isEnabled
+        self.inverted = inverted
+        self.opacity = opacity
+        self.feather = feather
+        self.startPoint = startPoint
+        self.endPoint = endPoint
+        self.center = center
+        self.radiusX = radiusX
+        self.radiusY = radiusY
+        self.targetHue = targetHue
+        self.colorRangeSoftness = colorRangeSoftness
+        self.luminanceMin = luminanceMin
+        self.luminanceMax = luminanceMax
+        self.brushStrokes = brushStrokes
+        self.targetPersonName = targetPersonName
+        self.objectPoints = objectPoints
+        self.subMasks = subMasks
+        self.adjustments = adjustments
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Mask"
+        kind = try c.decodeIfPresent(SelectiveMaskKind.self, forKey: .kind) ?? .brush
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        inverted = try c.decodeIfPresent(Bool.self, forKey: .inverted) ?? false
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 100
+        feather = try c.decodeIfPresent(Double.self, forKey: .feather) ?? 50
+        startPoint = try c.decodeIfPresent(NormalizedPoint.self, forKey: .startPoint) ?? NormalizedPoint(x: 0.5, y: 0.85)
+        endPoint = try c.decodeIfPresent(NormalizedPoint.self, forKey: .endPoint) ?? NormalizedPoint(x: 0.5, y: 0.35)
+        center = try c.decodeIfPresent(NormalizedPoint.self, forKey: .center) ?? NormalizedPoint(x: 0.5, y: 0.5)
+        radiusX = try c.decodeIfPresent(Double.self, forKey: .radiusX) ?? 0.42
+        radiusY = try c.decodeIfPresent(Double.self, forKey: .radiusY) ?? 0.42
+        targetHue = try c.decodeIfPresent(Double.self, forKey: .targetHue) ?? 0.55
+        colorRangeSoftness = try c.decodeIfPresent(Double.self, forKey: .colorRangeSoftness) ?? 35
+        luminanceMin = try c.decodeIfPresent(Double.self, forKey: .luminanceMin) ?? 0.55
+        luminanceMax = try c.decodeIfPresent(Double.self, forKey: .luminanceMax) ?? 1.0
+        brushStrokes = try c.decodeIfPresent([BrushStroke].self, forKey: .brushStrokes) ?? []
+        targetPersonName = try c.decodeIfPresent(String.self, forKey: .targetPersonName)
+        objectPoints = try c.decodeIfPresent([NormalizedPoint].self, forKey: .objectPoints) ?? []
+        subMasks = try c.decodeIfPresent([CompositeSubMask].self, forKey: .subMasks) ?? []
+        adjustments = try c.decodeIfPresent(AdjustmentSet.self, forKey: .adjustments) ?? AdjustmentSet()
+    }
 
     static func makeDefault(kind: SelectiveMaskKind, inverted: Bool = false) -> SelectiveMaskLayer {
         switch kind {
@@ -901,6 +1082,10 @@ struct SelectiveMaskLayer: Identifiable, Codable, Hashable, Sendable {
             return SelectiveMaskLayer(name: "All People", kind: kind, inverted: inverted, feather: 15)
         case .peopleFaces:
             return SelectiveMaskLayer(name: "Faces", kind: kind, inverted: inverted, feather: 25)
+        case .peoplePerson:
+            return SelectiveMaskLayer(name: "Person", kind: kind, inverted: inverted, feather: 18)
+        case .objectSelect:
+            return SelectiveMaskLayer(name: "Object", kind: kind, inverted: inverted, feather: 15)
         }
     }
 }
@@ -931,7 +1116,12 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
     // Processing Toggles
     var smartDeband: Bool = false
     var hdrEnabled: Bool = false
+    var superResolutionEnabled: Bool = false
     var appliedPresetName: String? = nil
+
+    // Non-Destructive Retouching Strokes (applied before tone/color adjustments)
+    var repairStrokes: [RepairStroke] = []
+    var cloneStrokes: [CloneStroke] = []
 
     // Camera & Lens Correction
     var lensCorrectionEnabled: Bool = true
@@ -960,7 +1150,10 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
         perspectiveHorizontal = try c.decodeIfPresent(Double.self, forKey: .perspectiveHorizontal) ?? 0
         smartDeband = try c.decodeIfPresent(Bool.self, forKey: .smartDeband) ?? false
         hdrEnabled = try c.decodeIfPresent(Bool.self, forKey: .hdrEnabled) ?? false
+        superResolutionEnabled = try c.decodeIfPresent(Bool.self, forKey: .superResolutionEnabled) ?? false
         appliedPresetName = try c.decodeIfPresent(String.self, forKey: .appliedPresetName)
+        repairStrokes = try c.decodeIfPresent([RepairStroke].self, forKey: .repairStrokes) ?? []
+        cloneStrokes = try c.decodeIfPresent([CloneStroke].self, forKey: .cloneStrokes) ?? []
         lensCorrectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .lensCorrectionEnabled) ?? true
         lensVignetteCorrection = try c.decodeIfPresent(Double.self, forKey: .lensVignetteCorrection) ?? 100
         chromaticAberrationEnabled = try c.decodeIfPresent(Bool.self, forKey: .chromaticAberrationEnabled) ?? true
@@ -1072,7 +1265,8 @@ struct PhotoEditRecipe: Codable, Hashable, Sendable {
 
     var isIdentity: Bool {
         base.isIdentity && masks.isEmpty &&
-        !smartDeband && !hdrEnabled &&
+        repairStrokes.isEmpty && cloneStrokes.isEmpty &&
+        !smartDeband && !hdrEnabled && !superResolutionEnabled &&
         lensCorrectionEnabled && lensVignetteCorrection == 100 &&
         chromaticAberrationEnabled && lensDistortion == 0 &&
         cropRect.isFull && straightenAngle == 0 && (rotationQuarterTurns % 4 == 0) &&

@@ -20,6 +20,7 @@ struct PhotoSetCell: View, Equatable {
     var thumbnailPointSize: CGFloat = 200
     var aspectFit: Bool = false
     var isCompact: Bool = false
+    var editVersion: Int = 0
     let handleClick: (MouseClick) -> Void
     let openInViewer: () -> Void
     @State private var isHovered = false
@@ -30,7 +31,8 @@ struct PhotoSetCell: View, Equatable {
         lhs.isFocusedGridItem == rhs.isFocusedGridItem &&
         lhs.thumbnailPointSize == rhs.thumbnailPointSize &&
         lhs.aspectFit == rhs.aspectFit &&
-        lhs.isCompact == rhs.isCompact
+        lhs.isCompact == rhs.isCompact &&
+        lhs.editVersion == rhs.editVersion
     }
 
     enum MouseClick {
@@ -154,7 +156,10 @@ struct PhotoSetCell: View, Equatable {
         ThumbnailView(
             url: photoSet.preferredPreviewURL,
             size: CGSize(width: thumbnailPointSize, height: thumbnailPointSize),
-            contentMode: aspectFit ? .fit : .fill
+            contentMode: aspectFit ? .fit : .fill,
+            duckEditURL: photoSet.duckEditPath,
+            editMasterURL: photoSet.preferredEditMasterURL,
+            editVersion: editVersion
         )
         .frame(maxWidth: .infinity)
         .aspectRatio(1, contentMode: .fit)

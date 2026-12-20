@@ -383,6 +383,7 @@ struct PhotoGridView: View {
             isFocusedGridItem: isFocused,
             thumbnailPointSize: bucket,
             isCompact: itemWidth < 155,
+            editVersion: viewModel.persistedEditVersionByPhotoID[photoSet.id] ?? 0,
             handleClick: { click in
                 if let idx = viewModel.filteredPhotoSets.firstIndex(where: { $0.id == photoSet.id }) {
                     viewModel.focusedPhotoIndex = idx

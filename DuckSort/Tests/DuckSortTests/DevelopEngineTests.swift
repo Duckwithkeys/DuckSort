@@ -2035,4 +2035,325 @@ struct DevelopEngineTests {
         #expect(shortcuts.handle(try makeKeyEvent(36), firstResponder: nil))
         #expect(!vm.isLargeImageViewerOpen)
     }
+
+    @Test("CubeLUTParser parses 3D .cube LUTs and PhotoEditRenderer blends by lutIntensity")
+    func cubeLUTParserAndRenderer() async throws {
+        let dir = try makeTempDir("DuckSortCubeLUT")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 2x2x2 cube that swaps Red and Blue channels (R fastest, then G, then B)
+        let cubeText = """
+        # Swap Red and Blue 3D LUT
+        TITLE "SwapRB"
+        DOMAIN_MIN 0.0 0.0 0.0
+        DOMAIN_MAX 1.0 1.0 1.0
+        LUT_3D_SIZE 2
+        0.0 0.0 0.0
+        0.0 0.0 1.0
+        0.0 1.0 0.0
+        0.0 1.0 1.0
+        1.0 0.0 0.0
+        1.0 0.0 1.0
+        1.0 1.0 0.0
+        1.0 1.0 1.0
+        """
+        let lutURL = dir.appendingPathComponent("swap_rb.cube")
+        try cubeText.write(to: lutURL, atomically: true, encoding: .utf8)
+
+        let parsed = try #require(CubeLUTParser.parse(url: lutURL))
+        #expect(parsed.title == "SwapRB")
+        #expect(parsed.dimension == 2)
+        #expect(parsed.rgbaData.count == 2 * 2 * 2 * 4 * MemoryLayout<Float>.size)
+
+        let redImg = solidCI(0.9, 0.1, 0.1, width: 32, height: 32)
+        var r100 = PhotoEditRecipe()
+        r100.base.lutEnabled = true
+        r100.base.lutPath = lutURL.path
+        r100.base.lutIntensity = 100
+        let px100 = renderPixels(try #require(await PhotoEditRenderer.shared.renderCGImage(from: redImg, recipe: r100)))
+        #expect(avgChannel(px100, offset: 2) > avgChannel(px100, offset: 0) + 120)
+
+        var r50 = r100
+        r50.base.lutIntensity = 50
+        let px50 = renderPixels(try #require(await PhotoEditRenderer.shared.renderCGImage(from: redImg, recipe: r50)))
+        #expect(avgChannel(px50, offset: 0) > avgChannel(px100, offset: 0) + 40)
+        #expect(avgChannel(px50, offset: 2) < avgChannel(px100, offset: 2) - 40)
+    }
+
+    @Test("UserDevelopPresetStore persists, reloads, and deletes custom presets")
+    @MainActor
+    func userDevelopPresetStoreRoundTrip() throws {
+        let dir = try makeTempDir("DuckSortUserPresets")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let storeURL = dir.appendingPathComponent("develop-presets.json")
+
+        let store = UserDevelopPresetStore(storeURL: storeURL)
+        var adj = AdjustmentSet()
+        adj.exposure = 35
+        adj.contrast = 20
+        adj.vibrance = 15
+        store.savePreset(name: "Warm Sports", adjustments: adj)
+        #expect(store.presets.count == 1)
+
+        let reloaded = UserDevelopPresetStore(storeURL: storeURL)
+        #expect(reloaded.presets.count == 1)
+        #expect(reloaded.presets[0].name == "Warm Sports")
+        #expect(reloaded.presets[0].adjustments.exposure == 35)
+
+        let id = reloaded.presets[0].id
+        reloaded.deletePreset(id: id)
+        let afterDelete = UserDevelopPresetStore(storeURL: storeURL)
+        #expect(afterDelete.presets.isEmpty)
+    }
+
+    @Test("Develop Undo/Redo restores recipe changes in Adjust mode")
+    @MainActor
+    func developUndoRedoCoalescingAndRestore() async throws {
+        let dir = try makeTempDir("DuckSortDevUndo")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let jpgURL = dir.appendingPathComponent("IMG_U1.JPG")
+        try Data([0xFF, 0xD8]).write(to: jpgURL)
+
+        let photo = PhotoSet(baseName: "IMG_U1", mediaFiles: [jpgURL], editPath: nil)
+        let vm = PhotoLibraryViewModel()
+        vm.photoSets = [photo]
+        await Task.yield()
+        vm.focusedPhotoIndex = 0
+        vm.isLargeImageViewerOpen = true
+        vm.isInspectorOpen = true
+        vm.viewerInspectorTab = .adjust
+        vm.loadActiveEditRecipe(for: photo.id)
+
+        var r = vm.activeEditRecipe
+        r.exposure = 50
+        vm.updateActiveEditRecipe(r, for: photo.id)
+        #expect(vm.activeEditRecipe.exposure == 50)
+        #expect(vm.canUndo)
+
+        vm.undo()
+        #expect(vm.activeEditRecipe.exposure == 0)
+        #expect(vm.canRedo)
+
+        vm.redo()
+        #expect(vm.activeEditRecipe.exposure == 50)
+    }
+
+    @Test("Smart Deband, Denoise, Super Resolution (2x), Clipping Warnings, Repair, and Clone work")
+    func smartDebandDenoiseSuperResClippingAndRetouch() async throws {
+        let renderer = PhotoEditRenderer.shared
+
+        // High-frequency checkerboard for Denoise & Smart Deband
+        let w = 64, h = 64
+        var bytes = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let idx = (y * w + x) * 4
+                let n = ((x + y) % 2 == 0) ? 14 : -14
+                bytes[idx] = UInt8(128 + n)
+                bytes[idx + 1] = UInt8(128 - n)
+                bytes[idx + 2] = UInt8(128 + n)
+            }
+        }
+        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
+        let cgNoise = try #require(CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+        let noisyCI = CIImage(cgImage: cgNoise)
+        let basePx = renderPixels(try #require(await renderer.renderCGImage(from: noisyCI, recipe: .identity)))
+
+        var db = PhotoEditRecipe()
+        db.smartDeband = true
+        let dbPx = renderPixels(try #require(await renderer.renderCGImage(from: noisyCI, recipe: db)))
+        #expect(dbPx != basePx)
+
+        var dn = PhotoEditRecipe()
+        dn.base.denoiseEnabled = true
+        dn.base.denoiseLuminance = 85
+        dn.base.denoiseColor = 85
+        let dnPx = renderPixels(try #require(await renderer.renderCGImage(from: noisyCI, recipe: dn)))
+        #expect(dnPx != basePx)
+
+        // Super Resolution 2x
+        var sr = PhotoEditRecipe()
+        sr.superResolutionEnabled = true
+        let srCG = try #require(await renderer.renderCGImage(from: solidCI(0.5, 0.5, 0.5, width: 40, height: 30), recipe: sr))
+        #expect(srCG.width == 80)
+        #expect(srCG.height == 60)
+
+        // Clipping warnings (pure white -> red, pure black -> blue)
+        let bwSplit = splitLRCI(
+            left: CIColor(red: 0, green: 0, blue: 0),
+            right: CIColor(red: 1, green: 1, blue: 1),
+            width: 64,
+            height: 32
+        )
+        let clipCG = try #require(await renderer.renderCGImage(from: bwSplit, recipe: .identity, showClippingOverlay: true))
+        let clipPx = renderPixels(clipCG)
+        let leftPx = pixelRGBA(clipPx, width: clipCG.width, x: 10, y: 16)
+        let rightPx = pixelRGBA(clipPx, width: clipCG.width, x: 54, y: 16)
+        #expect(leftPx.2 > leftPx.0 + 100)  // blue shadow clipping
+        #expect(rightPx.0 > rightPx.2 + 100) // red highlight clipping
+
+        // Repair stroke smooths dark spot on bright canvas
+        let spotCI = splitLRCI(
+            left: CIColor(red: 0.9, green: 0.9, blue: 0.9),
+            right: CIColor(red: 0.1, green: 0.1, blue: 0.1),
+            width: 64,
+            height: 32
+        )
+        var rep = PhotoEditRecipe()
+        rep.repairStrokes = [RepairStroke(points: [NormalizedPoint(x: 0.5, y: 0.5)], radius: 0.18, softness: 0.5)]
+        let repCG = try #require(await renderer.renderCGImage(from: spotCI, recipe: rep))
+        let rawSpotCG = try #require(await renderer.renderCGImage(from: spotCI, recipe: .identity))
+        #expect(renderPixels(repCG) != renderPixels(rawSpotCG))
+
+        // Clone stroke copies red left side onto blue right side
+        let rbSplit = splitLRCI(
+            left: CIColor(red: 0.95, green: 0.1, blue: 0.1),
+            right: CIColor(red: 0.1, green: 0.1, blue: 0.95),
+            width: 64,
+            height: 32
+        )
+        var cl = PhotoEditRecipe()
+        cl.cloneStrokes = [CloneStroke(
+            points: [NormalizedPoint(x: 0.78, y: 0.5)],
+            sourceOffset: NormalizedPoint(x: -0.55, y: 0),
+            radius: 0.18,
+            softness: 0.3,
+            opacity: 1.0
+        )]
+        let clCG = try #require(await renderer.renderCGImage(from: rbSplit, recipe: cl))
+        let clPx = pixelRGBA(renderPixels(clCG), width: clCG.width, x: 50, y: 16)
+        #expect(clPx.0 > clPx.2 + 100)
+    }
+
+    @Test("Composite sub-masks algebra and full v3 recipe JSON round-trip")
+    func compositeSubMasksAndSpecificPersonAndObjectSerialization() async throws {
+        let gray = solidCI(0.5, 0.5, 0.5, width: 80, height: 40)
+        var layer = SelectiveMaskLayer.makeDefault(kind: .linearGradient)
+        layer.startPoint = NormalizedPoint(x: 0.0, y: 0.5)
+        layer.endPoint = NormalizedPoint(x: 1.0, y: 0.5)
+        layer.adjustments.exposure = 100
+        layer.subMasks = [
+            CompositeSubMask(
+                operation: .subtract,
+                kind: .radialGradient,
+                center: NormalizedPoint(x: 0.2, y: 0.5),
+                radiusX: 0.22,
+                radiusY: 0.45
+            )
+        ]
+
+        var recipe = PhotoEditRecipe()
+        recipe.masks = [layer]
+        recipe.base.denoiseEnabled = true
+        recipe.base.denoiseLuminance = 35
+        recipe.base.denoiseColor = 40
+        recipe.superResolutionEnabled = true
+        recipe.repairStrokes = [RepairStroke(points: [NormalizedPoint(x: 0.3, y: 0.4)], radius: 0.05, softness: 0.6)]
+        recipe.cloneStrokes = [CloneStroke(points: [NormalizedPoint(x: 0.6, y: 0.5)], sourceOffset: NormalizedPoint(x: -0.2, y: 0.1), radius: 0.05, softness: 0.5, opacity: 0.9)]
+
+        let cg = try #require(await PhotoEditRenderer.shared.renderCGImage(from: gray, recipe: recipe))
+        #expect(cg.width == 160) // 2x super resolution
+
+        let data = try JSONEncoder().encode(recipe)
+        let decoded = try JSONDecoder().decode(PhotoEditRecipe.self, from: data)
+        #expect(decoded.masks.count == 1)
+        #expect(decoded.masks[0].subMasks.count == 1)
+        #expect(decoded.masks[0].subMasks[0].operation == .subtract)
+        #expect(decoded.base.denoiseEnabled)
+        #expect(decoded.base.denoiseLuminance == 35)
+        #expect(decoded.repairStrokes.count == 1)
+        #expect(decoded.cloneStrokes.count == 1)
+        #expect(decoded.superResolutionEnabled)
+
+        // Sub-mask subtract actually reduces brightness at the subtracted region
+        var noSub = recipe
+        noSub.superResolutionEnabled = false
+        noSub.masks[0].subMasks = []
+        var withSub = noSub
+        withSub.masks[0].subMasks = layer.subMasks
+        let noSubPx = renderPixels(try #require(await PhotoEditRenderer.shared.renderCGImage(from: gray, recipe: noSub)))
+        let withSubPx = renderPixels(try #require(await PhotoEditRenderer.shared.renderCGImage(from: gray, recipe: withSub)))
+        let lumaNoSub = pixelRGBA(noSubPx, width: 80, x: 16, y: 20).0
+        let lumaWithSub = pixelRGBA(withSubPx, width: 80, x: 16, y: 20).0
+        #expect(lumaNoSub > lumaWithSub + 20)
+    }
+
+    @Test("White Balance presets and Selective Color hue classification")
+    func whiteBalancePresetsAndSelectiveColorEyedropper() {
+        #expect(WhiteBalancePreset.asShot.temperatureAndTint == (0, 0))
+        #expect(WhiteBalancePreset.tungsten.temperatureAndTint.temperature < -20)
+        #expect(WhiteBalancePreset.shade.temperatureAndTint.temperature > 20)
+        #expect(PhotoEditRenderer.classifySelectiveColorBand(r: 1, g: 0, b: 0) == .red)
+        #expect(PhotoEditRenderer.classifySelectiveColorBand(r: 0, g: 1, b: 0) == .green)
+        #expect(PhotoEditRenderer.classifySelectiveColorBand(r: 0, g: 0, b: 1) == .blue)
+        #expect(PhotoEditRenderer.classifySelectiveColorBand(r: 1, g: 1, b: 0) == .yellow)
+        #expect(PhotoEditRenderer.classifySelectiveColorBand(r: 0, g: 1, b: 1) == .cyan)
+        #expect(PhotoEditRenderer.classifySelectiveColorBand(r: 1, g: 0, b: 1) == .magenta)
+    }
+
+    @Test("Batch Auto Enhance writes .duckedit sidecars for all selected photos")
+    @MainActor
+    func batchAutoEnhanceSelectedPhotos() async throws {
+        let dir = try makeTempDir("DuckSortBatchML")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ctx = CIContext()
+        func writePNG(_ name: String, color: CIColor) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            let ci = solidCI(color.red, color.green, color.blue, width: 48, height: 32)
+            let cg = try #require(ctx.createCGImage(ci, from: ci.extent))
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, cg, nil)
+            #expect(CGImageDestinationFinalize(dest))
+            return url
+        }
+
+        let u1 = try writePNG("A.png", color: CIColor(red: 0.15, green: 0.15, blue: 0.15))
+        let u2 = try writePNG("B.png", color: CIColor(red: 0.90, green: 0.90, blue: 0.90))
+        let p1 = PhotoSet(baseName: "A", mediaFiles: [u1], editPath: nil)
+        let p2 = PhotoSet(baseName: "B", mediaFiles: [u2], editPath: nil)
+
+        let vm = PhotoLibraryViewModel()
+        vm.photoSets = [p1, p2]
+        await Task.yield()
+        vm.replaceSelection(with: [p1.id, p2.id])
+        vm.autoEnhanceSelectedPhotos()
+
+        for _ in 0..<50 {
+            if !vm.isAutoEnhancing { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(!vm.isAutoEnhancing)
+        #expect(EditSidecarStore.exists(for: vm.photoSets[0]))
+        #expect(EditSidecarStore.exists(for: vm.photoSets[1]))
+    }
+
+    @Test("DevelopModelStore reports built-in fallback and discovers installed .mlmodelc packages")
+    func developModelStoreDiscoveryAndHash() throws {
+        let dir = try makeTempDir("DuckSortModelStore")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = DevelopModelStore(rootDirectory: dir)
+        #expect(store.status(for: .birefnetSubject) == .builtInFallback)
+        #expect(store.installedModels.isEmpty)
+
+        let modelDir = dir.appendingPathComponent(DevelopModelKind.birefnetSubject.packageFileName, isDirectory: true)
+        try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+        #expect(store.installedModels == [.birefnetSubject])
+        if case .installed(let foundURL) = store.status(for: .birefnetSubject) {
+            #expect(foundURL.lastPathComponent == "birefnet-subject.mlmodelc")
+        } else {
+            Issue.record("Expected .installed status for birefnet-subject.mlmodelc")
+        }
+
+        let probe = dir.appendingPathComponent("probe.bin")
+        try Data("ducksort".utf8).write(to: probe)
+        let hex = try DevelopModelStore.sha256Hex(of: probe)
+        #expect(hex.count == 64)
+    }
 }

@@ -548,6 +548,89 @@ actor PhotoEditRenderer {
         return CIColorKernel(source: source)
     }()
 
+    private static let smartDebandKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 smartDeband(__sample orig, __sample blurred) {
+            vec3 c = clamp(orig.rgb, 0.0, 1.0);
+            vec3 b = clamp(blurred.rgb, 0.0, 1.0);
+            vec3 diff = abs(c - b);
+            float maxDiff = max(diff.r, max(diff.g, diff.b));
+            // Smooth only subtle gradient bands (< ~0.04) so edges stay razor sharp.
+            float weight = smoothstep(0.045, 0.004, maxDiff);
+            vec2 p = destCoord();
+            float dither = (fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.0035;
+            vec3 outC = mix(c, b, weight * 0.85) + vec3(dither * weight);
+            return vec4(clamp(outC, 0.0, 1.0), orig.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let chromaDenoiseKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 chromaDenoise(__sample orig, __sample blurred, float strength) {
+            vec3 c = clamp(orig.rgb, 0.0, 1.0);
+            vec3 b = clamp(blurred.rgb, 0.0, 1.0);
+            float yOrig = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            float yBlur = dot(b, vec3(0.2126, 0.7152, 0.0722));
+            vec3 chromaOrig = c - vec3(yOrig);
+            vec3 chromaBlur = b - vec3(yBlur);
+            vec3 mixedChroma = mix(chromaOrig, chromaBlur, clamp(strength, 0.0, 1.0));
+            return vec4(clamp(vec3(yOrig) + mixedChroma, 0.0, 1.0), orig.a);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let clippingOverlayKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 clippingOverlay(__sample s) {
+            vec3 c = clamp(s.rgb, 0.0, 1.0);
+            float hi = max(c.r, max(c.g, c.b));
+            float lo = min(c.r, min(c.g, c.b));
+            if (hi >= 0.995) {
+                return vec4(1.0, 0.14, 0.12, s.a);
+            }
+            if (lo <= 0.005) {
+                return vec4(0.14, 0.45, 1.0, s.a);
+            }
+            return s;
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let maskCombineKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 combineMask(__sample a, __sample b, float mode) {
+            float va = clamp(a.r, 0.0, 1.0);
+            float vb = clamp(b.r, 0.0, 1.0);
+            float outV = va;
+            if (mode < 0.5) {
+                outV = max(va, vb);
+            } else if (mode < 1.5) {
+                outV = clamp(va - vb, 0.0, 1.0);
+            } else {
+                outV = min(va, vb);
+            }
+            return vec4(outV, outV, outV, 1.0);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
+    private static let colorSimilaritySeedKernel: CIColorKernel? = {
+        let source = """
+        kernel vec4 colorSimMask(__sample s, vec3 seed, float tol) {
+            vec3 d = s.rgb - seed;
+            float dist = sqrt(dot(d, d));
+            float m = 1.0 - smoothstep(tol * 0.45, tol, dist);
+            return vec4(m, m, m, 1.0);
+        }
+        """
+        return CIColorKernel(source: source)
+    }()
+
     private static let grainKernel: CIColorKernel? = {
         let source = """
         kernel vec4 applyGrain(__sample s, __sample noise, float amount) {
@@ -724,7 +807,9 @@ actor PhotoEditRenderer {
         sourceURL: URL,
         recipe: PhotoEditRecipe,
         maxDimension: CGFloat = 1800,
-        skipCropRect: Bool = false
+        skipCropRect: Bool = false,
+        showClippingOverlay: Bool = false,
+        personRegions: [String: [CGRect]] = [:]
     ) -> CGImage? {
         let clamped = recipe.clamped()
         guard let base = cachedBaseImage(
@@ -737,8 +822,17 @@ actor PhotoEditRenderer {
         ) else {
             return nil
         }
-        let masks = resolveMasks(for: base, sourceURL: sourceURL, layers: clamped.masks, cacheKeyPrefix: "prev-\(Int(maxDimension))")
-        let output = apply(clamped, to: base, masks: masks, skipCropRect: skipCropRect)
+        let masks = resolveMasks(
+            for: base,
+            sourceURL: sourceURL,
+            layers: clamped.masks,
+            cacheKeyPrefix: "prev-\(Int(maxDimension))",
+            personRegions: personRegions
+        )
+        var output = apply(clamped, to: base, masks: masks, skipCropRect: skipCropRect, isPreview: true, maxPreviewDim: maxDimension)
+        if showClippingOverlay {
+            output = applyClippingOverlay(to: output)
+        }
         let extent = output.extent.integral
         guard extent.width > 0, extent.height > 0 else { return nil }
         return ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: outputColorSpace)
@@ -747,11 +841,22 @@ actor PhotoEditRenderer {
     func renderCGImage(
         from input: CIImage,
         recipe: PhotoEditRecipe,
-        sourceURL: URL? = nil
+        sourceURL: URL? = nil,
+        showClippingOverlay: Bool = false,
+        personRegions: [String: [CGRect]] = [:]
     ) -> CGImage? {
         let clamped = recipe.clamped()
-        let masks = resolveMasks(for: input, sourceURL: sourceURL, layers: clamped.masks, cacheKeyPrefix: "direct")
-        let output = apply(clamped, to: input, masks: masks)
+        let masks = resolveMasks(
+            for: input,
+            sourceURL: sourceURL,
+            layers: clamped.masks,
+            cacheKeyPrefix: "direct",
+            personRegions: personRegions
+        )
+        var output = apply(clamped, to: input, masks: masks, isPreview: false, maxPreviewDim: nil)
+        if showClippingOverlay {
+            output = applyClippingOverlay(to: output)
+        }
         let extent = output.extent.integral
         guard extent.width > 0, extent.height > 0 else { return nil }
         return ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: outputColorSpace)
@@ -921,11 +1026,19 @@ actor PhotoEditRenderer {
             throw PhotoEditRenderError.unreadableSource(sourceURL.lastPathComponent)
         }
         let masks = resolveMasks(for: base, sourceURL: sourceURL, layers: clamped.masks, cacheKeyPrefix: "export")
-        let output = apply(clamped, to: base, masks: masks)
+        let output = apply(clamped, to: base, masks: masks, isPreview: false, maxPreviewDim: nil)
         let extent = output.extent.integral
-        let pixelFormat: CIFormat = (format == .tiff) ? .RGBA16 : .RGBA8
+        let exportColorSpace: CGColorSpace
+        let pixelFormat: CIFormat
+        if clamped.hdrEnabled && (format == .heic || format == .heif || format == .tiff) {
+            exportColorSpace = CGColorSpace(name: CGColorSpace.extendedDisplayP3) ?? outputColorSpace
+            pixelFormat = .RGBAh
+        } else {
+            exportColorSpace = outputColorSpace
+            pixelFormat = (format == .tiff) ? .RGBA16 : .RGBA8
+        }
         guard extent.width > 0, extent.height > 0,
-              let cgImage = ciContext.createCGImage(output, from: extent, format: pixelFormat, colorSpace: outputColorSpace) else {
+              let cgImage = ciContext.createCGImage(output, from: extent, format: pixelFormat, colorSpace: exportColorSpace) else {
             throw PhotoEditRenderError.renderFailed(sourceURL.lastPathComponent)
         }
 
@@ -1016,6 +1129,88 @@ actor PhotoEditRenderer {
         let temp = EditSliderRange.clamp(((b - r) / mean) * 110.0, to: EditSliderRange.bipolar).rounded()
         let tint = EditSliderRange.clamp(((g - (r + b) * 0.5) / mean) * 110.0, to: EditSliderRange.bipolar).rounded()
         return (temp, tint)
+    }
+
+    func sampleSelectiveColorBand(sourceURL: URL, at point: NormalizedPoint) -> SelectiveColorBand? {
+        guard let base = cachedBaseImage(for: sourceURL, maxDimension: 512, hdrEnabled: false) else { return nil }
+        let ext = base.extent
+        let pxX = ext.minX + point.x * ext.width
+        let pxY = ext.minY + (1.0 - point.y) * ext.height
+        let sampleRect = CGRect(x: pxX - 3, y: pxY - 3, width: 6, height: 6).intersection(ext)
+        guard !sampleRect.isEmpty else { return nil }
+        var px = [UInt8](repeating: 0, count: 4)
+        let avg = base.cropped(to: sampleRect).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: sampleRect)])
+        ciContext.render(avg, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: outputColorSpace)
+        return Self.classifySelectiveColorBand(
+            r: Double(px[0]) / 255.0,
+            g: Double(px[1]) / 255.0,
+            b: Double(px[2]) / 255.0
+        )
+    }
+
+    nonisolated static func classifySelectiveColorBand(r: Double, g: Double, b: Double) -> SelectiveColorBand {
+        let cmax = max(r, max(g, b))
+        let cmin = min(r, min(g, b))
+        let delta = cmax - cmin
+        guard delta > 0.001 else { return .red }
+        var hue: Double = 0
+        if cmax == r {
+            hue = 60.0 * (((g - b) / delta).truncatingRemainder(dividingBy: 6.0))
+        } else if cmax == g {
+            hue = 60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            hue = 60.0 * (((r - g) / delta) + 4.0)
+        }
+        if hue < 0 { hue += 360.0 }
+        switch hue {
+        case 0..<22, 338...360: return .red
+        case 22..<48:           return .orange
+        case 48..<72:           return .yellow
+        case 72..<162:          return .green
+        case 162..<202:         return .cyan
+        case 202..<258:         return .blue
+        case 258..<295:         return .purple
+        default:                return .magenta
+        }
+    }
+
+    func autoComposeCrop(sourceURL: URL) -> NormalizedRect {
+        guard let base = cachedBaseImage(for: sourceURL, maxDimension: 1024, hdrEnabled: false),
+              let cg = ciContext.createCGImage(base, from: base.extent) else {
+            return .full
+        }
+        let salReq = VNGenerateAttentionBasedSaliencyImageRequest()
+        let faceReq = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+        do {
+            try handler.perform([salReq, faceReq])
+            var unionBox: CGRect? = nil
+            if let salObs = salReq.results?.first?.salientObjects {
+                for obj in salObs {
+                    unionBox = unionBox.map { $0.union(obj.boundingBox) } ?? obj.boundingBox
+                }
+            }
+            if let faces = faceReq.results {
+                for face in faces {
+                    unionBox = unionBox.map { $0.union(face.boundingBox) } ?? face.boundingBox
+                }
+            }
+            guard let box = unionBox, box.width > 0.05, box.height > 0.05 else {
+                return .full
+            }
+            // Convert Vision bottom-left origin to top-left NormalizedRect with generous headroom.
+            let padX = max(0.08, box.width * 0.25)
+            let padY = max(0.08, box.height * 0.25)
+            let x = max(0.0, Double(box.minX - padX))
+            let topY = max(0.0, Double(1.0 - box.maxY - padY * 0.9))
+            let w = min(1.0 - x, Double(box.width + padX * 2))
+            let h = min(1.0 - topY, Double(box.height + padY * 2))
+            var rect = NormalizedRect(x: x, y: topY, width: w, height: h)
+            rect.clampToUnit()
+            return (rect.width > 0.96 && rect.height > 0.96) ? .full : rect
+        } catch {
+            return .full
+        }
     }
 
     func autoStraighten(sourceURL: URL) -> Double {
@@ -1191,13 +1386,26 @@ actor PhotoEditRenderer {
         _ recipe: PhotoEditRecipe,
         to input: CIImage,
         masks: [UUID: CIImage],
-        skipCropRect: Bool = false
+        skipCropRect: Bool = false,
+        isPreview: Bool = false,
+        maxPreviewDim: CGFloat? = nil
     ) -> CIImage {
-        var img = applyAdjustmentSet(recipe.base, to: input)
+        var img = input
+
+        // 0. Non-destructive Repair & Clone retouching before global tone/color grading
+        if !recipe.repairStrokes.isEmpty || !recipe.cloneStrokes.isEmpty {
+            img = applyRetouchStrokes(
+                repair: recipe.repairStrokes,
+                clone: recipe.cloneStrokes,
+                to: img
+            )
+        }
+
+        img = applyAdjustmentSet(recipe.base, to: img)
 
         for layer in recipe.masks where layer.isEnabled && !layer.adjustments.isIdentity && layer.opacity > 0 {
             let adjusted = applyAdjustmentSet(layer.adjustments, to: img)
-            if layer.kind == .adjustments && !layer.inverted && layer.opacity >= 100 {
+            if layer.kind == .adjustments && !layer.inverted && layer.opacity >= 100 && layer.subMasks.isEmpty {
                 img = adjusted
                 continue
             }
@@ -1218,8 +1426,107 @@ actor PhotoEditRenderer {
             if let out = blend.outputImage { img = out }
         }
 
+        // Smart Deband (edge-preserving gradient smoothing + dither in perceptual sRGB)
+        if recipe.smartDeband, let kernel = Self.smartDebandKernel {
+            let srgb = img.applyingFilter("CILinearToSRGBToneCurve")
+            let blur = CIFilter.gaussianBlur()
+            blur.inputImage = srgb.clampedToExtent()
+            blur.radius = 6.0
+            if let bOut = blur.outputImage?.cropped(to: srgb.extent),
+               let debanded = kernel.apply(extent: srgb.extent, arguments: [srgb, bOut]) {
+                img = debanded.applyingFilter("CISRGBToneCurveToLinear")
+            }
+        }
+
         img = applyGeometry(recipe, to: img, skipCropRect: skipCropRect)
+
+        // Super Resolution 2× (true 2× on export; capped crisp detail enhancement on preview)
+        if recipe.superResolutionEnabled {
+            let ext = img.extent
+            let maxSide = max(ext.width, ext.height)
+            let targetScale: CGFloat
+            if isPreview, let cap = maxPreviewDim, maxSide > 0 {
+                targetScale = min(2.0, max(1.0, (cap * 1.15) / maxSide))
+            } else {
+                targetScale = 2.0
+            }
+            let lanczos = CIFilter.lanczosScaleTransform()
+            lanczos.inputImage = img
+            lanczos.scale = Float(targetScale)
+            lanczos.aspectRatio = 1.0
+            if let up = lanczos.outputImage {
+                let sh = CIFilter.sharpenLuminance()
+                sh.inputImage = up
+                sh.sharpness = 0.35
+                sh.radius = 1.2
+                img = sh.outputImage ?? up
+            }
+        }
+
         return img
+    }
+
+    private func applyClippingOverlay(to linearImage: CIImage) -> CIImage {
+        guard let kernel = Self.clippingOverlayKernel else { return linearImage }
+        let srgb = linearImage.applyingFilter("CILinearToSRGBToneCurve")
+        guard let flagged = kernel.apply(extent: srgb.extent, arguments: [srgb]) else { return linearImage }
+        return flagged.applyingFilter("CISRGBToneCurveToLinear")
+    }
+
+    private func applyRetouchStrokes(
+        repair: [RepairStroke],
+        clone: [CloneStroke],
+        to image: CIImage
+    ) -> CIImage {
+        let extent = image.extent
+        var current = image
+
+        // 1. Repair strokes: fill from blurred surrounding neighborhood inside stroke matte.
+        if !repair.isEmpty {
+            let brushEquivalent = repair.map {
+                BrushStroke(points: $0.points, radius: $0.radius, softness: $0.softness, isErase: false)
+            }
+            let matte = rasterizeBrushStrokes(brushEquivalent, extent: extent)
+            let avgRadius = Float(max(8.0, min(60.0, (repair.map(\.radius).reduce(0, +) / Double(repair.count)) * Double(min(extent.width, extent.height)) * 0.85)))
+            let blur = CIFilter.gaussianBlur()
+            blur.inputImage = current.clampedToExtent()
+            blur.radius = avgRadius
+            if let patch = blur.outputImage?.cropped(to: extent) {
+                let blend = CIFilter.blendWithMask()
+                blend.inputImage = patch
+                blend.backgroundImage = current
+                blend.maskImage = matte
+                if let out = blend.outputImage { current = out }
+            }
+        }
+
+        // 2. Clone strokes: copy offset source pixels through feathered stroke mask scaled by opacity.
+        for stroke in clone {
+            let matteBase = rasterizeBrushStrokes(
+                [BrushStroke(points: stroke.points, radius: stroke.radius, softness: stroke.softness, isErase: false)],
+                extent: extent
+            )
+            let op = CGFloat(min(max(stroke.opacity, 0.0), 1.0))
+            let matte = op < 0.999 ? matteBase.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: op, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: op, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: op, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+            ]) : matteBase
+            let dx = CGFloat(-stroke.sourceOffset.x) * extent.width
+            // Normalized coords use y-down; CoreImage uses y-up.
+            let dy = CGFloat(stroke.sourceOffset.y) * extent.height
+            let shifted = current.clampedToExtent()
+                .transformed(by: CGAffineTransform(translationX: dx, y: dy))
+                .cropped(to: extent)
+            let blend = CIFilter.blendWithMask()
+            blend.inputImage = shifted
+            blend.backgroundImage = current
+            blend.maskImage = matte
+            if let out = blend.outputImage { current = out }
+        }
+
+        return current
     }
 
     func applyAdjustmentSet(_ adj: AdjustmentSet, to input: CIImage) -> CIImage {
@@ -1275,7 +1582,9 @@ actor PhotoEditRenderer {
             adj.invertColors ||
             (adj.sharpenEnabled && adj.sharpenIntensity > 0) ||
             (adj.vignetteEnabled && adj.vignetteExposure != 0) ||
-            (adj.grainEnabled && adj.grainIntensity > 0)
+            (adj.grainEnabled && adj.grainIntensity > 0) ||
+            (adj.denoiseEnabled && (adj.denoiseLuminance > 0 || adj.denoiseColor > 0)) ||
+            (adj.lutEnabled && adj.lutPath != nil)
 
         guard needsPerceptualStage else {
             if adj.intensity < 100 {
@@ -1618,6 +1927,47 @@ actor PhotoEditRenderer {
             }
         }
 
+        // 18.5. Denoise (Luminance + Color)
+        if adj.denoiseEnabled && (adj.denoiseLuminance > 0 || adj.denoiseColor > 0) {
+            if adj.denoiseLuminance > 0 {
+                let nr = CIFilter.noiseReduction()
+                nr.inputImage = img
+                nr.noiseLevel = Float((adj.denoiseLuminance / 100.0) * 0.08)
+                nr.sharpness = Float(max(0.15, 0.55 - (adj.denoiseLuminance / 100.0) * 0.35))
+                if let out = nr.outputImage?.cropped(to: img.extent) { img = out }
+            }
+            if adj.denoiseColor > 0, let kernel = Self.chromaDenoiseKernel {
+                let blur = CIFilter.gaussianBlur()
+                blur.inputImage = img.clampedToExtent()
+                blur.radius = Float(1.5 + (adj.denoiseColor / 100.0) * 4.5)
+                if let bOut = blur.outputImage?.cropped(to: img.extent),
+                   let out = kernel.apply(extent: img.extent, arguments: [img, bOut, Float(adj.denoiseColor / 100.0)]) {
+                    img = out
+                }
+            }
+        }
+
+        // 18.8. 3D .cube LUT (applied in perceptual sRGB, blended by lutIntensity)
+        if adj.lutEnabled, let path = adj.lutPath, let lut = CubeLUTParser.cached(path: path),
+           let cube = CIFilter(name: "CIColorCubeWithColorSpace") {
+            let srgbCS = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            cube.setValue(img, forKey: kCIInputImageKey)
+            cube.setValue(lut.dimension, forKey: "inputCubeDimension")
+            cube.setValue(lut.rgbaData, forKey: "inputCubeData")
+            cube.setValue(srgbCS, forKey: "inputColorSpace")
+            if let lutOut = cube.outputImage?.cropped(to: img.extent) {
+                if adj.lutIntensity < 100 {
+                    let mix = CIFilter.dissolveTransition()
+                    mix.inputImage = img
+                    mix.targetImage = lutOut
+                    mix.time = Float(adj.lutIntensity / 100.0)
+                    if let blended = mix.outputImage { img = blended }
+                } else {
+                    img = lutOut
+                }
+            }
+        }
+
         // 19. Blend by overall Layer Intensity (0...100%) in perceptual sRGB
         if adj.intensity < 100 {
             let mix = CIFilter.dissolveTransition()
@@ -1831,11 +2181,12 @@ actor PhotoEditRenderer {
         for image: CIImage,
         sourceURL: URL?,
         layers: [SelectiveMaskLayer],
-        cacheKeyPrefix: String
+        cacheKeyPrefix: String,
+        personRegions: [String: [CGRect]] = [:]
     ) -> [UUID: CIImage] {
         var result: [UUID: CIImage] = [:]
         for layer in layers where layer.isEnabled && !layer.adjustments.isIdentity && layer.opacity > 0 {
-            if let matte = buildFinalMatte(for: image, sourceURL: sourceURL, layer: layer, cacheKeyPrefix: cacheKeyPrefix) {
+            if let matte = buildFinalMatte(for: image, sourceURL: sourceURL, layer: layer, cacheKeyPrefix: cacheKeyPrefix, personRegions: personRegions) {
                 result[layer.id] = matte
             }
         }
@@ -1846,12 +2197,54 @@ actor PhotoEditRenderer {
         for image: CIImage,
         sourceURL: URL?,
         layer: SelectiveMaskLayer,
-        cacheKeyPrefix: String
+        cacheKeyPrefix: String,
+        personRegions: [String: [CGRect]] = [:]
     ) -> CIImage? {
         let extent = image.extent
-        guard var matte = generateMask(for: image, sourceURL: sourceURL, layer: layer, cacheKeyPrefix: cacheKeyPrefix) else {
+        guard var matte = generateMask(for: image, sourceURL: sourceURL, layer: layer, cacheKeyPrefix: cacheKeyPrefix, personRegions: personRegions) else {
             return nil
         }
+
+        // Fold composite sub-masks sequentially (Add / Subtract / Intersect)
+        for sub in layer.subMasks {
+            let subLayer = SelectiveMaskLayer(
+                name: sub.kind.shortName,
+                kind: sub.kind,
+                inverted: sub.inverted,
+                feather: layer.feather,
+                startPoint: sub.startPoint,
+                endPoint: sub.endPoint,
+                center: sub.center,
+                radiusX: sub.radiusX,
+                radiusY: sub.radiusY,
+                targetHue: sub.targetHue,
+                colorRangeSoftness: sub.colorRangeSoftness,
+                luminanceMin: sub.luminanceMin,
+                luminanceMax: sub.luminanceMax,
+                brushStrokes: sub.brushStrokes,
+                targetPersonName: sub.targetPersonName,
+                objectPoints: sub.objectPoints
+            )
+            guard var subMatte = generateMask(for: image, sourceURL: sourceURL, layer: subLayer, cacheKeyPrefix: cacheKeyPrefix, personRegions: personRegions) else {
+                continue
+            }
+            if sub.inverted {
+                let inv = CIFilter.colorInvert()
+                inv.inputImage = subMatte
+                if let out = inv.outputImage { subMatte = out }
+            }
+            let modeVal: Float
+            switch sub.operation {
+            case .add:       modeVal = 0
+            case .subtract:  modeVal = 1
+            case .intersect: modeVal = 2
+            }
+            if let kernel = Self.maskCombineKernel,
+               let combined = kernel.apply(extent: extent, arguments: [matte, subMatte, modeVal]) {
+                matte = combined
+            }
+        }
+
         if layer.inverted {
             let inv = CIFilter.colorInvert()
             inv.inputImage = matte
@@ -1871,7 +2264,8 @@ actor PhotoEditRenderer {
         for image: CIImage,
         sourceURL: URL?,
         layer: SelectiveMaskLayer,
-        cacheKeyPrefix: String
+        cacheKeyPrefix: String,
+        personRegions: [String: [CGRect]] = [:]
     ) -> CIImage? {
         let extent = image.extent
         switch layer.kind {
@@ -1966,7 +2360,101 @@ actor PhotoEditRenderer {
             guard let mask = generateFacesMask(for: image, extent: extent) else { return nil }
             if let key = cacheKey { storeVisionMask(mask, forKey: key) }
             return mask
+
+        case .peoplePerson:
+            let targetName = layer.targetPersonName ?? ""
+            guard let personSeg = generatePersonMask(for: image, extent: extent) else {
+                return generateFacesMask(for: image, extent: extent)
+            }
+            guard let boxes = personRegions[targetName], !boxes.isEmpty else {
+                return personSeg
+            }
+            let ovalMask = rasterizeExpandedPersonRegions(boxes, extent: extent)
+            let mult = CIFilter.multiplyCompositing()
+            mult.inputImage = personSeg
+            mult.backgroundImage = ovalMask
+            return mult.outputImage?.cropped(to: extent) ?? personSeg
+
+        case .objectSelect:
+            return generateObjectSelectMask(for: image, extent: extent, points: layer.objectPoints)
         }
+    }
+
+    private func rasterizeExpandedPersonRegions(_ regions: [CGRect], extent: CGRect) -> CIImage {
+        let w = max(1, Int(extent.width))
+        let h = max(1, Int(extent.height))
+        let cs = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+            space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return CIImage(color: .white).cropped(to: extent)
+        }
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setFillColor(gray: 1, alpha: 1)
+        for box in regions {
+            // Expect top-left normalized face boxes; expand down to cover shoulders/torso.
+            let cx = box.midX * CGFloat(w)
+            let cy = (1.0 - (box.midY + box.height * 0.9)) * CGFloat(h)
+            let rx = max(CGFloat(w) * 0.14, box.width * CGFloat(w) * 2.1)
+            let ry = max(CGFloat(h) * 0.28, box.height * CGFloat(h) * 3.4)
+            ctx.fillEllipse(in: CGRect(x: cx - rx * 0.5, y: cy - ry * 0.5, width: rx, height: ry))
+        }
+        guard let cg = ctx.makeImage() else { return CIImage(color: .white).cropped(to: extent) }
+        return CIImage(cgImage: cg)
+    }
+
+    private func generateObjectSelectMask(for image: CIImage, extent: CGRect, points: [NormalizedPoint]) -> CIImage? {
+        guard !points.isEmpty else {
+            return CIImage(color: .black).cropped(to: extent)
+        }
+        if let cg = ciContext.createCGImage(image, from: extent) {
+            if #available(macOS 14.0, *) {
+                let req = VNGenerateForegroundInstanceMaskRequest()
+                let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                if (try? handler.perform([req])) != nil,
+                   let obs = req.results?.first,
+                   !obs.allInstances.isEmpty {
+                    let instanceMap = obs.instanceMask
+                    let mapW = CVPixelBufferGetWidth(instanceMap)
+                    let mapH = CVPixelBufferGetHeight(instanceMap)
+                    CVPixelBufferLockBaseAddress(instanceMap, .readOnly)
+                    var selected = IndexSet()
+                    if let baseAddr = CVPixelBufferGetBaseAddress(instanceMap) {
+                        let bpr = CVPixelBufferGetBytesPerRow(instanceMap)
+                        for pt in points {
+                            let ix = min(max(Int(pt.x * Double(mapW)), 0), mapW - 1)
+                            // Pixel buffer row 0 is top-left on Vision instance masks
+                            let iy = min(max(Int(pt.y * Double(mapH)), 0), mapH - 1)
+                            let label = baseAddr.advanced(by: iy * bpr).assumingMemoryBound(to: UInt8.self)[ix]
+                            if label > 0 { selected.insert(Int(label)) }
+                        }
+                    }
+                    CVPixelBufferUnlockBaseAddress(instanceMap, .readOnly)
+                    if !selected.isEmpty,
+                       let buf = try? obs.generateScaledMaskForImage(forInstances: selected, from: handler) {
+                        let ci = CIImage(cvPixelBuffer: buf)
+                        let sx = extent.width / max(ci.extent.width, 1)
+                        let sy = extent.height / max(ci.extent.height, 1)
+                        return ci.transformed(by: CGAffineTransform(scaleX: sx, y: sy)).cropped(to: extent)
+                    }
+                }
+            }
+        }
+
+        // Color-similarity fallback around clicked seed point(s)
+        guard let seedKernel = Self.colorSimilaritySeedKernel else { return nil }
+        let srgb = image.applyingFilter("CILinearToSRGBToneCurve")
+        let first = points[0]
+        let pxX = extent.minX + first.x * extent.width
+        let pxY = extent.minY + (1.0 - first.y) * extent.height
+        let rect = CGRect(x: pxX - 3, y: pxY - 3, width: 6, height: 6).intersection(extent)
+        var px = [UInt8](repeating: 0, count: 4)
+        let avg = srgb.cropped(to: rect).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: rect)])
+        ciContext.render(avg, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: outputColorSpace)
+        let seedVec = CIVector(x: CGFloat(px[0]) / 255.0, y: CGFloat(px[1]) / 255.0, z: CGFloat(px[2]) / 255.0)
+        return seedKernel.apply(extent: extent, arguments: [srgb, seedVec, Float(0.26)])
     }
 
     private func rasterizeBrushStrokes(_ strokes: [BrushStroke], extent: CGRect) -> CIImage {

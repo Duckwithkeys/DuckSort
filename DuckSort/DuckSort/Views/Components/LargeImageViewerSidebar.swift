@@ -19,14 +19,6 @@ struct LargeImageViewerSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Clear the unified macOS Liquid Glass titlebar/toolbar band so
-            // both Info and Adjust share the exact same translucent glass backdrop.
-            Color.clear
-                .frame(height: 52)
-
-            Divider()
-                .background(Theme.Color.separator.opacity(0.6))
-
             if viewModel.viewerInspectorTab == .adjust, let photo = viewModel.currentFocusedPhotoSet {
                 DevelopInspectorView(viewModel: viewModel, photo: photo)
             } else {
@@ -480,9 +472,14 @@ struct LargeImageViewerSidebar: View {
             }
             }
         }
-        .frame(width: 290)
-        .background(.regularMaterial)
-        .overlay(Divider(), alignment: .leading)
+        .frame(width: 292)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 14, y: 4)
     }
 
     @ViewBuilder

@@ -62,11 +62,14 @@ struct LargeImageViewer: View {
                 FilmstripView(viewModel: viewModel)
                     .zIndex(2)
             }
-            .padding(.trailing, viewModel.isInspectorOpen ? 290 : 0)
+            .padding(.trailing, viewModel.isInspectorOpen ? 310 : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if viewModel.isInspectorOpen {
                 LargeImageViewerSidebar(viewModel: viewModel)
+                    .padding(.top, 56)
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 10)
                     .zIndex(3)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -113,14 +116,14 @@ struct LargeImageViewer: View {
                 let isAdjustVisible = viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust
                 let hasInteractiveTool: Bool = {
                     guard isAdjustVisible else { return false }
-                    if viewModel.developToolMode == .crop { return true }
-                    if viewModel.isEyedropperActive { return true }
+                    if viewModel.developToolMode == .crop || viewModel.developToolMode == .retouch { return true }
+                    if viewModel.isEyedropperActive || viewModel.isSelectiveColorEyedropperActive { return true }
                     if viewModel.showVignetteOnCanvas {
                         let activeAdj = viewModel.selectedMaskLayer?.adjustments ?? viewModel.activeEditRecipe.base
                         if activeAdj.vignetteEnabled { return true }
                     }
                     if let kind = viewModel.selectedMaskLayer?.kind {
-                        return kind == .brush || kind == .linearGradient || kind == .radialGradient
+                        return kind == .brush || kind == .linearGradient || kind == .radialGradient || kind == .objectSelect
                     }
                     return false
                 }()
@@ -137,6 +140,8 @@ struct LargeImageViewer: View {
                     developToolMode: viewModel.developToolMode,
                     preferRAWPreview: viewModel.preferRAWPreviewInViewer,
                     hasInteractiveOverlayTool: hasInteractiveTool,
+                    showClippingOverlay: isAdjustVisible && viewModel.showClippingOverlay,
+                    isSplitCompare: viewModel.isSplitCompareEnabled,
                     clipsToBounds: false
                 )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

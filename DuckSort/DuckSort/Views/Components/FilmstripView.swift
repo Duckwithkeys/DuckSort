@@ -27,6 +27,7 @@ struct FilmstripView: View {
                                 photoSet: photoSet,
                                 previewURL: previewURL,
                                 isFocused: isFocused,
+                                editVersion: viewModel.persistedEditVersionByPhotoID[photoSet.id] ?? 0,
                                 onSelect: {
                                     if let idx = viewModel.filteredPhotoSets.firstIndex(where: { $0.id == photoSet.id }) {
                                         withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
@@ -102,6 +103,7 @@ struct FilmstripThumbnailCell: View {
     let photoSet: PhotoSet
     let previewURL: URL?
     let isFocused: Bool
+    var editVersion: Int = 0
     let onSelect: () -> Void
 
     @State private var isHovered = false
@@ -109,7 +111,14 @@ struct FilmstripThumbnailCell: View {
     var body: some View {
         Button(action: onSelect) {
             ZStack(alignment: .bottomTrailing) {
-                ThumbnailView(url: previewURL, size: Self.thumbSize, cornerRadius: Theme.Radius.s)
+                ThumbnailView(
+                    url: previewURL,
+                    size: Self.thumbSize,
+                    cornerRadius: Theme.Radius.s,
+                    duckEditURL: photoSet.duckEditPath,
+                    editMasterURL: photoSet.preferredEditMasterURL,
+                    editVersion: editVersion
+                )
                     .frame(width: Self.thumbSize.width, height: Self.thumbSize.height)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.s))
                     .overlay(
