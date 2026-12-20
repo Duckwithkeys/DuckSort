@@ -49,12 +49,14 @@ actor PhotoEditRenderer {
         kernel vec4 filmicExposure(__sample s, float gain, float shoulder) {
             vec3 c = max(s.rgb, vec3(0.0)) * gain;
             if (shoulder > 0.0) {
-                // Smooth Reinhard/sigmoid-inspired highlight roll-off above a soft knee
-                float knee = 0.65;
+                // Asymptotic filmic highlight roll-off: never hard-clips highlights to flat white
+                // even at +200% exposure while preserving crisp tonal separation and lifted midtones.
+                float knee = 0.35;
+                float headroom = 0.65;
                 vec3 over = max(c - vec3(knee), vec3(0.0));
-                vec3 compressed = vec3(knee) + over / (vec3(1.0) + over * shoulder);
-                // Smoothly blend only highlights so shadows/midtones keep punch
-                vec3 t = smoothstep(vec3(knee * 0.7), vec3(knee * 1.4), c);
+                vec3 rollScale = vec3(headroom * (1.0 + shoulder * 0.45));
+                vec3 compressed = vec3(knee) + headroom * (over / (over + rollScale));
+                vec3 t = smoothstep(vec3(knee * 0.5), vec3(knee * 1.4), c);
                 c = mix(c, compressed, t);
             }
             return vec4(c, s.a);

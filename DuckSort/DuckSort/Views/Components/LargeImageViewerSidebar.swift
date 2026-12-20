@@ -19,6 +19,17 @@ struct LargeImageViewerSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Keep the macOS titlebar band clear so the Info | Adjust picker
+            // sits cleanly below the window toolbar and stays clickable.
+            Theme.Color.sidebarBackground
+                .frame(height: 52)
+                .overlay(
+                    Rectangle()
+                        .fill(Theme.Color.separator)
+                        .frame(height: 1),
+                    alignment: .bottom
+                )
+
             Picker("Inspector Tab", selection: $viewModel.viewerInspectorTab) {
                 ForEach(PhotoLibraryViewModel.ViewerInspectorTab.allCases) { tab in
                     Text(tab.rawValue).tag(tab)

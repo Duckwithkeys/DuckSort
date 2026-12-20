@@ -2,10 +2,11 @@
 //  DevelopEngineTests.swift
 //  DuckSortTests
 //
-//  Covers Photomator-calibrated recipe bounds, atomic `.duckedit` sidecars,
-//  universal format scanning & RAW master preference, sidecar pairing on
-//  transfers, soft filmic exposure roll-off, inverted vignette, masks,
-//  Auto Enhance, and full-res JPEG export.
+//  Comprehensive tests for Photomator-calibrated recipe bounds, atomic `.duckedit`
+//  sidecars, universal format scanning & RAW master preference, sidecar pairing on
+//  transfers, pixel-level rendering (soft filmic exposure roll-off, vignette/inverted
+//  vignette, WB, B&W mixer, fade, invert, geometry, selective masks, Auto Enhance),
+//  unified Master Move + Edited JPEG export, and PhotoLibraryViewModel Develop actions.
 //
 
 import CoreImage
@@ -16,6 +17,84 @@ import Testing
 
 @Suite("Develop Engine Tests")
 struct DevelopEngineTests {
+
+    // MARK: - Helpers
+
+    private func makeTempDir(_ prefix: String = "DuckSortDevelop") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func renderPixels(_ cg: CGImage) -> [UInt8] {
+        let ctx = CIContext()
+        var px = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+        ctx.render(
+            CIImage(cgImage: cg),
+            toBitmap: &px,
+            rowBytes: cg.width * 4,
+            bounds: CGRect(x: 0, y: 0, width: cg.width, height: cg.height),
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        return px
+    }
+
+    private func pixelRGBA(_ px: [UInt8], width: Int, x: Int, y: Int) -> (Double, Double, Double, Double) {
+        let i = (y * width + x) * 4
+        return (Double(px[i]), Double(px[i + 1]), Double(px[i + 2]), Double(px[i + 3]))
+    }
+
+    private func avgChannel(_ px: [UInt8], offset: Int) -> Double {
+        let count = px.count / 4
+        guard count > 0 else { return 0 }
+        let sum = stride(from: offset, to: px.count, by: 4).reduce(0) { $0 + Int(px[$1]) }
+        return Double(sum) / Double(count)
+    }
+
+    private func avgLuma(_ px: [UInt8]) -> Double {
+        let count = px.count / 4
+        guard count > 0 else { return 0 }
+        var sum = 0.0
+        for i in 0..<count {
+            let r = Double(px[i * 4])
+            let g = Double(px[i * 4 + 1])
+            let b = Double(px[i * 4 + 2])
+            sum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        return sum / Double(count)
+    }
+
+    private func solidCI(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, width: CGFloat = 64, height: CGFloat = 32) -> CIImage {
+        CIImage(color: CIColor(red: r, green: g, blue: b, alpha: 1))
+            .cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    private func splitLRCI(
+        left: CIColor,
+        right: CIColor,
+        width: CGFloat = 64,
+        height: CGFloat = 32
+    ) -> CIImage {
+        let l = CIImage(color: left).cropped(to: CGRect(x: 0, y: 0, width: width / 2, height: height))
+        let r = CIImage(color: right).cropped(to: CGRect(x: width / 2, y: 0, width: width / 2, height: height))
+        return r.composited(over: l).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    private func splitTBCI(
+        top: CIColor,
+        bottom: CIColor,
+        width: CGFloat = 64,
+        height: CGFloat = 64
+    ) -> CIImage {
+        // In CoreImage, y=0 is bottom and y=height is top
+        let b = CIImage(color: bottom).cropped(to: CGRect(x: 0, y: 0, width: width, height: height / 2))
+        let t = CIImage(color: top).cropped(to: CGRect(x: 0, y: height / 2, width: width, height: height / 2))
+        return t.composited(over: b).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    // MARK: - 1. Recipe & Sidecar Edge Cases
 
     @Test("Slider ranges clamp Exposure to ±200% and all other sliders to ±100% / 0...100%")
     func sliderBoundsClamping() {
@@ -37,6 +116,10 @@ struct DevelopEngineTests {
         r.vignette = 180
         r.sharpen = -25
         r.grain = 140
+        r.straightenAngle = 90
+        r.perspectiveVertical = -150
+        r.perspectiveHorizontal = 150
+        r.lutIntensity = 200
 
         var mask = SelectiveMaskLayer.makeDefault(kind: .sky)
         mask.opacity = 130
@@ -65,6 +148,10 @@ struct DevelopEngineTests {
         #expect(r.vignette == 100)
         #expect(r.sharpen == 0)
         #expect(r.grain == 100)
+        #expect(r.straightenAngle == 45)
+        #expect(r.perspectiveVertical == -100)
+        #expect(r.perspectiveHorizontal == 100)
+        #expect(r.lutIntensity == 100)
         #expect(r.masks[0].opacity == 100)
         #expect(r.masks[0].feather == 0)
         #expect(r.masks[0].adjustments.exposure == -200)
@@ -72,11 +159,45 @@ struct DevelopEngineTests {
         #expect(r.masks[0].adjustments.sharpen == 100)
     }
 
-    @Test("EditSidecarStore saves atomically, round-trips, and deletes on reset to identity")
-    func sidecarRoundTripAndDelete() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DuckSortEditTest-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    @Test("PhotoEditRecipe.isIdentity detects edits across every category and built-in presets are valid")
+    func identityAndBuiltInPresets() {
+        #expect(PhotoEditRecipe.identity.isIdentity)
+
+        var rot4 = PhotoEditRecipe()
+        rot4.rotationQuarterTurns = 4
+        #expect(rot4.isIdentity)
+
+        var rExp = PhotoEditRecipe(); rExp.exposure = 1
+        #expect(!rExp.isIdentity)
+
+        var rMask = PhotoEditRecipe(); rMask.masks = [.makeDefault(kind: .sky)]
+        #expect(!rMask.isIdentity)
+
+        var rBW = PhotoEditRecipe(); rBW.blackAndWhite.isEnabled = true
+        #expect(!rBW.isIdentity)
+
+        var rCrop = PhotoEditRecipe(); rCrop.cropRect = NormalizedRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        #expect(!rCrop.isIdentity)
+
+        var rLUT = PhotoEditRecipe(); rLUT.lutPath = "/tmp/look.cube"
+        #expect(!rLUT.isIdentity)
+
+        var rHDR = PhotoEditRecipe(); rHDR.hdrEnabled = true
+        #expect(!rHDR.isIdentity)
+
+        var rFlip = PhotoEditRecipe(); rFlip.flipHorizontal = true
+        #expect(!rFlip.isIdentity)
+
+        #expect(DevelopPreset.builtIns.count >= 5)
+        for preset in DevelopPreset.builtIns {
+            #expect(!preset.recipe.isIdentity)
+            #expect(preset.recipe == preset.recipe.clamped())
+        }
+    }
+
+    @Test("EditSidecarStore saves atomically, overwrites without temp leftovers, handles corrupt JSON, and deletes on reset")
+    func sidecarRoundTripCorruptAndOverwrite() throws {
+        let dir = try makeTempDir("DuckSortEditTest")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let rawURL = dir.appendingPathComponent("DSCF1001.RAF")
@@ -86,35 +207,45 @@ struct DevelopEngineTests {
         var recipe = PhotoEditRecipe()
         recipe.exposure = 45
         recipe.shadows = 30
-        recipe.vignette = 60 // inverted bright vignette
+        recipe.vignette = 60
         recipe.masks = [
             .makeDefault(kind: .sky),
             .makeDefault(kind: .radialGradient, inverted: true)
         ]
 
-        let savedURL = try EditSidecarStore.save(recipe, for: photo)
-        #expect(savedURL != nil)
-        #expect(savedURL?.pathExtension == "duckedit")
+        let savedURL = try #require(try EditSidecarStore.save(recipe, for: photo))
+        #expect(savedURL.pathExtension == "duckedit")
+        #expect(EditSidecarStore.load(for: photo) == recipe)
 
-        let loaded = EditSidecarStore.load(for: photo)
-        #expect(loaded == recipe)
+        // Atomic overwrite leaves no lingering `.tmp-*` files
+        recipe.exposure = -35
+        recipe.temperature = 22
+        _ = try EditSidecarStore.save(recipe, for: photo)
+        #expect(EditSidecarStore.load(for: photo) == recipe)
+        let entries = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        #expect(entries.filter { $0.contains(".tmp-") }.isEmpty)
+
+        // Corrupt JSON gracefully returns nil / .identity without crashing
+        try Data("{not-valid-json".utf8).write(to: savedURL)
+        #expect(EditSidecarStore.load(from: savedURL) == nil)
+        #expect(EditSidecarStore.load(for: photo) == .identity)
 
         // Resetting to identity cleans up the sidecar file
         let deleted = try EditSidecarStore.save(.identity, for: photo)
         #expect(deleted == nil)
-        #expect(FileManager.default.fileExists(atPath: savedURL!.path) == false)
+        #expect(!FileManager.default.fileExists(atPath: savedURL.path))
     }
+
+    // MARK: - 2. Universal Formats & Sidecar Pairing
 
     @Test("FileScanner recognizes universal formats, .duckedit sidecars, and prefers RAW as edit master")
     func scannerUniversalFormatsAndMasterPreference() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DuckSortScanEdit-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeTempDir("DuckSortScanEdit")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let files = [
             "PAIR001.JPG", "PAIR001.ARW", "PAIR001.duckedit",
-            "SHOT002.PNG", "SHOT003.TIFF", "SHOT004.NRW", "SHOT005.DNG"
+            "SHOT002.PNG", "SHOT003.TIFF", "SHOT004.NRW", "SHOT005.DNG", "SHOT006.WEBP", "SHOT007.SRW"
         ]
         for name in files {
             try Data([0x01, 0x02]).write(to: dir.appendingPathComponent(name))
@@ -134,16 +265,65 @@ struct DevelopEngineTests {
         #expect(byBase["SHOT003"]?.formatLabel == "TIFF")
         #expect(byBase["SHOT004"] != nil)
         #expect(byBase["SHOT005"] != nil)
+        #expect(byBase["SHOT006"]?.formatLabel == "WEBP")
+        #expect(byBase["SHOT007"] != nil)
+    }
+
+    @Test("FileScanner.scanFiles pairs loose RAW + JPEG + .photo-edit + .duckedit and preserves PhotoSet metadata")
+    func looseFileScanAndWithDuckEditPath() async throws {
+        let dir = try makeTempDir("DuckSortLooseEdit")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let jpg = dir.appendingPathComponent("LOOSE1.JPG")
+        let dng = dir.appendingPathComponent("LOOSE1.DNG")
+        let photoEdit = dir.appendingPathComponent("LOOSE1.photo-edit")
+        let duckEdit = dir.appendingPathComponent("LOOSE1.duckedit")
+        for url in [jpg, dng, photoEdit, duckEdit] {
+            try Data([0x01]).write(to: url)
+        }
+
+        let result = await FileScanner().scanFiles([jpg, dng, photoEdit, duckEdit])
+        #expect(result.photoSets.count == 1)
+        let set = result.photoSets[0]
+        #expect(set.hasDuckEdit)
+        #expect(set.hasEdit)
+        #expect(set.preferredEditMasterURL?.pathExtension.uppercased() == "DNG")
+        #expect(set.allFiles.count == 4)
+        #expect(set.fileBreakdown.contains(where: { $0.role == .duckEdit && $0.roleLabel == "DUCKEDIT" }))
+
+        // withDuckEditPath preserves identity and user state
+        var enriched = set
+        enriched.rating = 5
+        enriched.pick = 1
+        enriched.isSelected = true
+        let cleared = enriched.withDuckEditPath(nil)
+        #expect(cleared.id == set.id)
+        #expect(cleared.rating == 5)
+        #expect(cleared.pick == 1)
+        #expect(cleared.isSelected == true)
+        #expect(!cleared.hasDuckEdit)
+        #expect(cleared.hasEdit) // still has `.photo-edit`
+    }
+
+    @Test("PhotoSet.preferredEditMasterURL follows priority RAW > TIFF > PNG > HEIF > JPEG")
+    func editMasterPriorityOrder() {
+        let dir = URL(fileURLWithPath: "/tmp/priority")
+        let jpg = dir.appendingPathComponent("A.JPG")
+        let heic = dir.appendingPathComponent("A.HEIC")
+        let png = dir.appendingPathComponent("A.PNG")
+        let tiff = dir.appendingPathComponent("A.TIFF")
+        let raf = dir.appendingPathComponent("A.RAF")
+
+        #expect(PhotoSet(baseName: "A", mediaFiles: [jpg, heic], editPath: nil).preferredEditMasterURL == heic)
+        #expect(PhotoSet(baseName: "A", mediaFiles: [jpg, heic, png], editPath: nil).preferredEditMasterURL == png)
+        #expect(PhotoSet(baseName: "A", mediaFiles: [jpg, heic, png, tiff], editPath: nil).preferredEditMasterURL == tiff)
+        #expect(PhotoSet(baseName: "A", mediaFiles: [jpg, heic, png, tiff, raf], editPath: nil).preferredEditMasterURL == raf)
     }
 
     @Test("CollisionResolver pairs in-session .duckedit sidecar even if scan predated it")
     func collisionResolverIncludesNewDuckEdit() throws {
-        let src = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DuckSortPairSrc-\(UUID().uuidString)", isDirectory: true)
-        let dst = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DuckSortPairDst-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+        let src = try makeTempDir("DuckSortPairSrc")
+        let dst = try makeTempDir("DuckSortPairDst")
         defer {
             try? FileManager.default.removeItem(at: src)
             try? FileManager.default.removeItem(at: dst)
@@ -154,7 +334,6 @@ struct DevelopEngineTests {
         try Data("jpg".utf8).write(to: jpg)
         try Data("raf".utf8).write(to: raf)
 
-        // PhotoSet scanned before `.duckedit` existed
         let photo = PhotoSet(baseName: "IMG01", mediaFiles: [jpg, raf], editPath: nil, duckEditPath: nil)
 
         var recipe = PhotoEditRecipe()
@@ -169,73 +348,285 @@ struct DevelopEngineTests {
         #expect(exts.contains("duckedit"))
     }
 
-    @Test("Exposure +200% lifts midtones smoothly with highlight roll-off, and Auto Enhance returns valid sliders")
-    func exposureRollOffAndAutoEnhance() async throws {
-        // Synthetic dark-to-bright linear gradient image (64x32)
-        let midGray = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25, alpha: 1))
-            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
+    // MARK: - 3. Renderer Pixel-Level Correctness
 
+    @Test("Exposure +200% lifts midtones with soft highlight roll-off (preserves separation) and -200% darkens cleanly")
+    func exposureRollOffAndNegative() async throws {
         let renderer = PhotoEditRenderer.shared
-        let baseCG = await renderer.renderCGImage(from: midGray, recipe: .identity)
-        var expRecipe = PhotoEditRecipe()
-        expRecipe.exposure = 200
-        let brightCG = await renderer.renderCGImage(from: midGray, recipe: expRecipe)
 
-        let b0 = try #require(baseCG)
-        let b1 = try #require(brightCG)
+        let mid = solidCI(0.25, 0.25, 0.25)
+        let hi1 = solidCI(0.70, 0.70, 0.70)
+        let hi2 = solidCI(0.95, 0.95, 0.95)
 
-        func avgRed(_ cg: CGImage) -> Double {
-            let ctx = CIContext()
-            var px = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
-            ctx.render(CIImage(cgImage: cg), toBitmap: &px, rowBytes: cg.width * 4,
-                       bounds: CGRect(x: 0, y: 0, width: cg.width, height: cg.height),
-                       format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-            let sum = stride(from: 0, to: px.count, by: 4).reduce(0) { $0 + Int(px[$1]) }
-            return Double(sum) / Double(cg.width * cg.height)
-        }
+        let midBase = avgChannel(renderPixels(try #require(await renderer.renderCGImage(from: mid, recipe: .identity))), offset: 0)
+        var plus200 = PhotoEditRecipe(); plus200.exposure = 200
+        let midBright = avgChannel(renderPixels(try #require(await renderer.renderCGImage(from: mid, recipe: plus200))), offset: 0)
+        #expect(midBright > midBase + 20)
 
-        let before = avgRed(b0)
-        let after = avgRed(b1)
-        #expect(after > before + 20)
+        // Bright highlights must retain separation under +200% roll-off (not both hard-clipped to flat 255)
+        let hi1Bright = avgChannel(renderPixels(try #require(await renderer.renderCGImage(from: hi1, recipe: plus200))), offset: 0)
+        let hi2Bright = avgChannel(renderPixels(try #require(await renderer.renderCGImage(from: hi2, recipe: plus200))), offset: 0)
+        #expect(hi2Bright > hi1Bright)
 
-        // Inverted vignette (+80%) should brighten corners relative to center
-        var invVig = PhotoEditRecipe()
-        invVig.vignette = 80
-        invVig.vignetteSoftness = 50
-        let vigCG = try #require(await renderer.renderCGImage(from: midGray, recipe: invVig))
-        let vigCtx = CIContext()
-        var vigPx = [UInt8](repeating: 0, count: vigCG.width * vigCG.height * 4)
-        vigCtx.render(CIImage(cgImage: vigCG), toBitmap: &vigPx, rowBytes: vigCG.width * 4,
-                      bounds: CGRect(x: 0, y: 0, width: vigCG.width, height: vigCG.height),
-                      format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        let cornerR = vigPx[0]
-        let centerIdx = ((vigCG.height / 2) * vigCG.width + (vigCG.width / 2)) * 4
-        let centerR = vigPx[centerIdx]
-        #expect(cornerR > centerR)
-
-        // Auto Enhance should produce non-zero, clamped adjustments on a dark photo
-        let enhanced = await renderer.autoEnhance(image: midGray)
-        #expect(enhanced.exposure > 0)
-        #expect(EditSliderRange.exposure.contains(enhanced.exposure))
-        #expect(EditSliderRange.bipolar.contains(enhanced.contrast))
-        #expect(enhanced.appliedPresetName == "Auto Enhance")
+        var minus200 = PhotoEditRecipe(); minus200.exposure = -200
+        let midDark = avgChannel(renderPixels(try #require(await renderer.renderCGImage(from: mid, recipe: minus200))), offset: 0)
+        #expect(midDark < midBase - 20)
     }
+
+    @Test("Dark vignette darkens corners and inverted vignette (+80%) brightens corners")
+    func vignetteAndInvertedVignette() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.45, 0.45, 0.45, width: 64, height: 64)
+
+        var darkVig = PhotoEditRecipe(); darkVig.vignette = -80; darkVig.vignetteSoftness = 50
+        let darkCG = try #require(await renderer.renderCGImage(from: gray, recipe: darkVig))
+        let darkPx = renderPixels(darkCG)
+        let darkCorner = pixelRGBA(darkPx, width: darkCG.width, x: 0, y: 0).0
+        let darkCenter = pixelRGBA(darkPx, width: darkCG.width, x: darkCG.width / 2, y: darkCG.height / 2).0
+        #expect(darkCorner < darkCenter - 10)
+
+        var invVig = PhotoEditRecipe(); invVig.vignette = 80; invVig.vignetteSoftness = 50
+        let invCG = try #require(await renderer.renderCGImage(from: gray, recipe: invVig))
+        let invPx = renderPixels(invCG)
+        let invCorner = pixelRGBA(invPx, width: invCG.width, x: 0, y: 0).0
+        let invCenter = pixelRGBA(invPx, width: invCG.width, x: invCG.width / 2, y: invCG.height / 2).0
+        #expect(invCorner > invCenter + 10)
+    }
+
+    @Test("White balance temperature warms (+80) and cools (-80) properly")
+    func whiteBalanceTemperature() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let gray = solidCI(0.5, 0.5, 0.5)
+
+        var warm = PhotoEditRecipe(); warm.temperature = 80
+        let warmPx = renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: warm)))
+        let warmR = avgChannel(warmPx, offset: 0)
+        let warmB = avgChannel(warmPx, offset: 2)
+        #expect(warmR > warmB + 10)
+
+        var cool = PhotoEditRecipe(); cool.temperature = -80
+        let coolPx = renderPixels(try #require(await renderer.renderCGImage(from: gray, recipe: cool)))
+        let coolR = avgChannel(coolPx, offset: 0)
+        let coolB = avgChannel(coolPx, offset: 2)
+        #expect(coolB > coolR + 10)
+    }
+
+    @Test("Black & White mixer outputs grayscale and respects Red/Blue channel weights")
+    func blackAndWhiteMixer() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let split = splitLRCI(
+            left: CIColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1),
+            right: CIColor(red: 0.1, green: 0.1, blue: 0.9, alpha: 1)
+        )
+        var recipe = PhotoEditRecipe()
+        recipe.blackAndWhite = BlackAndWhiteSettings(isEnabled: true, red: 100, green: 0, blue: -100, contrast: 0)
+
+        let cg = try #require(await renderer.renderCGImage(from: split, recipe: recipe))
+        let px = renderPixels(cg)
+        let leftP = pixelRGBA(px, width: cg.width, x: 8, y: cg.height / 2)
+        let rightP = pixelRGBA(px, width: cg.width, x: cg.width - 8, y: cg.height / 2)
+
+        #expect(abs(leftP.0 - leftP.1) <= 1.5 && abs(leftP.1 - leftP.2) <= 1.5)
+        #expect(abs(rightP.0 - rightP.1) <= 1.5 && abs(rightP.1 - rightP.2) <= 1.5)
+        #expect(leftP.0 > rightP.0 + 30)
+    }
+
+    @Test("Fade lifts pure black and Invert Colors flips dark to bright")
+    func fadeAndInvertColors() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let black = solidCI(0, 0, 0)
+
+        var fade = PhotoEditRecipe(); fade.fade = 80
+        let fadeLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: black, recipe: fade))))
+        #expect(fadeLuma > 10)
+
+        var inv = PhotoEditRecipe(); inv.invertColors = true
+        let invLuma = avgLuma(renderPixels(try #require(await renderer.renderCGImage(from: black, recipe: inv))))
+        #expect(invLuma > 240)
+    }
+
+    @Test("Geometry handles 90-degree rotate, straighten, cropRect, and horizontal flip")
+    func geometryTransforms() async throws {
+        let renderer = PhotoEditRenderer.shared
+        let split = splitLRCI(
+            left: CIColor(red: 0.95, green: 0.05, blue: 0.05, alpha: 1),
+            right: CIColor(red: 0.05, green: 0.05, blue: 0.95, alpha: 1),
+            width: 64, height: 32
+        )
+
+        var rot = PhotoEditRecipe(); rot.rotationQuarterTurns = 1
+        let rotCG = try #require(await renderer.renderCGImage(from: split, recipe: rot))
+        #expect(rotCG.width == 32 && rotCG.height == 64)
+
+        var straighten = PhotoEditRecipe(); straighten.straightenAngle = 15
+        let stCG = try #require(await renderer.renderCGImage(from: split, recipe: straighten))
+        #expect(stCG.width == 64 && stCG.height == 32)
+        let stPx = renderPixels(stCG)
+        let corner = pixelRGBA(stPx, width: stCG.width, x: 0, y: 0)
+        #expect(corner.0 + corner.1 + corner.2 > 15) // no black corner gap
+
+        var crop = PhotoEditRecipe(); crop.cropRect = NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        let cropCG = try #require(await renderer.renderCGImage(from: split, recipe: crop))
+        #expect(cropCG.width == 32 && cropCG.height == 16)
+
+        var flip = PhotoEditRecipe(); flip.flipHorizontal = true
+        let flipCG = try #require(await renderer.renderCGImage(from: split, recipe: flip))
+        let flipPx = renderPixels(flipCG)
+        let newLeft = pixelRGBA(flipPx, width: flipCG.width, x: 4, y: flipCG.height / 2)
+        let newRight = pixelRGBA(flipPx, width: flipCG.width, x: flipCG.width - 4, y: flipCG.height / 2)
+        #expect(newLeft.2 > newLeft.0)   // now blue on left
+        #expect(newRight.0 > newRight.2) // now red on right
+    }
+
+    @Test("Selective masks (Linear, Radial, Inverted Vignette, Color Range, Luminance Range, Sky, Disabled)")
+    func selectiveMasksBehavior() async throws {
+        let renderer = PhotoEditRenderer.shared
+
+        // Linear gradient (normal vs inverted)
+        let gray64 = solidCI(0.35, 0.35, 0.35, width: 64, height: 64)
+        var linNorm = PhotoEditRecipe()
+        var lMask = SelectiveMaskLayer.makeDefault(kind: .linearGradient, inverted: false)
+        lMask.startPoint = NormalizedPoint(x: 0.5, y: 0.95) // bottom
+        lMask.endPoint = NormalizedPoint(x: 0.5, y: 0.05)   // top
+        lMask.adjustments.exposure = 120
+        linNorm.masks = [lMask]
+        let linCG = try #require(await renderer.renderCGImage(from: gray64, recipe: linNorm))
+        let linPx = renderPixels(linCG)
+        // Row y=0 in RGBA bitmap rendered from CIImage is top; y=height-1 is bottom
+        let topL = pixelRGBA(linPx, width: 64, x: 32, y: 2).0
+        let botL = pixelRGBA(linPx, width: 64, x: 32, y: 61).0
+        #expect(botL > topL + 15)
+
+        var linInv = linNorm
+        linInv.masks[0].inverted = true
+        let linInvCG = try #require(await renderer.renderCGImage(from: gray64, recipe: linInv))
+        let linInvPx = renderPixels(linInvCG)
+        let topLI = pixelRGBA(linInvPx, width: 64, x: 32, y: 2).0
+        let botLI = pixelRGBA(linInvPx, width: 64, x: 32, y: 61).0
+        #expect(topLI > botLI + 15)
+
+        // Radial gradient (normal brightens center; inverted vignette brightens corners)
+        var radNorm = PhotoEditRecipe()
+        var rMask = SelectiveMaskLayer.makeDefault(kind: .radialGradient, inverted: false)
+        rMask.radiusX = 0.38; rMask.radiusY = 0.38; rMask.feather = 50
+        rMask.adjustments.exposure = 120
+        radNorm.masks = [rMask]
+        let radCG = try #require(await renderer.renderCGImage(from: gray64, recipe: radNorm))
+        let radPx = renderPixels(radCG)
+        #expect(pixelRGBA(radPx, width: 64, x: 32, y: 32).0 > pixelRGBA(radPx, width: 64, x: 0, y: 0).0 + 15)
+
+        var radInv = radNorm
+        radInv.masks[0].inverted = true
+        let radInvCG = try #require(await renderer.renderCGImage(from: gray64, recipe: radInv))
+        let radInvPx = renderPixels(radInvCG)
+        #expect(pixelRGBA(radInvPx, width: 64, x: 0, y: 0).0 > pixelRGBA(radInvPx, width: 64, x: 32, y: 32).0 + 15)
+
+        // Color Range mask targeting blue (~0.66) affects blue half much more than red half
+        let redBlue = splitLRCI(
+            left: CIColor(red: 0.8, green: 0.15, blue: 0.15, alpha: 1),
+            right: CIColor(red: 0.15, green: 0.2, blue: 0.85, alpha: 1),
+            width: 64, height: 32
+        )
+        let baseRB = renderPixels(try #require(await renderer.renderCGImage(from: redBlue, recipe: .identity)))
+        var colorMaskR = PhotoEditRecipe()
+        var cMask = SelectiveMaskLayer.makeDefault(kind: .colorRange)
+        cMask.targetHue = 0.66
+        cMask.colorRangeSoftness = 40
+        cMask.adjustments.brightness = 80
+        colorMaskR.masks = [cMask]
+        let afterRB = renderPixels(try #require(await renderer.renderCGImage(from: redBlue, recipe: colorMaskR)))
+        let redDelta = abs(pixelRGBA(afterRB, width: 64, x: 8, y: 16).1 - pixelRGBA(baseRB, width: 64, x: 8, y: 16).1)
+        let blueDelta = abs(pixelRGBA(afterRB, width: 64, x: 56, y: 16).1 - pixelRGBA(baseRB, width: 64, x: 56, y: 16).1)
+        #expect(blueDelta > redDelta + 15)
+
+        // Luminance Range mask targeting highlights (0.65...1.0) affects bright half more than dark half
+        let darkBright = splitLRCI(
+            left: CIColor(red: 0.12, green: 0.12, blue: 0.12, alpha: 1),
+            right: CIColor(red: 0.82, green: 0.82, blue: 0.82, alpha: 1),
+            width: 64, height: 32
+        )
+        let baseDB = renderPixels(try #require(await renderer.renderCGImage(from: darkBright, recipe: .identity)))
+        var lumR = PhotoEditRecipe()
+        var lumMask = SelectiveMaskLayer.makeDefault(kind: .luminanceRange)
+        lumMask.luminanceMin = 0.65; lumMask.luminanceMax = 1.0
+        lumMask.adjustments.exposure = -150
+        lumR.masks = [lumMask]
+        let afterDB = renderPixels(try #require(await renderer.renderCGImage(from: darkBright, recipe: lumR)))
+        let darkDelta = abs(pixelRGBA(afterDB, width: 64, x: 8, y: 16).0 - pixelRGBA(baseDB, width: 64, x: 8, y: 16).0)
+        let brightDelta = abs(pixelRGBA(afterDB, width: 64, x: 56, y: 16).0 - pixelRGBA(baseDB, width: 64, x: 56, y: 16).0)
+        #expect(brightDelta > darkDelta + 20)
+
+        // Sky mask affects upper blue sky pixels much more than lower dark ground pixels
+        let skyScene = splitTBCI(
+            top: CIColor(red: 0.28, green: 0.52, blue: 0.88, alpha: 1),
+            bottom: CIColor(red: 0.16, green: 0.22, blue: 0.12, alpha: 1),
+            width: 64, height: 64
+        )
+        let baseSky = renderPixels(try #require(await renderer.renderCGImage(from: skyScene, recipe: .identity)))
+        var skyR = PhotoEditRecipe()
+        var skyMask = SelectiveMaskLayer.makeDefault(kind: .sky)
+        skyMask.adjustments.exposure = -120
+        skyR.masks = [skyMask]
+        let afterSky = renderPixels(try #require(await renderer.renderCGImage(from: skyScene, recipe: skyR)))
+        let skyDelta = abs(pixelRGBA(afterSky, width: 64, x: 32, y: 8).2 - pixelRGBA(baseSky, width: 64, x: 32, y: 8).2)
+        let groundDelta = abs(pixelRGBA(afterSky, width: 64, x: 32, y: 56).2 - pixelRGBA(baseSky, width: 64, x: 32, y: 56).2)
+        #expect(skyDelta > groundDelta + 15)
+
+        // Disabled mask and opacity=0 produce identical output to identity
+        var disabledR = PhotoEditRecipe()
+        var dMask = SelectiveMaskLayer.makeDefault(kind: .radialGradient)
+        dMask.isEnabled = false
+        dMask.adjustments.exposure = 200
+        disabledR.masks = [dMask]
+        let disPx = renderPixels(try #require(await renderer.renderCGImage(from: gray64, recipe: disabledR)))
+        let idPx = renderPixels(try #require(await renderer.renderCGImage(from: gray64, recipe: .identity)))
+        #expect(disPx == idPx)
+
+        var zeroOpR = disabledR
+        zeroOpR.masks[0].isEnabled = true
+        zeroOpR.masks[0].opacity = 0
+        let zeroPx = renderPixels(try #require(await renderer.renderCGImage(from: gray64, recipe: zeroOpR)))
+        #expect(zeroPx == idPx)
+    }
+
+    @Test("Auto Enhance lifts dark images, lowers bright images, and preserves geometry and masks")
+    func autoEnhanceBehavior() async throws {
+        let renderer = PhotoEditRenderer.shared
+
+        var existing = PhotoEditRecipe()
+        existing.cropRect = NormalizedRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        existing.straightenAngle = 3.5
+        existing.rotationQuarterTurns = 2
+        existing.masks = [.makeDefault(kind: .sky)]
+
+        let dark = solidCI(0.18, 0.18, 0.18)
+        let darkEnhanced = await renderer.autoEnhance(image: dark, baseRecipe: existing)
+        #expect(darkEnhanced.exposure > 0)
+        #expect(EditSliderRange.exposure.contains(darkEnhanced.exposure))
+        #expect(darkEnhanced.appliedPresetName == "Auto Enhance")
+        #expect(darkEnhanced.cropRect == existing.cropRect)
+        #expect(darkEnhanced.straightenAngle == 3.5)
+        #expect(darkEnhanced.rotationQuarterTurns == 2)
+        #expect(darkEnhanced.masks == existing.masks)
+
+        let bright = solidCI(0.90, 0.90, 0.90)
+        let brightEnhanced = await renderer.autoEnhance(image: bright)
+        #expect(brightEnhanced.exposure < 0)
+        #expect(EditSliderRange.exposure.contains(brightEnhanced.exposure))
+    }
+
+    // MARK: - 4. Full-Resolution Export & Unified Routed Export
 
     @Test("renderToJPEG exports a valid JPEG with embedded IPTC keywords")
     func renderToJPEGWithKeywords() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DuckSortExportJPEG-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeTempDir("DuckSortExportJPEG")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let srcURL = dir.appendingPathComponent("SRC.png")
         let dstURL = dir.appendingPathComponent("OUT.jpg")
 
-        // Write a tiny valid PNG source
-        let srcCI = CIImage(color: CIColor(red: 0.3, green: 0.45, blue: 0.65, alpha: 1))
-            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
-        let ciCtx = CIContext()
-        try ciCtx.writePNGRepresentation(
+        let srcCI = solidCI(0.3, 0.45, 0.65, width: 64, height: 64)
+        try CIContext().writePNGRepresentation(
             of: srcCI,
             to: srcURL,
             format: .RGBA8,
@@ -263,5 +654,192 @@ struct DevelopEngineTests {
         let iptc = try #require(props[kCGImagePropertyIPTCDictionary] as? [CFString: Any])
         let keywords = try #require(iptc[kCGImagePropertyIPTCKeywords] as? [String])
         #expect(Set(keywords) == Set(["Bryce", "Liam"]))
+    }
+
+    @Test("RoutedTransferService Copy + Edited JPEGs subfolder preserves master, .duckedit, .xmp, and rendered JPEG")
+    func routedCopyWithEditedJPEGSubfolder() async throws {
+        let src = try makeTempDir("DuckSortUnifiedCopySrc")
+        let dst = try makeTempDir("DuckSortUnifiedCopyDst")
+        defer {
+            try? FileManager.default.removeItem(at: src)
+            try? FileManager.default.removeItem(at: dst)
+        }
+
+        let png = src.appendingPathComponent("SHOT100.png")
+        try CIContext().writePNGRepresentation(
+            of: solidCI(0.85, 0.15, 0.15, width: 64, height: 64),
+            to: png,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        var recipe = PhotoEditRecipe()
+        recipe.blackAndWhite.isEnabled = true
+        let duckEditURL = EditSidecarStore.sidecarURL(forMediaURL: png)
+        try EditSidecarStore.save(recipe, to: duckEditURL)
+
+        let photo = PhotoSet(baseName: "SHOT100", mediaFiles: [png], editPath: nil, duckEditPath: duckEditURL)
+        let routed = RoutedPhoto(
+            photoSet: photo,
+            metadata: MetadataSnapshot(),
+            tags: [CustomTag(name: "Rowan", categoryID: UUID())]
+        )
+
+        let plan = RoutedPlan(
+            operation: .copyOriginals,
+            baseDestination: dst,
+            rule: [],
+            photos: [routed],
+            exportEditedJPEGs: true,
+            jpegQuality: 0.92,
+            jpegSubfolderName: "Edited JPEGs"
+        )
+        let summary = try await RoutedTransferService().execute(plan, categoryNameProvider: { _ in nil })
+
+        #expect(summary.sidecarFailures == 0)
+        #expect(summary.exportedJPEGCount == 1)
+        #expect(FileManager.default.fileExists(atPath: dst.appendingPathComponent("SHOT100.png").path))
+        #expect(FileManager.default.fileExists(atPath: dst.appendingPathComponent("SHOT100.duckedit").path))
+        #expect(FileManager.default.fileExists(atPath: dst.appendingPathComponent("SHOT100.xmp").path))
+
+        let exportedJPEG = dst.appendingPathComponent("Edited JPEGs/SHOT100.jpg")
+        #expect(FileManager.default.fileExists(atPath: exportedJPEG.path))
+        let imgSrc = try #require(CGImageSourceCreateWithURL(exportedJPEG as CFURL, nil))
+        let cg = try #require(CGImageSourceCreateImageAtIndex(imgSrc, 0, nil))
+        let px = renderPixels(cg)
+        let p = pixelRGBA(px, width: cg.width, x: 32, y: 32)
+        #expect(abs(p.0 - p.1) <= 3 && abs(p.1 - p.2) <= 3) // B&W edit visibly baked into JPEG!
+
+        let props = try #require(CGImageSourceCopyPropertiesAtIndex(imgSrc, 0, nil) as? [CFString: Any])
+        let iptc = try #require(props[kCGImagePropertyIPTCDictionary] as? [CFString: Any])
+        let kws = try #require(iptc[kCGImagePropertyIPTCKeywords] as? [String])
+        #expect(kws.contains("Rowan"))
+    }
+
+    @Test("RoutedTransferService Move + multi-person fan-out exports JPEG to every tagged person and removes source")
+    func routedMoveMultiPersonFanOutWithEditedJPEG() async throws {
+        let src = try makeTempDir("DuckSortUnifiedMoveSrc")
+        let dst = try makeTempDir("DuckSortUnifiedMoveDst")
+        defer {
+            try? FileManager.default.removeItem(at: src)
+            try? FileManager.default.removeItem(at: dst)
+        }
+
+        let peopleCategoryID = UUID()
+        let png = src.appendingPathComponent("GROUP01.png")
+        try CIContext().writePNGRepresentation(
+            of: solidCI(0.3, 0.4, 0.5, width: 48, height: 48),
+            to: png,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        var recipe = PhotoEditRecipe(); recipe.exposure = 30
+        let duckEditURL = EditSidecarStore.sidecarURL(forMediaURL: png)
+        try EditSidecarStore.save(recipe, to: duckEditURL)
+
+        let photo = PhotoSet(baseName: "GROUP01", mediaFiles: [png], editPath: nil, duckEditPath: duckEditURL)
+        let routed = RoutedPhoto(
+            photoSet: photo,
+            metadata: MetadataSnapshot(),
+            tags: [
+                CustomTag(name: "Bryce", categoryID: peopleCategoryID),
+                CustomTag(name: "Liam", categoryID: peopleCategoryID)
+            ]
+        )
+
+        let plan = RoutedPlan(
+            operation: .moveOriginals,
+            baseDestination: dst,
+            rule: [.tagCategory(peopleCategoryID)],
+            photos: [routed],
+            exportEditedJPEGs: true,
+            jpegQuality: 0.90,
+            jpegSubfolderName: nil
+        )
+        let summary = try await RoutedTransferService().execute(
+            plan,
+            categoryNameProvider: { $0 == peopleCategoryID ? "People" : nil }
+        )
+
+        #expect(summary.sidecarFailures == 0)
+        #expect(summary.exportedJPEGCount == 2)
+        for person in ["Bryce", "Liam"] {
+            let folder = dst.appendingPathComponent(person)
+            #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("GROUP01.png").path))
+            #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("GROUP01.duckedit").path))
+            #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("GROUP01.jpg").path))
+        }
+        // Source files cleaned up after move
+        #expect(!FileManager.default.fileExists(atPath: png.path))
+        #expect(!FileManager.default.fileExists(atPath: duckEditURL.path))
+    }
+
+    // MARK: - 5. ViewModel Develop Actions
+
+    @MainActor
+    @Test("PhotoLibraryViewModel updates, flushes, resets, copies, and pastes edits preserving geometry")
+    func viewModelDevelopLifecycle() async throws {
+        let dir = try makeTempDir("DuckSortVMDevelop")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let u1 = dir.appendingPathComponent("VM01.jpg")
+        let u2 = dir.appendingPathComponent("VM02.jpg")
+        try Data([0x01]).write(to: u1)
+        try Data([0x02]).write(to: u2)
+
+        let p1 = PhotoSet(baseName: "VM01", mediaFiles: [u1], editPath: nil)
+        let p2 = PhotoSet(baseName: "VM02", mediaFiles: [u2], editPath: nil)
+
+        // Seed p2 with a unique crop and rotation
+        var p2Existing = PhotoEditRecipe()
+        p2Existing.cropRect = NormalizedRect(x: 0.1, y: 0.2, width: 0.6, height: 0.5)
+        p2Existing.rotationQuarterTurns = 1
+        let p2Saved = try EditSidecarStore.save(p2Existing, for: p2)
+
+        let vm = PhotoLibraryViewModel()
+        vm.photoSets = [p1, p2.withDuckEditPath(p2Saved)]
+        await Task.yield()
+        let p1Index = try #require(vm.filteredPhotoSets.firstIndex(where: { $0.id == p1.id }))
+        vm.focusedPhotoIndex = p1Index
+
+        vm.loadActiveEditRecipe(for: p1.id)
+        #expect(vm.activeEditRecipe.isIdentity)
+
+        var edit = PhotoEditRecipe()
+        edit.exposure = 55
+        edit.contrast = 18
+        edit.temperature = 14
+        edit.rotationQuarterTurns = 3
+        vm.updateActiveEditRecipe(edit, for: p1.id)
+        #expect(vm.activeEditRecipe.exposure == 55)
+        #expect((vm.editVersionByPhotoID[p1.id] ?? 0) >= 1)
+        #expect(vm.photoSets[0].hasDuckEdit)
+
+        vm.flushActiveEditSave()
+        let p1Disk = EditSidecarStore.sidecarURL(forMediaURL: u1)
+        #expect(FileManager.default.fileExists(atPath: p1Disk.path))
+
+        // Copy from p1 and paste onto p2 — color/light transfers, p2's crop & rotation stay intact
+        vm.copyFocusedPhotoEdits()
+        var selSets = vm.photoSets
+        selSets[0].isSelected = false
+        selSets[1].isSelected = true
+        vm.photoSets = selSets
+        await Task.yield()
+        vm.pasteEditsToSelection()
+        let p2After = EditSidecarStore.load(for: vm.photoSets[1])
+        #expect(p2After.exposure == 55)
+        #expect(p2After.contrast == 18)
+        #expect(p2After.temperature == 14)
+        #expect(p2After.cropRect == p2Existing.cropRect)
+        #expect(p2After.rotationQuarterTurns == 1)
+
+        // Reset p1 removes its `.duckedit` sidecar after flush
+        vm.focusedPhotoIndex = try #require(vm.filteredPhotoSets.firstIndex(where: { $0.id == p1.id }))
+        vm.resetFocusedPhotoEdits()
+        vm.flushActiveEditSave()
+        #expect(vm.activeEditRecipe.isIdentity)
+        #expect(!FileManager.default.fileExists(atPath: p1Disk.path))
     }
 }

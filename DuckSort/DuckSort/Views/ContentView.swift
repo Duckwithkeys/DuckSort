@@ -129,6 +129,24 @@ struct ContentView: View {
                 }
                 .help("Close viewer (Esc)")
             }
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    if viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust {
+                        viewModel.viewerInspectorTab = .info
+                    } else {
+                        viewModel.openDevelopForFocusedPhoto()
+                    }
+                } label: {
+                    Label {
+                        Text("Adjust")
+                    } icon: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust ? Theme.Color.accent : Theme.Color.textSecondary)
+                    }
+                }
+                .help("Toggle built-in Develop Adjust inspector")
+            }
         } else {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -265,6 +283,15 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var trailingToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                viewModel.openDevelopForFocusedPhoto()
+            } label: {
+                Label("Adjust", systemImage: "slider.horizontal.3")
+                    .foregroundStyle(Theme.Color.textSecondary)
+            }
+            .disabled(viewModel.filteredPhotoSets.isEmpty)
+            .help("Edit selected photo in Develop")
+
             PeopleToolbarMenu(
                 viewModel: viewModel,
                 review: viewModel.peopleReview,
