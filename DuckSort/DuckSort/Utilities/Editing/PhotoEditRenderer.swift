@@ -1641,10 +1641,10 @@ actor PhotoEditRenderer {
 
     private func makeCurvesLUTImage(_ curves: CurvesSettings) -> CIImage? {
         let count = 256
-        let masterLUT = evaluateMonotoneCurve(curves.master, samples: count)
-        let redLUT = evaluateMonotoneCurve(curves.red, samples: count)
-        let greenLUT = evaluateMonotoneCurve(curves.green, samples: count)
-        let blueLUT = evaluateMonotoneCurve(curves.blue, samples: count)
+        let masterLUT = Self.evaluateMonotoneCurve(curves.master, samples: count)
+        let redLUT = Self.evaluateMonotoneCurve(curves.red, samples: count)
+        let greenLUT = Self.evaluateMonotoneCurve(curves.green, samples: count)
+        let blueLUT = Self.evaluateMonotoneCurve(curves.blue, samples: count)
 
         func sampleLUT(_ lut: [Float], at x: Float) -> Float {
             let pos = min(max(x, 0), 1) * Float(lut.count - 1)
@@ -1676,7 +1676,7 @@ actor PhotoEditRenderer {
         )
     }
 
-    private func evaluateMonotoneCurve(_ rawPoints: [CurvePoint], samples: Int = 256) -> [Float] {
+    nonisolated static func evaluateMonotoneCurve(_ rawPoints: [CurvePoint], samples: Int = 256) -> [Float] {
         // Deduplicate very close x coordinates and sort
         let sorted = rawPoints.sorted { $0.x < $1.x }
         var pts: [CurvePoint] = []

@@ -14,6 +14,7 @@ import Foundation
 import ImageIO
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 @testable import DuckSort
 
 @Suite("Develop Engine Tests")
@@ -1273,17 +1274,17 @@ struct DevelopEngineTests {
         #expect(midLuma > cornerLuma + 20)
     }
 
-    @Test("SynchronizedZoomState clamps zoom (0.5...8.0) and pan offsets cleanly")
+    @Test("SynchronizedZoomState clamps zoom (0.5...32.0) and pan offsets cleanly")
     func zoomStateBoundsAndPanClamping() {
         #expect(SynchronizedZoomState.clampedZoom(0.1) == 0.5)
-        #expect(SynchronizedZoomState.clampedZoom(20.0) == 8.0)
+        #expect(SynchronizedZoomState.clampedZoom(64.0) == 32.0)
         #expect(SynchronizedZoomState.clampedZoom(2.5) == 2.5)
 
         let state = SynchronizedZoomState()
-        state.setZoom(10.0)
-        #expect(state.zoomScale == 8.0)
+        state.setZoom(40.0)
+        #expect(state.zoomScale == 32.0)
         state.zoomOut()
-        #expect(state.zoomScale < 8.0)
+        #expect(state.zoomScale < 32.0)
         state.setZoom(0.2)
         #expect(state.zoomScale == 0.5)
         #expect(state.panOffset == .zero)
@@ -1309,6 +1310,31 @@ struct DevelopEngineTests {
         )
         #expect(zoomedPan.width == 548)
         #expect(zoomedPan.height == -398)
+    }
+
+    @Test("Multiplicative pinch zoom and logarithmic slider round-trip across 0.5x...32x")
+    func multiplicativeAndLogZoomMapping() {
+        for target in [CGFloat(0.5), 1.0, 4.0, 16.0, 32.0] {
+            let slider = SynchronizedZoomState.zoomToSlider(target)
+            let restored = SynchronizedZoomState.sliderToZoom(slider)
+            #expect(abs(restored - target) < 0.001)
+        }
+
+        let state = SynchronizedZoomState()
+        state.setZoom(1.0)
+        state.pinchScale = 1.5
+        #expect(abs(state.effectiveZoom - 1.5) < 0.001)
+
+        state.setZoom(16.0)
+        state.pinchScale = 1.5
+        #expect(abs(state.effectiveZoom - 24.0) < 0.001)
+
+        state.pinchScale = 3.0
+        #expect(state.effectiveZoom == 32.0)
+
+        state.setZoom(16.0)
+        state.pinchScale = 0.5
+        #expect(abs(state.effectiveZoom - 8.0) < 0.001)
     }
 
     @Test("Fine Vignette controls: Circle, Rotation, Center Offset, Size, and Highlights Protection")
@@ -1744,5 +1770,170 @@ struct DevelopEngineTests {
         #expect(!vm.showMaskOverlay)
         #expect(!vm.photoSets[0].hasDuckEdit)
         #expect(!FileManager.default.fileExists(atPath: sidecarURL.path))
+    }
+
+    @Test("skipCropRect keeps full frame in Crop mode and crops when false")
+    func skipCropRectBehavior() async throws {
+        let dir = try makeTempDir("DuckSortSkipCrop")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("test.png")
+        let ci = splitLRCI(
+            left: CIColor(red: 0.2, green: 0.4, blue: 0.6),
+            right: CIColor(red: 0.8, green: 0.5, blue: 0.3),
+            width: 120,
+            height: 80
+        )
+        let ctx = CIContext()
+        let cgSrc = try #require(ctx.createCGImage(ci, from: ci.extent))
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgSrc, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        var recipe = PhotoEditRecipe()
+        recipe.cropRect = NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+
+        let uncropped = try #require(await PhotoEditRenderer.shared.renderPreview(
+            sourceURL: url,
+            recipe: recipe,
+            maxDimension: 400,
+            skipCropRect: true
+        ))
+        let cropped = try #require(await PhotoEditRenderer.shared.renderPreview(
+            sourceURL: url,
+            recipe: recipe,
+            maxDimension: 400,
+            skipCropRect: false
+        ))
+
+        #expect(uncropped.width == 120)
+        #expect(uncropped.height == 80)
+        #expect(cropped.width == 60)
+        #expect(cropped.height == 40)
+    }
+
+    @Test("Every single AdjustmentSet slider and control produces measurable pixel change")
+    func everySingleAdjustmentSliderProducesMeasurableChange() async throws {
+        let renderer = PhotoEditRenderer.shared
+        // Rich textured RGB gradient + dark/mid/light checkerboard so Clarity, Texture, Sharpen, Grain,
+        // Shadows, Highlights, Selective Color, Curves, Levels, etc. all have strong signal.
+        let width = 64
+        let height = 64
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let idx = (y * width + x) * 4
+                let fx = Double(x) / Double(width - 1)
+                let fy = Double(y) / Double(height - 1)
+                let checker = ((x / 4 + y / 4) % 2 == 0) ? 18.0 : -18.0
+                let baseR: Double
+                let baseG: Double
+                let baseB: Double
+                if y < height / 3 {
+                    // Saturated red/orange/yellow/blue swatches
+                    let band = x / 16
+                    switch band {
+                    case 0: (baseR, baseG, baseB) = (220, 45, 40)
+                    case 1: (baseR, baseG, baseB) = (45, 200, 75)
+                    case 2: (baseR, baseG, baseB) = (45, 110, 225)
+                    default: (baseR, baseG, baseB) = (225, 185, 50)
+                    }
+                } else {
+                    let l = 25.0 + fx * 200.0 + checker * (0.4 + 0.6 * fy)
+                    baseR = l * (0.9 + 0.1 * fy)
+                    baseG = l
+                    baseB = l * (1.1 - 0.1 * fy)
+                }
+                bytes[idx] = UInt8(max(0, min(255, baseR)))
+                bytes[idx + 1] = UInt8(max(0, min(255, baseG)))
+                bytes[idx + 2] = UInt8(max(0, min(255, baseB)))
+                bytes[idx + 3] = 255
+            }
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
+        let cgFixture = try #require(CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ))
+        let source = CIImage(cgImage: cgFixture)
+
+        let baseline = renderPixels(try #require(await renderer.renderCGImage(from: source, recipe: .identity)))
+
+        func meanAbsDiff(_ a: [UInt8], _ b: [UInt8]) -> Double {
+            guard a.count == b.count, !a.isEmpty else { return 0 }
+            var sum = 0.0
+            var count = 0
+            for i in stride(from: 0, to: a.count, by: 4) {
+                sum += abs(Double(a[i]) - Double(b[i]))
+                sum += abs(Double(a[i + 1]) - Double(b[i + 1]))
+                sum += abs(Double(a[i + 2]) - Double(b[i + 2]))
+                count += 3
+            }
+            return sum / Double(max(count, 1))
+        }
+
+        let cases: [(String, (inout AdjustmentSet) -> Void)] = [
+            ("WB Temperature", { $0.whiteBalanceEnabled = true; $0.temperature = 65 }),
+            ("WB Tint", { $0.whiteBalanceEnabled = true; $0.tint = 65 }),
+            ("Exposure", { $0.exposure = 80 }),
+            ("Highlights", { $0.highlights = -80 }),
+            ("Shadows", { $0.shadows = 80 }),
+            ("Brightness", { $0.brightness = 50 }),
+            ("Contrast", { $0.contrast = 60 }),
+            ("Black Point", { $0.blackPoint = 50 }),
+            ("Whites", { $0.whites = 60 }),
+            ("Texture", { $0.texture = 90 }),
+            ("Clarity", { $0.clarity = 90 }),
+            ("Selective Clarity Shadows", { $0.selectiveClarityEnabled = true; $0.clarityShadows = 90 }),
+            ("Selective Clarity Midtones", { $0.selectiveClarityEnabled = true; $0.clarityMidtones = 90 }),
+            ("Selective Clarity Highlights", { $0.selectiveClarityEnabled = true; $0.clarityHighlights = 90 }),
+            ("Hue", { $0.hue = 45 }),
+            ("Saturation", { $0.saturation = 70 }),
+            ("Vibrance", { $0.vibrance = 80 }),
+            ("Selective Color Red", { $0.selectiveColorEnabled = true; $0.selectiveColor.red.hue = 70 }),
+            ("Selective Color Blue", { $0.selectiveColorEnabled = true; $0.selectiveColor.blue.luminance = -70 }),
+            ("Color Balance Master", { $0.colorBalanceEnabled = true; $0.colorBalance.master = ColorWheelValue(hue: 25, saturation: 70, luminance: 0) }),
+            ("Color Balance Shadows", { $0.colorBalanceEnabled = true; $0.colorBalance.shadows = ColorWheelValue(hue: 210, saturation: 70, luminance: 0) }),
+            ("Color Balance Midtones", { $0.colorBalanceEnabled = true; $0.colorBalance.midtones = ColorWheelValue(hue: 120, saturation: 70, luminance: 0) }),
+            ("Color Balance Highlights", { $0.colorBalanceEnabled = true; $0.colorBalance.highlights = ColorWheelValue(hue: 45, saturation: 70, luminance: 0) }),
+            ("Levels RGB", { $0.levelsEnabled = true; $0.levels.rgb.mid = 0.3 }),
+            ("Levels Red", { $0.levelsEnabled = true; $0.levels.red.white = 0.7 }),
+            ("Levels Green", { $0.levelsEnabled = true; $0.levels.green.black = 0.25 }),
+            ("Levels Blue", { $0.levelsEnabled = true; $0.levels.blue.mid = 0.7 }),
+            ("Curves Master", { $0.curvesEnabled = true; $0.curves.master = [CurvePoint(x: 0, y: 0), CurvePoint(x: 0.5, y: 0.78), CurvePoint(x: 1, y: 1)] }),
+            ("Curves Red", { $0.curvesEnabled = true; $0.curves.red = [CurvePoint(x: 0, y: 0), CurvePoint(x: 0.5, y: 0.8), CurvePoint(x: 1, y: 1)] }),
+            ("Curves Green", { $0.curvesEnabled = true; $0.curves.green = [CurvePoint(x: 0, y: 0), CurvePoint(x: 0.5, y: 0.2), CurvePoint(x: 1, y: 1)] }),
+            ("Curves Blue", { $0.curvesEnabled = true; $0.curves.blue = [CurvePoint(x: 0, y: 0), CurvePoint(x: 0.5, y: 0.82), CurvePoint(x: 1, y: 1)] }),
+            ("Replace Color", { $0.replaceColor = ReplaceColorSettings(isEnabled: true, fromHue: 0.0, toHue: 0.45, range: 60, intensity: 100) }),
+            ("Fade Blacks", { $0.fadeEnabled = true; $0.fadeBlacks = 70 }),
+            ("Fade Whites", { $0.fadeEnabled = true; $0.fadeWhites = 70 }),
+            ("Black & White", { $0.blackAndWhite.isEnabled = true; $0.blackAndWhite.intensity = 100 }),
+            ("Color Monochrome", { $0.monochromeEnabled = true; $0.monochromeIntensity = 80 }),
+            ("Channel Mixer", { $0.channelMixerEnabled = true; $0.channelMixer.redOutR = 20; $0.channelMixer.redOutB = 80 }),
+            ("Invert Colors", { $0.invertColors = true }),
+            ("Vignette Dark", { $0.vignetteEnabled = true; $0.vignetteExposure = -80 }),
+            ("Vignette Inverted", { $0.vignetteEnabled = true; $0.vignetteExposure = 80 }),
+            ("Sharpen", { $0.sharpenEnabled = true; $0.sharpenIntensity = 90; $0.sharpenRadius = 2.0 }),
+            ("Grain", { $0.grainEnabled = true; $0.grainIntensity = 80; $0.grainSize = 120 }),
+        ]
+
+        for (label, mutate) in cases {
+            var r = PhotoEditRecipe()
+            mutate(&r.base)
+            let cg = try #require(await renderer.renderCGImage(from: source, recipe: r), "\(label) returned nil")
+            let px = renderPixels(cg)
+            let diff = meanAbsDiff(baseline, px)
+            #expect(diff > 0.25, "\(label) had negligible pixel diff: \(diff)")
+        }
     }
 }

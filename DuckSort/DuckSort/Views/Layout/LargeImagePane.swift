@@ -14,15 +14,23 @@ import ImageIO
 
 final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
     static let minZoom: CGFloat = 0.5
-    static let maxZoom: CGFloat = 8.0
+    static let maxZoom: CGFloat = 32.0
 
     @Published var zoomScale: CGFloat = 1.0
-    @Published var currentAmount: CGFloat = 0.0
+    @Published var pinchScale: CGFloat = 1.0
     @Published var panOffset: CGSize = .zero
     @Published var accumulatedPan: CGSize = .zero
 
     static func clampedZoom(_ value: CGFloat) -> CGFloat {
         max(minZoom, min(maxZoom, value))
+    }
+
+    static func zoomToSlider(_ zoom: CGFloat) -> Double {
+        log2(Double(clampedZoom(zoom)))
+    }
+
+    static func sliderToZoom(_ value: Double) -> CGFloat {
+        clampedZoom(CGFloat(pow(2.0, value)))
     }
 
     static func clampedPanOffset(
@@ -41,12 +49,12 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
     }
 
     var effectiveZoom: CGFloat {
-        Self.clampedZoom(zoomScale + currentAmount)
+        Self.clampedZoom(zoomScale * pinchScale)
     }
 
     func reset() {
         zoomScale = 1.0
-        currentAmount = 0.0
+        pinchScale = 1.0
         panOffset = .zero
         accumulatedPan = .zero
     }
@@ -56,9 +64,9 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
     }
 
     func zoomIn() {
-        let next = Self.clampedZoom(zoomScale * 1.25)
+        let next = Self.clampedZoom(zoomScale * 1.35)
         zoomScale = next
-        currentAmount = 0
+        pinchScale = 1.0
         if next <= 1.0 {
             panOffset = .zero
             accumulatedPan = .zero
@@ -66,9 +74,9 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
     }
 
     func zoomOut() {
-        let next = Self.clampedZoom(zoomScale / 1.25)
+        let next = Self.clampedZoom(zoomScale / 1.35)
         zoomScale = next
-        currentAmount = 0
+        pinchScale = 1.0
         if next <= 1.0 {
             panOffset = .zero
             accumulatedPan = .zero
@@ -80,7 +88,7 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
             reset()
         } else {
             zoomScale = 2.0
-            currentAmount = 0
+            pinchScale = 1.0
             panOffset = .zero
             accumulatedPan = .zero
         }
@@ -89,7 +97,7 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
     func setZoom(_ value: CGFloat) {
         let next = Self.clampedZoom(value)
         zoomScale = next
-        currentAmount = 0
+        pinchScale = 1.0
         if next <= 1.0 {
             panOffset = .zero
             accumulatedPan = .zero
@@ -108,6 +116,7 @@ struct LargeImagePane: View {
     var developToolMode: PhotoLibraryViewModel.DevelopToolMode = .adjust
     var preferRAWPreview: Bool = false
     var hasInteractiveOverlayTool: Bool = false
+    var clipsToBounds: Bool = true
     var onEdit: (() -> Void)? = nil
     @StateObject private var imageLoader = LargeImageLoader()
     @State private var editedPreview: NSImage? = nil
@@ -174,7 +183,7 @@ struct LargeImagePane: View {
                                 if let highRes = highResImage {
                                     Image(nsImage: highRes)
                                         .resizable()
-                                        .interpolation(.high)
+                                        .interpolation(effZoom >= 10.0 ? .none : .high)
                                         .frame(width: fitSize.width, height: fitSize.height)
                                         .transition(.opacity)
                                         .grayscale(photoSet.pick == -1 ? 0.8 : 0)
@@ -215,7 +224,7 @@ struct LargeImagePane: View {
                                     let factor = exp(delta * 0.03)
                                     let next = SynchronizedZoomState.clampedZoom(zoomState.zoomScale * factor)
                                     zoomState.zoomScale = next
-                                    zoomState.currentAmount = 0
+                                    zoomState.pinchScale = 1.0
                                     if next <= 1.0 {
                                         zoomState.panOffset = .zero
                                         zoomState.accumulatedPan = .zero
@@ -238,12 +247,12 @@ struct LargeImagePane: View {
                         .gesture(
                             MagnificationGesture()
                                 .onChanged { value in
-                                    zoomState.currentAmount = value - 1.0
+                                    zoomState.pinchScale = max(0.05, value)
                                 }
-                                .onEnded { _ in
-                                    let next = SynchronizedZoomState.clampedZoom(zoomState.zoomScale + zoomState.currentAmount)
+                                .onEnded { value in
+                                    let next = SynchronizedZoomState.clampedZoom(zoomState.zoomScale * max(0.05, value))
                                     zoomState.zoomScale = next
-                                    zoomState.currentAmount = 0
+                                    zoomState.pinchScale = 1.0
                                     if next <= 1.0 {
                                         zoomState.panOffset = .zero
                                         zoomState.accumulatedPan = .zero
@@ -263,7 +272,7 @@ struct LargeImagePane: View {
                             DragGesture(minimumDistance: 4)
                                 .onChanged { value in
                                     guard !hasInteractiveOverlayTool,
-                                          (zoomState.zoomScale + zoomState.currentAmount) > 1.0 else { return }
+                                          zoomState.effectiveZoom > 1.0 else { return }
                                     let next = CGSize(
                                         width: zoomState.accumulatedPan.width + value.translation.width,
                                         height: zoomState.accumulatedPan.height + value.translation.height
@@ -300,7 +309,7 @@ struct LargeImagePane: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
+                    .clippedIf(clipsToBounds)
                 } else if imageLoader.loadError == nil {
                     ProgressView()
                         .tint(.white)
@@ -328,11 +337,13 @@ struct LargeImagePane: View {
             showOriginal: showOriginal,
             hasRecipe: (editRecipe?.isIdentity == false),
             isCropMode: (isAdjustOverlayVisible && developToolMode == .crop),
-            preferRAW: preferRAWPreview
+            preferRAW: preferRAWPreview,
+            highResZoom: zoomState.zoomScale > 2.2
         )) {
             let isCropMode = (isAdjustOverlayVisible && developToolMode == .crop)
             let hasRecipe = (editRecipe?.isIdentity == false)
             let preferRAW = (preferRAWPreview && photoSet.hasRAWAndJPEG)
+            let highResZoom = zoomState.zoomScale > 2.2
             let needsUncroppedRender = isCropMode && editRecipe != nil && !(editRecipe?.cropRect.isFull ?? true)
             let shouldRenderFromMaster = (hasRecipe || needsUncroppedRender || preferRAW) && !showOriginal
 
@@ -366,7 +377,7 @@ struct LargeImagePane: View {
             if let cg = await PhotoEditRenderer.shared.renderPreview(
                 sourceURL: sourceURL,
                 recipe: recipeToRender,
-                maxDimension: 1800,
+                maxDimension: highResZoom ? 3600 : 1800,
                 skipCropRect: isCropMode
             ), !Task.isCancelled {
                 editedPreview = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -388,6 +399,7 @@ struct LargeImagePane: View {
         let hasRecipe: Bool
         let isCropMode: Bool
         let preferRAW: Bool
+        let highResZoom: Bool
     }
 }
 
@@ -812,6 +824,17 @@ final class LargeImageLoader: ObservableObject {
             self.loadedURL = url
         } else if image == nil {
             loadError = "Failed to load image"
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func clippedIf(_ shouldClip: Bool) -> some View {
+        if shouldClip {
+            self.clipped()
+        } else {
+            self
         }
     }
 }

@@ -118,34 +118,152 @@ struct ContentView: View {
             }
     }
 
+    private var activeViewerZoomState: SynchronizedZoomState {
+        let count = viewModel.selectedPhotoSets.count
+        return (count >= 2 && count <= 4) ? viewModel.sharedZoomState : viewModel.singleZoomState
+    }
+
     @ToolbarContentBuilder
     private var mainToolbar: some ToolbarContent {
         if viewModel.isLargeImageViewerOpen {
+            let activePhoto = viewModel.currentFocusedPhotoSet
+            let hasDevelopEdit = !viewModel.activeEditRecipe.isIdentity
+
             ToolbarItem(placement: .navigation) {
                 Button {
                     viewModel.closeLargeImageViewer()
                 } label: {
-                    Label("Close Viewer", systemImage: "rectangle.grid.3x3")
+                    Label("Grid", systemImage: "rectangle.grid.3x3")
                 }
-                .help("Close viewer (Esc)")
+                .help("Back to grid (Esc)")
+            }
+
+            if let photo = activePhoto {
+                ToolbarItem(placement: .navigation) {
+                    HStack(spacing: 6) {
+                        Text(photo.baseName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 110, alignment: .leading)
+
+                        ViewerToolbarSourceBadge(viewModel: viewModel, photo: photo)
+                    }
+                    .padding(.horizontal, 4)
+                }
+            }
+
+            ToolbarItem(placement: .principal) {
+                ViewerToolbarZoomControl(zoomState: activeViewerZoomState)
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    if !viewModel.isInspectorOpen || viewModel.viewerInspectorTab != .adjust {
+                        viewModel.openDevelopForFocusedPhoto()
+                    }
+                    viewModel.autoEnhanceFocusedPhoto()
+                } label: {
+                    if viewModel.isAutoEnhancing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Label("ML Auto Enhance", systemImage: "wand.and.stars")
+                    }
+                }
+                .disabled(viewModel.isAutoEnhancing || activePhoto == nil)
+                .help("Auto-enhance all adjustments with ML")
+
+                if hasDevelopEdit || (activePhoto?.hasDuckEdit == true) {
+                    Button {
+                        viewModel.revertFocusedPhotoToOriginal()
+                    } label: {
+                        Label("Revert", systemImage: "arrow.uturn.backward")
+                    }
+                    .help("Revert to Original — remove all edits and .duckedit sidecar")
+                }
+
+                if hasDevelopEdit {
+                    Button {
+                        viewModel.isComparingOriginal.toggle()
+                    } label: {
+                        Label {
+                            Text("Compare")
+                        } icon: {
+                            Image(systemName: "rectangle.split.2x1")
+                                .foregroundStyle(viewModel.isComparingOriginal ? Theme.Color.warning : .primary)
+                        }
+                    }
+                    .help("Compare Original vs Edited")
+                }
+
+                Menu {
+                    Section("Export Edited File") {
+                        ForEach(ExportImageFormat.allCases) { fmt in
+                            Button {
+                                viewModel.exportFocusedPhoto(format: fmt, quality: 0.92)
+                            } label: {
+                                Label("Export as \(fmt.displayName)…", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                .menuIndicator(.hidden)
+                .help("Export edited photo (JPEG, HEIC, HEIF, PNG, TIFF)")
+
+                Button {
+                    viewModel.openFocusedPhotoInPhotomator()
+                } label: {
+                    Label("Photomator", systemImage: "arrow.up.forward.app")
+                }
+                .help("Open in Photomator (E)")
             }
 
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    if viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust {
-                        viewModel.viewerInspectorTab = .info
-                    } else {
-                        viewModel.openDevelopForFocusedPhoto()
+                Picker("Inspector Mode", selection: Binding(
+                    get: { viewModel.viewerInspectorTab },
+                    set: { newTab in
+                        if newTab == .adjust {
+                            viewModel.openDevelopForFocusedPhoto()
+                        } else {
+                            viewModel.viewerInspectorTab = newTab
+                            if !viewModel.isInspectorOpen {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    viewModel.isInspectorOpen = true
+                                }
+                            }
+                        }
                     }
-                } label: {
-                    Label {
-                        Text("Adjust")
-                    } icon: {
-                        Image(systemName: "slider.horizontal.3")
-                            .foregroundStyle(viewModel.isInspectorOpen && viewModel.viewerInspectorTab == .adjust ? Theme.Color.accent : Theme.Color.textSecondary)
+                )) {
+                    ForEach(PhotoLibraryViewModel.ViewerInspectorTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
                     }
                 }
-                .help("Toggle built-in Develop Adjust inspector")
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 118)
+                .help("Switch between Info and Adjust inspector")
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        viewModel.isInspectorOpen.toggle()
+                    }
+                } label: {
+                    Label("Inspector", systemImage: "sidebar.right")
+                }
+                .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
+
+                Button {
+                    viewModel.closeLargeImageViewer()
+                } label: {
+                    Label("Close", systemImage: "xmark")
+                }
+                .help("Close Viewer (Esc)")
             }
         } else {
             ToolbarItem(placement: .navigation) {
@@ -918,10 +1036,8 @@ struct ZoomToolbarGroupInner: View {
     var body: some View {
         HStack(spacing: 8) {
             Button {
-                withAnimation(.spring()) {
-                    zoomState.zoomScale = max(0.5, min(5.0, zoomState.zoomScale * 0.7))
-                    zoomState.panOffset = .zero
-                    zoomState.accumulatedPan = .zero
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                    zoomState.zoomOut()
                 }
             } label: {
                 Image(systemName: "minus.magnifyingglass")
@@ -934,16 +1050,14 @@ struct ZoomToolbarGroupInner: View {
             .onHover { isZoomOutHovered = $0 }
             .help("Zoom Out")
             
-            Text(String(format: "%.0f%%", (zoomState.zoomScale + zoomState.currentAmount) * 100))
+            Text(String(format: "%.0f%%", zoomState.effectiveZoom * 100))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(Theme.Color.textPrimary)
                 .frame(width: 44, alignment: .center)
             
             Button {
-                withAnimation(.spring()) {
-                    zoomState.zoomScale = max(0.5, min(5.0, zoomState.zoomScale * 1.4))
-                    zoomState.panOffset = .zero
-                    zoomState.accumulatedPan = .zero
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                    zoomState.zoomIn()
                 }
             } label: {
                 Image(systemName: "plus.magnifyingglass")
@@ -957,10 +1071,8 @@ struct ZoomToolbarGroupInner: View {
             .help("Zoom In")
             
             Button {
-                withAnimation(.spring()) {
-                    zoomState.zoomScale = 1.0
-                    zoomState.panOffset = .zero
-                    zoomState.accumulatedPan = .zero
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                    zoomState.reset()
                 }
             } label: {
                 Image(systemName: "arrow.2.squarepath")
@@ -973,5 +1085,171 @@ struct ZoomToolbarGroupInner: View {
             .onHover { isResetZoomHovered = $0 }
             .help("Reset Zoom")
         }
+    }
+}
+
+private struct ViewerToolbarSourceBadge: View {
+    @ObservedObject var viewModel: PhotoLibraryViewModel
+    let photo: PhotoSet
+
+    private func sourceColor(for kind: ActiveViewerSourceKind) -> Color {
+        switch kind {
+        case .raw:   return .blue
+        case .jpeg:  return .green
+        case .heif:  return .purple
+        case .png:   return .teal
+        case .tiff:  return .orange
+        case .other: return .gray
+        }
+    }
+
+    var body: some View {
+        let activeKind = viewModel.activeViewerSourceKind
+        let hasDevelopEdit = !viewModel.activeEditRecipe.isIdentity
+
+        if photo.hasRAWAndJPEG {
+            HStack(spacing: 2) {
+                sourceTogglePill(
+                    label: "RAW",
+                    color: .blue,
+                    isActive: activeKind == .raw,
+                    isInteractive: !hasDevelopEdit && !viewModel.isComparingOriginal
+                ) {
+                    viewModel.preferRAWPreviewInViewer = true
+                }
+                sourceTogglePill(
+                    label: "JPEG",
+                    color: .green,
+                    isActive: activeKind == .jpeg,
+                    isInteractive: !hasDevelopEdit && !viewModel.isComparingOriginal
+                ) {
+                    viewModel.preferRAWPreviewInViewer = false
+                }
+            }
+            .padding(2)
+            .background(Color.white.opacity(0.08), in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.7))
+            .help(hasDevelopEdit
+                  ? "Developing non-destructively from RAW master (Blue). Toggle Compare to inspect original JPEG."
+                  : "Active preview source — Blue = RAW, Green = JPEG. Click to switch.")
+        } else {
+            let col = sourceColor(for: activeKind)
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(col)
+                    .frame(width: 6, height: 6)
+                Text(activeKind.rawValue)
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(col.opacity(0.28), in: Capsule())
+            .overlay(Capsule().stroke(col.opacity(0.75), lineWidth: 0.8))
+            .help("Viewing \(activeKind.rawValue) (\(viewModel.activeViewerSourceFilename))")
+        }
+    }
+
+    private func sourceTogglePill(
+        label: String,
+        color: Color,
+        isActive: Bool,
+        isInteractive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            if isInteractive { action() }
+        } label: {
+            HStack(spacing: 3) {
+                if isActive {
+                    Circle()
+                        .fill(color)
+                        .frame(width: 5.5, height: 5.5)
+                        .shadow(color: color.opacity(0.9), radius: 2)
+                }
+                Text(label)
+                    .font(.system(size: 9.5, weight: isActive ? .bold : .medium, design: .rounded))
+                    .foregroundStyle(isActive ? .white : Theme.Color.textTertiary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(isActive ? color.opacity(0.32) : Color.clear, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(isActive ? color.opacity(0.85) : Color.clear, lineWidth: 0.8)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ViewerToolbarZoomControl: View {
+    @ObservedObject var zoomState: SynchronizedZoomState
+
+    private var zoomLabel: String {
+        let z = zoomState.effectiveZoom
+        if abs(z - 1.0) < 0.02 { return "Fit" }
+        return "\(Int((z * 100.0).rounded()))%"
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                zoomState.zoomOut()
+            } label: {
+                Image(systemName: "minus.magnifyingglass")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.Color.textSecondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Zoom Out (⌘−)")
+
+            Slider(
+                value: Binding(
+                    get: { SynchronizedZoomState.zoomToSlider(zoomState.effectiveZoom) },
+                    set: { zoomState.setZoom(SynchronizedZoomState.sliderToZoom($0)) }
+                ),
+                in: -1.0...5.0
+            )
+            .controlSize(.mini)
+            .frame(width: 82)
+            .help("Pixel-level Zoom (\(Int((zoomState.effectiveZoom * 100).rounded()))%)")
+
+            Button {
+                zoomState.zoomIn()
+            } label: {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.Color.textSecondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Zoom In (⌘+)")
+
+            Button {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                    zoomState.toggleFitOrZoom()
+                }
+            } label: {
+                Text(zoomLabel)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(abs(zoomState.effectiveZoom - 1.0) < 0.02 ? Theme.Color.textSecondary : .white)
+                    .frame(minWidth: 38)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        abs(zoomState.effectiveZoom - 1.0) < 0.02 ? Color.white.opacity(0.08) : Color.accentColor.opacity(0.35),
+                        in: Capsule()
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Fit / 200% Zoom (⌘0 for Fit, ⌘1 for 200%)")
+        }
+        .padding(.horizontal, 6)
     }
 }

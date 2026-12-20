@@ -19,30 +19,13 @@ struct LargeImageViewerSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Keep the macOS titlebar band clear so the Info | Adjust picker
-            // sits cleanly below the window toolbar and stays clickable.
-            (viewModel.viewerInspectorTab == .adjust ? Color(white: 0.095) : Theme.Color.sidebarBackground)
+            // Clear the unified macOS Liquid Glass titlebar/toolbar band so
+            // both Info and Adjust share the exact same translucent glass backdrop.
+            Color.clear
                 .frame(height: 52)
-                .overlay(
-                    Rectangle()
-                        .fill(Theme.Color.separator)
-                        .frame(height: 1),
-                    alignment: .bottom
-                )
-
-            Picker("Inspector Tab", selection: $viewModel.viewerInspectorTab) {
-                ForEach(PhotoLibraryViewModel.ViewerInspectorTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, Theme.Space.s12)
-            .padding(.vertical, Theme.Space.s8)
-            .background(viewModel.viewerInspectorTab == .adjust ? Color(white: 0.095) : Color.clear)
 
             Divider()
-                .background(Theme.Color.separator)
+                .background(Theme.Color.separator.opacity(0.6))
 
             if viewModel.viewerInspectorTab == .adjust, let photo = viewModel.currentFocusedPhotoSet {
                 DevelopInspectorView(viewModel: viewModel, photo: photo)

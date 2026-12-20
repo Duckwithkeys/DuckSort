@@ -72,10 +72,10 @@ struct PhotomatorCard<Content: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
         )
     }
 }
@@ -423,6 +423,11 @@ struct LevelsControl: View {
     @Binding var levels: LevelsSettings
     let histogram: HistogramData?
     @State private var channel: LevelsTargetChannel = .rgb
+    @State private var activeHandle: Handle? = nil
+
+    private enum Handle {
+        case black, mid, white
+    }
 
     var body: some View {
         let chBinding = Binding<LevelsChannel>(
@@ -442,46 +447,78 @@ struct LevelsControl: View {
             HistogramCanvasView(histogram: histogram, height: 70)
                 .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
 
-            // Draggable Black / Mid / White sliders
+            // Single unified track gesture for Black / Mid / White handles
             GeometryReader { geo in
-                let w = geo.size.width
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Color.white.opacity(0.18)).frame(height: 2)
-                    levelsHandle(x: w * chBinding.wrappedValue.black, fill: Color(white: 0.25)) { f in
-                        var c = chBinding.wrappedValue
-                        c.black = min(max(f, 0), c.white - 0.05)
-                        chBinding.wrappedValue = c
-                    }
-                    levelsHandle(x: w * chBinding.wrappedValue.mid, fill: Color(white: 0.58)) { f in
-                        var c = chBinding.wrappedValue
-                        c.mid = min(max(f, 0.05), 0.95)
-                        chBinding.wrappedValue = c
-                    }
-                    levelsHandle(x: w * chBinding.wrappedValue.white, fill: .white) { f in
-                        var c = chBinding.wrappedValue
-                        c.white = min(max(f, c.black + 0.05), 1.0)
-                        chBinding.wrappedValue = c
-                    }
+                let w = max(geo.size.width, 1)
+                let h = geo.size.height
+                let c = chBinding.wrappedValue
+                let pad: CGFloat = 6
+                let usableW = max(w - pad * 2, 1)
+                let xFor: (Double) -> CGFloat = { pad + usableW * CGFloat(min(max($0, 0), 1)) }
+
+                ZStack {
+                    Capsule()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: 2)
+                        .padding(.horizontal, pad)
+
+                    Image(systemName: "arrowtriangle.up.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(white: 0.28))
+                        .shadow(color: .black.opacity(0.6), radius: 1)
+                        .position(x: xFor(c.black), y: h * 0.5)
+
+                    Image(systemName: "arrowtriangle.up.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(white: 0.62))
+                        .shadow(color: .black.opacity(0.6), radius: 1)
+                        .position(x: xFor(c.mid), y: h * 0.5)
+
+                    Image(systemName: "arrowtriangle.up.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.6), radius: 1)
+                        .position(x: xFor(c.white), y: h * 0.5)
                 }
                 .contentShape(Rectangle())
-            }
-            .frame(height: 18)
-        }
-    }
-
-    private func levelsHandle(x: Double, fill: Color, onDrag: @escaping (Double) -> Void) -> some View {
-        GeometryReader { geo in
-            Image(systemName: "arrowtriangle.up.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(fill)
-                .shadow(color: .black.opacity(0.5), radius: 1)
-                .position(x: max(6, min(geo.size.width - 6, x)), y: geo.size.height * 0.5)
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { drag in
-                            onDrag(Double(drag.location.x / max(geo.size.width, 1)))
+                            let current = chBinding.wrappedValue
+                            let handle: Handle
+                            if let existing = activeHandle {
+                                handle = existing
+                            } else {
+                                let dB = abs(drag.startLocation.x - xFor(current.black))
+                                let dM = abs(drag.startLocation.x - xFor(current.mid))
+                                let dW = abs(drag.startLocation.x - xFor(current.white))
+                                if dB <= dM && dB <= dW {
+                                    handle = .black
+                                } else if dW <= dM {
+                                    handle = .white
+                                } else {
+                                    handle = .mid
+                                }
+                                activeHandle = handle
+                            }
+                            let f = min(max(Double((drag.location.x - pad) / usableW), 0), 1)
+                            var updated = current
+                            switch handle {
+                            case .black:
+                                updated.black = min(f, updated.white - 0.05)
+                            case .mid:
+                                updated.mid = min(max(f, 0.05), 0.95)
+                            case .white:
+                                updated.white = max(f, updated.black + 0.05)
+                            }
+                            chBinding.wrappedValue = updated
+                        }
+                        .onEnded { _ in
+                            activeHandle = nil
                         }
                 )
+            }
+            .frame(height: 20)
         }
     }
 }
@@ -492,84 +529,176 @@ struct CurvesControl: View {
     @Binding var curves: CurvesSettings
     let histogram: HistogramData?
     @State private var channel: CurvesTargetChannel = .rgb
+    @State private var draggingIndex: Int? = nil
+
+    private var isChannelModified: Bool {
+        let pts = curves[channel].sorted { $0.x < $1.x }
+        guard pts.count == 2 else { return true }
+        return abs(pts[0].x) > 0.001 || abs(pts[0].y) > 0.001
+            || abs(pts[1].x - 1.0) > 0.001 || abs(pts[1].y - 1.0) > 0.001
+    }
 
     var body: some View {
         let pts = curves[channel].sorted { $0.x < $1.x }
+        let samples = PhotoEditRenderer.evaluateMonotoneCurve(pts, samples: 96)
+        let pad: CGFloat = 6
 
         VStack(spacing: 8) {
-            Picker("Channel", selection: $channel) {
-                ForEach(CurvesTargetChannel.allCases) { ch in
-                    Text(ch.rawValue).tag(ch)
+            HStack(spacing: 6) {
+                Picker("Channel", selection: $channel) {
+                    ForEach(CurvesTargetChannel.allCases) { ch in
+                        Text(ch.rawValue).tag(ch)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+
+                if isChannelModified {
+                    Button {
+                        curves[channel] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
+                        draggingIndex = nil
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .frame(width: 22, height: 22)
+                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset \(channel.rawValue) curve (Option-click an interior point to delete)")
                 }
             }
-            .labelsHidden()
-            .controlSize(.small)
 
             GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
+                let innerW = max(geo.size.width - pad * 2, 1)
+                let innerH = max(geo.size.height - pad * 2, 1)
+                let pointPos: (CurvePoint) -> CGPoint = { pt in
+                    CGPoint(x: pad + pt.x * innerW, y: pad + (1 - pt.y) * innerH)
+                }
 
                 ZStack {
-                    HistogramCanvasView(histogram: histogram, height: h, mono: true)
-                        .opacity(0.35)
+                    HistogramCanvasView(histogram: histogram, height: innerH, mono: true)
+                        .frame(width: innerW, height: innerH)
+                        .position(x: pad + innerW * 0.5, y: pad + innerH * 0.5)
+                        .opacity(0.32)
 
-                    // 4x4 grid
+                    // 4x4 grid + identity diagonal
                     Path { p in
-                        for i in 1..<4 {
-                            let fx = w * CGFloat(i) / 4
-                            let fy = h * CGFloat(i) / 4
-                            p.move(to: CGPoint(x: fx, y: 0)); p.addLine(to: CGPoint(x: fx, y: h))
-                            p.move(to: CGPoint(x: 0, y: fy)); p.addLine(to: CGPoint(x: w, y: fy))
+                        for i in 0...4 {
+                            let fx = pad + innerW * CGFloat(i) / 4
+                            let fy = pad + innerH * CGFloat(i) / 4
+                            p.move(to: CGPoint(x: fx, y: pad))
+                            p.addLine(to: CGPoint(x: fx, y: pad + innerH))
+                            p.move(to: CGPoint(x: pad, y: fy))
+                            p.addLine(to: CGPoint(x: pad + innerW, y: fy))
                         }
                     }
-                    .stroke(Color.white.opacity(0.12), lineWidth: 0.7)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 0.7)
 
-                    // Curve line
                     Path { p in
-                        guard let first = pts.first else { return }
-                        p.move(to: CGPoint(x: first.x * w, y: (1 - first.y) * h))
-                        for pt in pts.dropFirst() {
-                            p.addLine(to: CGPoint(x: pt.x * w, y: (1 - pt.y) * h))
+                        p.move(to: CGPoint(x: pad, y: pad + innerH))
+                        p.addLine(to: CGPoint(x: pad + innerW, y: pad))
+                    }
+                    .stroke(Color.white.opacity(0.16), style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
+
+                    // Smooth monotone spline curve
+                    Path { p in
+                        guard samples.count >= 2 else { return }
+                        for (i, yVal) in samples.enumerated() {
+                            let nx = Double(i) / Double(samples.count - 1)
+                            let pt = pointPos(CurvePoint(x: nx, y: Double(yVal)))
+                            if i == 0 {
+                                p.move(to: pt)
+                            } else {
+                                p.addLine(to: pt)
+                            }
                         }
                     }
-                    .stroke(lineColor(for: channel), lineWidth: 1.8)
+                    .stroke(lineColor(for: channel), lineWidth: 1.9)
 
-                    // Control points
+                    // Control points (visual only; unified gesture below handles all drags/clicks)
                     ForEach(Array(pts.enumerated()), id: \.offset) { idx, pt in
+                        let isActive = draggingIndex == idx
                         Circle()
-                            .fill(Color.white)
-                            .frame(width: 9, height: 9)
-                            .shadow(color: .black.opacity(0.5), radius: 1.5)
-                            .position(x: pt.x * w, y: (1 - pt.y) * h)
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { drag in
-                                        var updated = pts
-                                        let nx = min(max(Double(drag.location.x / max(w, 1)), 0), 1)
-                                        let ny = min(max(1.0 - Double(drag.location.y / max(h, 1)), 0), 1)
-                                        updated[idx] = CurvePoint(x: nx, y: ny)
-                                        curves[channel] = updated.sorted { $0.x < $1.x }
-                                    }
-                            )
+                            .fill(isActive ? Color.accentColor : Color.white)
+                            .frame(width: isActive ? 11 : 9, height: isActive ? 11 : 9)
+                            .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 0.8))
+                            .shadow(color: .black.opacity(0.55), radius: 1.5)
+                            .position(pointPos(pt))
+                            .allowsHitTesting(false)
                     }
                 }
                 .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.7)
+                )
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    curves[channel] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
-                }
-                .onTapGesture(count: 1) { location in
-                    var updated = pts
-                    if updated.count < 7 {
-                        let nx = min(max(Double(location.x / max(w, 1)), 0.05), 0.95)
-                        let ny = min(max(1.0 - Double(location.y / max(h, 1)), 0), 1)
-                        updated.append(CurvePoint(x: nx, y: ny))
-                        curves[channel] = updated.sorted { $0.x < $1.x }
-                    }
-                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            var updated = pts
+                            if draggingIndex == nil {
+                                // Check if grabbing an existing point within 16pt
+                                var bestIdx: Int? = nil
+                                var bestDist: CGFloat = 16
+                                for (idx, pt) in updated.enumerated() {
+                                    let p = pointPos(pt)
+                                    let d = hypot(drag.startLocation.x - p.x, drag.startLocation.y - p.y)
+                                    if d < bestDist {
+                                        bestDist = d
+                                        bestIdx = idx
+                                    }
+                                }
+                                if let hit = bestIdx {
+                                    // Option-click deletes interior points
+                                    if NSEvent.modifierFlags.contains(.option),
+                                       hit > 0, hit < updated.count - 1 {
+                                        updated.remove(at: hit)
+                                        curves[channel] = updated
+                                        draggingIndex = nil
+                                        return
+                                    }
+                                    draggingIndex = hit
+                                } else if updated.count < 9 {
+                                    let nx = min(max(Double((drag.startLocation.x - pad) / innerW), 0.02), 0.98)
+                                    let ny = min(max(1.0 - Double((drag.startLocation.y - pad) / innerH), 0), 1)
+                                    let newPt = CurvePoint(x: nx, y: ny)
+                                    let insertIdx = updated.firstIndex(where: { $0.x > nx }) ?? updated.count
+                                    updated.insert(newPt, at: insertIdx)
+                                    draggingIndex = insertIdx
+                                    curves[channel] = updated
+                                } else {
+                                    return
+                                }
+                            }
+
+                            guard let idx = draggingIndex, idx >= 0, idx < updated.count else { return }
+                            let rawX = Double((drag.location.x - pad) / innerW)
+                            let rawY = 1.0 - Double((drag.location.y - pad) / innerH)
+                            let ny = min(max(rawY, 0), 1)
+                            let nx: Double
+                            if idx == 0 {
+                                nx = 0.0
+                            } else if idx == updated.count - 1 {
+                                nx = 1.0
+                            } else {
+                                let lo = updated[idx - 1].x + 0.015
+                                let hi = updated[idx + 1].x - 0.015
+                                nx = min(max(rawX, lo), max(lo, hi))
+                            }
+                            updated[idx] = CurvePoint(x: nx, y: ny)
+                            curves[channel] = updated
+                        }
+                        .onEnded { _ in
+                            draggingIndex = nil
+                        }
+                )
             }
-            .frame(height: 150)
+            .frame(height: 158)
+        }
+        .onChange(of: channel) { _, _ in
+            draggingIndex = nil
         }
     }
 

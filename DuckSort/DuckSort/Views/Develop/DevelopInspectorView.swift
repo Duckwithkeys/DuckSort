@@ -102,7 +102,7 @@ struct DevelopInspectorView: View {
 
             pinnedFooter
         }
-        .background(Color(white: 0.095))
+        .background(Color.clear)
     }
 
     // MARK: - Top Tool Switcher
@@ -347,7 +347,7 @@ struct DevelopInspectorView: View {
         }
         .padding(12)
         .frame(width: 268)
-        .background(Color(white: 0.12))
+        .background(.regularMaterial)
     }
 
     // MARK: - Adjustments Stack (Exact Photomator Order)
@@ -362,8 +362,43 @@ struct DevelopInspectorView: View {
                 activeMaskControlsCard(layerIndex: layerIndex)
             }
 
-            // Built-in Presets strip (only for Image Layer)
+            // One-click ML Auto Enhance All + Presets strip (only for Image Layer)
             if viewModel.selectedMaskLayerID == nil {
+                Button {
+                    viewModel.autoEnhanceFocusedPhoto()
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.isAutoEnhancing {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 11.5, weight: .semibold))
+                        }
+                        Text(viewModel.isAutoEnhancing ? "Enhancing…" : "ML Auto Enhance")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        LinearGradient(
+                            colors: [Color.accentColor.opacity(0.85), Color.blue.opacity(0.68)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isAutoEnhancing)
+                .help("Automatically balance White Balance, Exposure, Tone, and Color with ML")
+
                 presetsStrip
             }
 
@@ -822,10 +857,10 @@ struct DevelopInspectorView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                    .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
             )
         }
     }
@@ -1048,7 +1083,11 @@ struct DevelopInspectorView: View {
                 .buttonStyle(.bordered)
             }
             .padding(12)
-            .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
+            )
 
             // Perspective card
             VStack(alignment: .leading, spacing: 8) {
@@ -1059,7 +1098,11 @@ struct DevelopInspectorView: View {
                 PhotomatorGradientSlider(title: "Horizontal", value: recipeBinding.perspectiveHorizontal, range: EditSliderRange.bipolar)
             }
             .padding(12)
-            .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
+            )
 
             // Lens Correction card (Fujifilm RAF embedded profile + manual barrel/pincushion dewarp)
             let isRAF = (photo.preferredEditMasterURL?.pathExtension.lowercased() == "raf")
@@ -1112,7 +1155,11 @@ struct DevelopInspectorView: View {
                 )
             }
             .padding(12)
-            .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
+            )
 
             // Overlay card
             VStack(alignment: .leading, spacing: 8) {
@@ -1133,7 +1180,11 @@ struct DevelopInspectorView: View {
                 .labelsHidden()
             }
             .padding(12)
-            .background(Color(white: 0.145), in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.09), lineWidth: 0.8)
+            )
         }
     }
 
@@ -1236,6 +1287,21 @@ struct DevelopInspectorView: View {
                     .help("Remove all edits, masks, and the .duckedit sidecar")
                 }
 
+                if viewModel.developToolMode == .crop {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            viewModel.developToolMode = .adjust
+                        }
+                    } label: {
+                        Text("Done")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("Apply crop and exit Crop mode")
+                }
+
                 if viewModel.developToolMode == .adjust {
                     Menu {
                         Button {
@@ -1288,6 +1354,6 @@ struct DevelopInspectorView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(white: 0.115))
+        .background(.ultraThinMaterial)
     }
 }
