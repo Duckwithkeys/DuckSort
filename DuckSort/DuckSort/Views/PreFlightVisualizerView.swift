@@ -20,8 +20,18 @@ struct PreFlightVisualizerView: View {
     @State private var embedMetadata = false
 
     private var confirmedPlan: RoutedPlan {
-        RoutedPlan(operation: plan.operation, baseDestination: plan.baseDestination,
-                   rule: plan.rule, photos: plan.photos, embedMetadata: embedMetadata)
+        RoutedPlan(
+            operation: plan.operation,
+            baseDestination: plan.baseDestination,
+            rule: plan.rule,
+            photos: plan.photos,
+            embedMetadata: embedMetadata,
+            exportDevelopedCompanion: plan.exportDevelopedCompanion,
+            developedFolderSuffix: plan.developedFolderSuffix,
+            developedFormat: plan.developedFormat,
+            developedQuality: plan.developedQuality,
+            embedXMPInDeveloped: plan.embedXMPInDeveloped
+        )
     }
     @State private var summaryStats = SummaryStats()
     @State private var collapsedFolders: Set<URL> = []
@@ -278,6 +288,24 @@ struct PreFlightVisualizerView: View {
                             )
                             tree.insert(file: sidecarFile, relativeTo: planCopy.baseDestination)
                         }
+                    }
+
+                    if planCopy.exportDevelopedCompanion {
+                        let editedFolder = ExportPathRouter.developedCompanionFolder(
+                            for: folder,
+                            relativeTo: planCopy.baseDestination,
+                            suffix: planCopy.developedFolderSuffix
+                        )
+                        let editedDest = editedFolder.appendingPathComponent("\(routed.photoSet.baseName).\(planCopy.developedFormat)")
+                        let srcMedia = routed.photoSet.preferredPreviewURL ?? editedDest
+                        let devFile = SimulatedFile(
+                            sourceURL: srcMedia,
+                            destinationURL: editedDest,
+                            resolution: .normal(editedDest)
+                        )
+                        tree.insert(file: devFile, relativeTo: planCopy.baseDestination)
+                        stats.totalFiles += 1
+                        stats.newFilesCount += 1
                     }
                 }
             }
