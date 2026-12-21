@@ -15,12 +15,11 @@ struct LargeImageViewer: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                // Unified 52pt titlebar band aligned with traffic lights & Grid View button,
-                // staying strictly inside the main viewer column so it never overlaps the sidebar.
-                viewerToolbarBar
+                // Clean 52pt titlebar spacer band so the photo starts cleanly below
+                // the native macOS unified toolbar & traffic lights.
+                Theme.Color.sidebarBackground
                     .frame(height: 52)
                     .frame(maxWidth: .infinity)
-                    .background(Theme.Color.sidebarBackground)
                     .overlay(
                         Rectangle()
                             .fill(Theme.Color.separator)
@@ -83,97 +82,6 @@ struct LargeImageViewer: View {
         .onChange(of: viewModel.selectedPhotoSets.map(\.id)) { _, _ in
             viewModel.sharedZoomState.reset()
         }
-    }
-
-    private var viewerToolbarBar: some View {
-        let activePhoto = viewModel.currentFocusedPhotoSet
-        let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-        let pmShortcut = (viewModel.photomatorHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-
-        return HStack(spacing: Theme.Space.s8) {
-            if let photo = activePhoto {
-                HStack(spacing: Theme.Space.s8) {
-                    Text(photo.baseName)
-                        .font(Theme.Font.caption)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(Theme.Color.textPrimary)
-                        .lineLimit(1)
-
-                    Text(photo.formatLabel)
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.Color.textSecondary)
-                }
-                .padding(.horizontal, Theme.Space.s12)
-                .padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(
-                    Capsule().stroke(.white.opacity(0.18), lineWidth: Theme.Stroke.hairline)
-                )
-            }
-
-            Spacer(minLength: Theme.Space.s8)
-
-            HStack(spacing: Theme.Space.s6) {
-                // Develop in DuckDevelop
-                Button {
-                    viewModel.openSelectedInDuckDevelop()
-                } label: {
-                    Label("DuckDevelop", systemImage: "camera.aperture")
-                        .font(Theme.Font.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(Theme.Color.textPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
-
-                Divider()
-                    .frame(height: 14)
-
-                // Edit in Photomator
-                Button {
-                    viewModel.openFocusedPhotoInPhotomator()
-                } label: {
-                    Label("Edit", systemImage: "slider.horizontal.3")
-                        .font(Theme.Font.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(Theme.Color.textPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help(pmShortcut.isEmpty ? "Edit in Photomator" : "Edit in Photomator (\(pmShortcut))")
-
-                Divider()
-                    .frame(height: 14)
-
-                // Toggle Right Inspector Sidebar (I)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        viewModel.isInspectorOpen.toggle()
-                    }
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(viewModel.isInspectorOpen ? Theme.Color.accent : Theme.Color.textPrimary)
-                        .frame(width: 26, height: 24)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
-            }
-            .padding(.horizontal, Theme.Space.s8)
-            .padding(.vertical, 3)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule().stroke(.white.opacity(0.18), lineWidth: Theme.Stroke.hairline)
-            )
-        }
-        .padding(.leading, 136)
-        .padding(.trailing, Theme.Space.s14)
     }
 
     // MARK: - Component Views

@@ -129,6 +129,52 @@ struct ContentView: View {
                 }
                 .help("Close viewer (Esc)")
             }
+
+            if let photo = viewModel.currentFocusedPhotoSet {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: Theme.Space.s8) {
+                        Text(photo.baseName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.Color.textPrimary)
+                            .lineLimit(1)
+
+                        Text(photo.formatLabel)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(Theme.Color.textSecondary)
+                    }
+                }
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+                let pmShortcut = (viewModel.photomatorHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+
+                Button {
+                    viewModel.openSelectedInDuckDevelop()
+                } label: {
+                    Label("DuckDevelop", systemImage: "camera.aperture")
+                }
+                .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
+
+                Button {
+                    viewModel.openFocusedPhotoInPhotomator()
+                } label: {
+                    Label("Edit", systemImage: "slider.horizontal.3")
+                }
+                .help(pmShortcut.isEmpty ? "Edit in Photomator" : "Edit in Photomator (\(pmShortcut))")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        viewModel.isInspectorOpen.toggle()
+                    }
+                } label: {
+                    Label(
+                        viewModel.isInspectorOpen ? "Hide Inspector" : "Show Inspector",
+                        systemImage: "sidebar.right"
+                    )
+                }
+                .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
+            }
         } else {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -201,26 +247,48 @@ struct ContentView: View {
 
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    ForEach(viewModel.ruleStore.rules) { rule in
-                        Button {
-                            viewModel.ruleStore.selectRule(id: rule.id)
-                        } label: {
-                            if viewModel.ruleStore.selectedRuleID == rule.id {
-                                Label(rule.name, systemImage: "checkmark")
-                            } else {
-                                Text(rule.name)
+                    Section("Active Export Rule") {
+                        ForEach(viewModel.ruleStore.rules) { rule in
+                            Button {
+                                viewModel.ruleStore.selectRule(id: rule.id)
+                            } label: {
+                                let label = rule.exportDevelopedCompanion
+                                    ? "\(rule.name) (+ \(rule.developedFolderSuffix.isEmpty ? "Edited" : rule.developedFolderSuffix))"
+                                    : rule.name
+                                if viewModel.ruleStore.selectedRuleID == rule.id {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
                             }
                         }
                     }
+                    Divider()
+                    Button {
+                        FloatingWindowManager.shared.showSettings(viewModel: viewModel, initialTab: .rules)
+                    } label: {
+                        Label("Configure Export Rules…", systemImage: "gearshape")
+                    }
                 } label: {
-                    Label {
+                    HStack(spacing: 5) {
+                        Image(systemName: (viewModel.ruleStore.selectedRule?.exportDevelopedCompanion == true)
+                              ? "folder.badge.plus"
+                              : "folder.badge.gearshape")
+                            .foregroundStyle((viewModel.ruleStore.selectedRule?.exportDevelopedCompanion == true)
+                                             ? Theme.Color.accent
+                                             : Theme.Color.textSecondary)
                         Text(viewModel.ruleStore.selectedRule?.name ?? "No Rule")
-                    } icon: {
-                        Image(systemName: "folder.badge.gearshape")
-                            .foregroundStyle(Theme.Color.textSecondary)
+                            .lineLimit(1)
                     }
                 }
-                .help("Select Export Routing Rule")
+                .menuIndicator(.visible)
+                .help(
+                    viewModel.ruleStore.selectedRule.map { rule in
+                        let suffix = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let companionNote = rule.exportDevelopedCompanion ? " (+ \(suffix.isEmpty ? "Edited" : suffix) folder via DuckDevelop)" : ""
+                        return "Active Export Rule: \(rule.name)\(companionNote)"
+                    } ?? "Select or configure Export Routing Rule"
+                )
             }
 
             ToolbarItem(placement: .primaryAction) {
