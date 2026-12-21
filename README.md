@@ -4,6 +4,8 @@ A native macOS app for fast photo culling, tagging, and bulk file routing — bu
 
 Drag a folder of photos onto DuckSort, review them at full resolution, tag or rate what you keep, and export with one click using configurable routing rules that organize everything into folders by camera model, lens, date, tag category, EXIF data, or custom text.
 
+> **Companion App — [DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop):** DuckSort and DuckDevelop are buddy macOS apps built to work together. Cull, tag, and organize in **DuckSort**, then open any RAW/JPEG straight into **DuckDevelop** (a fast, open-source Metal RAW developer powered by RAWmakase) — edits save as `.duckdevelop` sidecars alongside your XMPs, and DuckSort displays the edited badge automatically.
+
 ---
 
 ## Quick Start
@@ -97,8 +99,8 @@ Reopening a source restores completed photos even when analysis is paused. DuckS
 ### Insights Dashboard
 Camera & lens pairing stats, focal-length / aperture / ISO distributions, and shutter-speed histograms — all drawn with SwiftUI Canvas (no Charts framework). See which gear combinations produce the most picks.
 
-### Photomator Integration
-Open the active photo directly into Photomator from the viewer with `E` or a click — seamless handoff for fine editing. When exporting via **Copy**, enable **Embed metadata in copies** in the preview to stamp ratings, picks, keywords, and captions into copied images so Photomator imports them alongside your XMP sidecars, while keeping originals untouched.
+### DuckDevelop Integration (Companion App)
+DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop)**, a lightweight native macOS RAW editor built on RAWmakase's Metal engine. Open any selected photo directly into DuckDevelop from the viewer or toolbar aperture button — edits are saved non-destructively as `.duckdevelop` sidecars next to your XMPs, and DuckSort reflects edited status automatically with amber wand badges. When exporting via **Copy**, enable **Embed metadata in copies** to stamp ratings, picks, keywords, and captions into copied images while keeping originals untouched.
 
 ---
 
