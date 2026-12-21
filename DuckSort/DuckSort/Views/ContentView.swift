@@ -143,7 +143,7 @@ struct ContentView: View {
                 }
 
                 if mediaOptions.count > 1 {
-                    ToolbarItem(placement: .principal) {
+                    ToolbarItem(placement: .navigation) {
                         Picker("Source Format", selection: $viewModel.viewerPreferredFormat) {
                             ForEach(mediaOptions, id: \.label) { opt in
                                 Text(opt.label).tag(opt.isRaw ? "RAW" : "COMPANION")
@@ -154,12 +154,12 @@ struct ContentView: View {
                         .help("Switch between RAW and companion preview")
                     }
                 } else if let only = mediaOptions.first {
-                    ToolbarItem(placement: .principal) {
+                    ToolbarItem(placement: .navigation) {
                         Text(only.label)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(only.isRaw ? Color.blue : Color.green)
                             .fixedSize()
-                            .padding(.horizontal, 4)
+                            .padding(.horizontal, 6)
                     }
                 }
             }
