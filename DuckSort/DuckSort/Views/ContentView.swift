@@ -162,37 +162,6 @@ struct ContentView: View {
                     }
                 }
             }
-
-            ToolbarItemGroup(placement: .primaryAction) {
-                let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-                let pmShortcut = (viewModel.photomatorHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-
-                Button {
-                    viewModel.openSelectedInDuckDevelop()
-                } label: {
-                    Label("DuckDevelop", systemImage: "camera.aperture")
-                }
-                .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
-
-                Button {
-                    viewModel.openFocusedPhotoInPhotomator()
-                } label: {
-                    Label("Edit", systemImage: "slider.horizontal.3")
-                }
-                .help(pmShortcut.isEmpty ? "Edit in Photomator" : "Edit in Photomator (\(pmShortcut))")
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        viewModel.isInspectorOpen.toggle()
-                    }
-                } label: {
-                    Label(
-                        viewModel.isInspectorOpen ? "Hide Inspector" : "Show Inspector",
-                        systemImage: "sidebar.right"
-                    )
-                }
-                .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
-            }
         } else {
             ToolbarItem(placement: .navigation) {
                 Button {

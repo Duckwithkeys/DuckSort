@@ -15,17 +15,23 @@ struct LargeImageViewer: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                // Clean 52pt titlebar spacer band so the photo starts cleanly below
-                // the native macOS unified toolbar & traffic lights.
-                Theme.Color.sidebarBackground
-                    .frame(height: 52)
-                    .frame(maxWidth: .infinity)
-                    .overlay(
-                        Rectangle()
-                            .fill(Theme.Color.separator)
-                            .frame(height: 1),
-                        alignment: .bottom
-                    )
+                // Clean 52pt titlebar band strictly inside the main viewer column:
+                // stays flush to the left of the inspector divider when open, and
+                // glides all the way to the right window edge when closed.
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    viewerActionButtons
+                        .padding(.trailing, Theme.Space.s12)
+                }
+                .frame(height: 52)
+                .frame(maxWidth: .infinity)
+                .background(Theme.Color.sidebarBackground)
+                .overlay(
+                    Rectangle()
+                        .fill(Theme.Color.separator)
+                        .frame(height: 1),
+                    alignment: .bottom
+                )
 
                 imagePane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -85,6 +91,54 @@ struct LargeImageViewer: View {
     }
 
     // MARK: - Component Views
+
+    private var viewerActionButtons: some View {
+        let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+        let pmShortcut = (viewModel.photomatorHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+
+        return HStack(spacing: 4) {
+            Button {
+                viewModel.openSelectedInDuckDevelop()
+            } label: {
+                Image(systemName: "camera.aperture")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.Color.textPrimary)
+                    .frame(width: 30, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
+
+            Button {
+                viewModel.openFocusedPhotoInPhotomator()
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.Color.textPrimary)
+                    .frame(width: 30, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(pmShortcut.isEmpty ? "Edit in Photomator" : "Edit in Photomator (\(pmShortcut))")
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    viewModel.isInspectorOpen.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(viewModel.isInspectorOpen ? Theme.Color.accent : Theme.Color.textPrimary)
+                    .frame(width: 30, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .glassEffect(.regular.interactive(), in: Capsule())
+    }
 
     @ViewBuilder
     private var imagePane: some View {
