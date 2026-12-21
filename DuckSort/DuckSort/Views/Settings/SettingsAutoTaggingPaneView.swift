@@ -48,7 +48,7 @@ struct SettingsAutoTaggingPaneView: View {
             } header: {
                 Text("Speed Culling")
             } footer: {
-                Text("Automatically steps to the next photo immediately after assigning a star rating, pick flag, or tag.")
+                Text("Automatically steps to the next photo immediately after assigning a star rating, pick flag, tag, or People tag (P).")
             }
 
             PeopleModelSettings()

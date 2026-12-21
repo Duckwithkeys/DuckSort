@@ -2091,6 +2091,10 @@ final class PhotoLibraryViewModel: ObservableObject {
         let names = proposedPeople(for: id)
         guard !names.isEmpty else {
             setStatusMessage("No new People tags. Review faces in People.")
+            if advance && currentFocusedPhotoSet?.id == id {
+                triggerHapticFeedback()
+                advanceToNext()
+            }
             return
         }
         let operation = enqueuePeopleKeywords([id: names], selected: [id], requireConfirmation: false)
@@ -2100,8 +2104,15 @@ final class PhotoLibraryViewModel: ObservableObject {
             if let failure = result.failures[id] {
                 errorMessage = failure
             } else if result.changed.contains(id) {
-                setStatusMessage("Added " + names.sorted().joined(separator: ", "))
-                if advance && currentFocusedPhotoSet?.id == id { advanceToNext() }
+                let addedList = names.sorted().joined(separator: ", ")
+                setStatusMessage("Added " + addedList)
+                if isLargeImageViewerOpen {
+                    showCullingToast(icon: "person.crop.circle.badge.checkmark", text: addedList, isPositive: true)
+                }
+                if advance && currentFocusedPhotoSet?.id == id {
+                    triggerHapticFeedback()
+                    advanceToNext()
+                }
             }
         }
     }
