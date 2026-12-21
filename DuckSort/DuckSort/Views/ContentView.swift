@@ -131,16 +131,34 @@ struct ContentView: View {
             }
 
             if let photo = viewModel.currentFocusedPhotoSet {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: Theme.Space.s8) {
-                        Text(photo.baseName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.Color.textPrimary)
-                            .lineLimit(1)
+                let mediaOptions = viewModel.viewerMediaOptions(for: photo)
+                ToolbarItem(placement: .navigation) {
+                    Text(photo.baseName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.Color.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 6)
+                }
 
-                        Text(photo.formatLabel)
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.Color.textSecondary)
+                if mediaOptions.count > 1 {
+                    ToolbarItem(placement: .principal) {
+                        Picker("Source Format", selection: $viewModel.viewerPreferredFormat) {
+                            ForEach(mediaOptions, id: \.label) { opt in
+                                Text(opt.label).tag(opt.isRaw ? "RAW" : "COMPANION")
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                        .help("Switch between RAW and companion preview")
+                    }
+                } else if let only = mediaOptions.first {
+                    ToolbarItem(placement: .principal) {
+                        Text(only.label)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(only.isRaw ? Color.blue : Color.green)
+                            .fixedSize()
+                            .padding(.horizontal, 4)
                     }
                 }
             }

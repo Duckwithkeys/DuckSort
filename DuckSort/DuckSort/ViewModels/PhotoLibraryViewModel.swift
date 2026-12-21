@@ -2746,6 +2746,54 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    /// Preferred format bucket shown in the Large Image Viewer when a photo set
+    /// contains both a RAW and a rendered companion (JPEG / HIF / HEIC / etc.).
+    @Published var viewerPreferredFormat: String = "COMPANION"
+
+    func viewerMediaOptions(for photo: PhotoSet) -> [(label: String, url: URL, isRaw: Bool)] {
+        let rawExts = FileExtension.rawLikeExtensions.subtracting(["heic", "heif", "hif", "heics", "heifs", "avif", "avifs"])
+        var rawURL: URL?
+        var renderedURL: URL?
+        for url in photo.mediaFiles {
+            let ext = url.pathExtension.lowercased()
+            if ext == "raw" || rawExts.contains(ext) {
+                if rawURL == nil { rawURL = url }
+            } else {
+                if renderedURL == nil { renderedURL = url }
+            }
+        }
+        var options: [(label: String, url: URL, isRaw: Bool)] = []
+        if let r = rawURL {
+            options.append((label: "RAW", url: r, isRaw: true))
+        }
+        if let c = renderedURL {
+            let ext = c.pathExtension.lowercased()
+            let label: String
+            switch ext {
+            case "jpg", "jpeg": label = "JPEG"
+            case "hif": label = "HIF"
+            case "heif": label = "HEIF"
+            case "heic": label = "HEIC"
+            case "png": label = "PNG"
+            case "tif", "tiff": label = "TIFF"
+            default: label = ext.uppercased()
+            }
+            options.append((label: label, url: c, isRaw: false))
+        }
+        return options
+    }
+
+    func activeViewerURL(for photo: PhotoSet) -> URL? {
+        let options = viewerMediaOptions(for: photo)
+        if viewerPreferredFormat == "RAW", let raw = options.first(where: { $0.isRaw }) {
+            return raw.url
+        }
+        if viewerPreferredFormat == "COMPANION", let comp = options.first(where: { !$0.isRaw }) {
+            return comp.url
+        }
+        return photo.preferredPreviewURL
+    }
+
 
 
     var tagManagerShortcutInfo: KeyboardShortcutInfo? {

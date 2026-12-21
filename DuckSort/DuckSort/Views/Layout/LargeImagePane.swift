@@ -29,8 +29,11 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
 struct LargeImagePane: View {
     let photoSet: PhotoSet
     @ObservedObject var zoomState: SynchronizedZoomState
+    var overrideURL: URL? = nil
     var onEdit: (() -> Void)? = nil
     @StateObject private var imageLoader = LargeImageLoader()
+
+    private var activeURL: URL? { overrideURL ?? photoSet.preferredPreviewURL }
 
     private let minZoom: CGFloat = 0.5
     private let maxZoom: CGFloat = 5.0
@@ -38,15 +41,15 @@ struct LargeImagePane: View {
     var body: some View {
         ErrorBoundaryView(errorMessage: imageLoader.loadError, retryAction: {
             Task {
-                await imageLoader.load(url: photoSet.preferredPreviewURL)
+                await imageLoader.load(url: activeURL)
             }
         }) {
             ZStack {
                 Color.clear
                     .ignoresSafeArea()
 
-                let highResImage = (imageLoader.loadedURL == photoSet.preferredPreviewURL ? imageLoader.image : nil) ?? LargeImageLoader.cachedImage(for: photoSet.preferredPreviewURL)
-                let lowResImage = photoSet.preferredPreviewURL.flatMap {
+                let highResImage = (imageLoader.loadedURL == activeURL ? imageLoader.image : nil) ?? LargeImageLoader.cachedImage(for: activeURL)
+                let lowResImage = activeURL.flatMap {
                     ThumbnailCache.global.anyCachedImage(for: $0)
                 }
 
@@ -137,8 +140,8 @@ struct LargeImagePane: View {
                 }
             }
         }
-        .task(id: photoSet.id) {
-            await imageLoader.load(url: photoSet.preferredPreviewURL)
+        .task(id: activeURL) {
+            await imageLoader.load(url: activeURL)
         }
     }
 

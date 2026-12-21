@@ -104,7 +104,11 @@ struct LargeImageViewer: View {
             } else if let activePhoto = viewModel.currentFocusedPhotoSet {
                 // Render only the focused photo directly instead of laying out a
                 // LazyHStack of thousands of full-screen pages on open.
-                LargeImagePane(photoSet: activePhoto, zoomState: viewModel.singleZoomState)
+                LargeImagePane(
+                    photoSet: activePhoto,
+                    zoomState: viewModel.singleZoomState,
+                    overrideURL: viewModel.activeViewerURL(for: activePhoto)
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
