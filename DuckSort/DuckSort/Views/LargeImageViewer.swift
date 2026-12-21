@@ -15,10 +15,12 @@ struct LargeImageViewer: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                // Keep the macOS titlebar band completely clean so the traffic lights
-                // and native liquid glass sidebar button never overlap viewer controls.
-                Theme.Color.sidebarBackground
+                // Unified 52pt titlebar band aligned with traffic lights & Grid View button,
+                // staying strictly inside the main viewer column so it never overlaps the sidebar.
+                viewerToolbarBar
                     .frame(height: 52)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.Color.sidebarBackground)
                     .overlay(
                         Rectangle()
                             .fill(Theme.Color.separator)
@@ -34,11 +36,6 @@ struct LargeImageViewer: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         NSApp.keyWindow?.makeFirstResponder(nil)
-                    }
-                    .overlay(alignment: .top) {
-                        floatingViewerControls
-                            .padding(.horizontal, Theme.Space.s20)
-                            .padding(.top, Theme.Space.s16)
                     }
                     .overlay(alignment: .bottom) {
                         if let toast = viewModel.cullingToast {
@@ -88,8 +85,10 @@ struct LargeImageViewer: View {
         }
     }
 
-    private var floatingViewerControls: some View {
+    private var viewerToolbarBar: some View {
         let activePhoto = viewModel.currentFocusedPhotoSet
+        let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+        let pmShortcut = (viewModel.photomatorHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
 
         return HStack(spacing: Theme.Space.s8) {
             if let photo = activePhoto {
@@ -105,14 +104,14 @@ struct LargeImageViewer: View {
                         .foregroundStyle(Theme.Color.textSecondary)
                 }
                 .padding(.horizontal, Theme.Space.s12)
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(
-                    Capsule().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
+                    Capsule().stroke(.white.opacity(0.18), lineWidth: Theme.Stroke.hairline)
                 )
             }
 
-            Spacer()
+            Spacer(minLength: Theme.Space.s8)
 
             HStack(spacing: Theme.Space.s6) {
                 // Develop in DuckDevelop
@@ -128,12 +127,12 @@ struct LargeImageViewer: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("Open in DuckDevelop")
+                .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
 
                 Divider()
                     .frame(height: 14)
 
-                // Edit in Photomator (E)
+                // Edit in Photomator
                 Button {
                     viewModel.openFocusedPhotoInPhotomator()
                 } label: {
@@ -146,7 +145,7 @@ struct LargeImageViewer: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("Edit in Photomator (E)")
+                .help(pmShortcut.isEmpty ? "Edit in Photomator" : "Edit in Photomator (\(pmShortcut))")
 
                 Divider()
                     .frame(height: 14)
@@ -165,28 +164,16 @@ struct LargeImageViewer: View {
                 }
                 .buttonStyle(.plain)
                 .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
-
-                // Close Viewer (Esc)
-                Button {
-                    viewModel.closeLargeImageViewer()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Theme.Color.textPrimary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Close Viewer (Esc)")
             }
             .padding(.horizontal, Theme.Space.s8)
             .padding(.vertical, 3)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(
-                Capsule().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
+                Capsule().stroke(.white.opacity(0.18), lineWidth: Theme.Stroke.hairline)
             )
-            .shadow(color: Theme.Color.overlayScrim, radius: 8, y: 2)
         }
+        .padding(.leading, 136)
+        .padding(.trailing, Theme.Space.s14)
     }
 
     // MARK: - Component Views

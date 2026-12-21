@@ -65,6 +65,7 @@ private struct ShortcutsSidebarIndex: View {
 
 private struct ShortcutsDetailContent: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
+    @ObservedObject private var preferences = UserPreferences.shared
     let section: ShortcutsSection
 
     var body: some View {
@@ -75,7 +76,10 @@ private struct ShortcutsDetailContent: View {
                     ShortcutStaticRow(label: "Open Settings Window", shortcut: "⌘ ,")
                     ShortcutStaticRow(label: "Import Media Files", shortcut: "⇧ ⌘ I")
                     ShortcutStaticRow(label: "Toggle Advanced EXIF Inspector", shortcut: "⇧ ⌘ E")
+                    ShortcutStaticRow(label: "Open Activity Console", shortcut: "⇧ ⌘ C")
                     ShortcutStaticRow(label: "Show Welcome Guide", shortcut: "⌘ /")
+                    ShortcutStaticRow(label: "Undo Culling / Tag Edit", shortcut: "⌘ Z")
+                    ShortcutStaticRow(label: "Redo Culling / Tag Edit", shortcut: "⇧ ⌘ Z")
                 } header: {
                     Text("System Commands")
                 }
@@ -84,8 +88,14 @@ private struct ShortcutsDetailContent: View {
                     LabeledContent("Add Source Folder") {
                         ShortcutRecorderView(hotkey: $viewModel.openSourceHotkey)
                     }
+                    LabeledContent("Open in DuckDevelop") {
+                        ShortcutRecorderView(hotkey: $viewModel.duckDevelopHotkey)
+                    }
                     LabeledContent("Edit in Photomator") {
                         ShortcutRecorderView(hotkey: $viewModel.photomatorHotkey)
+                    }
+                    LabeledContent("Toggle Speed Culling (Auto-Advance)") {
+                        ShortcutRecorderView(hotkey: $preferences.autoAdvanceToggleHotkey)
                     }
                 } header: {
                     Text("Customizable App & Editor Shortcuts")
@@ -96,6 +106,7 @@ private struct ShortcutsDetailContent: View {
                     ShortcutStaticRow(label: "Navigate Grid / Viewer", shortcut: "←  →  ↑  ↓")
                     ShortcutStaticRow(label: "Open Large Image Viewer", shortcut: "Space / Return / I")
                     ShortcutStaticRow(label: "Compare Selected Photos (2-Up / 4-Up)", shortcut: "Space / Return / I")
+                    ShortcutStaticRow(label: "Toggle Inspector Sidebar (in Viewer)", shortcut: "I")
                     ShortcutStaticRow(label: "Close Large Image Viewer", shortcut: "Esc / Space / Return")
                     ShortcutStaticRow(label: "Cycle Active Tag Category", shortcut: "[ / ]")
                 } header: {

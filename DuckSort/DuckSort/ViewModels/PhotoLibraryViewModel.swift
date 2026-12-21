@@ -533,6 +533,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         self.ruleEditorHotkey = UserPreferences.shared.ruleEditorHotkey
         self.openSourceHotkey = UserPreferences.shared.openSourceHotkey
         self.photomatorHotkey = UserPreferences.shared.photomatorHotkey
+        self.duckDevelopHotkey = UserPreferences.shared.duckDevelopHotkey
 
         self.isInitializing = false
 
@@ -2722,6 +2723,14 @@ final class PhotoLibraryViewModel: ObservableObject {
         didSet {
             guard !isInitializing else { return }
             UserPreferences.shared.photomatorHotkey = photomatorHotkey ?? ""
+            UserPreferences.shared.save()
+        }
+    }
+
+    @Published var duckDevelopHotkey: String? = "d" {
+        didSet {
+            guard !isInitializing else { return }
+            UserPreferences.shared.duckDevelopHotkey = duckDevelopHotkey ?? ""
             UserPreferences.shared.save()
         }
     }

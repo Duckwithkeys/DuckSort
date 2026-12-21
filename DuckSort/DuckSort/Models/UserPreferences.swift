@@ -146,6 +146,7 @@ final class UserPreferences: ObservableObject {
     @Published var openSourceHotkey: String = "cmd+o"
     @Published var aiVisionHotkey: String? = "cmd+shift+a"
     @Published var photomatorHotkey: String? = "e"
+    @Published var duckDevelopHotkey: String? = "d"
 
     // MARK: - IPTC / Copyright Embedding
     //
@@ -207,6 +208,7 @@ final class UserPreferences: ObservableObject {
         static let openSourceHotkey = "openSourceHotkey"
         static let aiVisionHotkey = "aiVisionHotkey"
         static let photomatorHotkey = "photomatorHotkey"
+        static let duckDevelopHotkey = "duckDevelopHotkey"
 
         // IPTC / copyright
         static let embedIPTCInExports     = "embedIPTCInExports"
@@ -273,6 +275,7 @@ final class UserPreferences: ObservableObject {
         UserDefaults.standard.set(openSourceHotkey, forKey: Keys.openSourceHotkey)
         UserDefaults.standard.set(aiVisionHotkey, forKey: Keys.aiVisionHotkey)
         UserDefaults.standard.set(photomatorHotkey, forKey: Keys.photomatorHotkey)
+        UserDefaults.standard.set(duckDevelopHotkey, forKey: Keys.duckDevelopHotkey)
 
         UserDefaults.standard.set(embedIPTCInExports, forKey: Keys.embedIPTCInExports)
         UserDefaults.standard.set(iptcCreatorName, forKey: Keys.iptcCreatorName)
@@ -344,6 +347,7 @@ final class UserPreferences: ObservableObject {
             aiVisionHotkey = UserDefaults.standard.string(forKey: Keys.aiVisionHotkey)
         }
         photomatorHotkey = UserDefaults.standard.string(forKey: Keys.photomatorHotkey) ?? "e"
+        duckDevelopHotkey = UserDefaults.standard.string(forKey: Keys.duckDevelopHotkey) ?? "d"
 
         embedIPTCInExports = UserDefaults.standard.bool(forKey: Keys.embedIPTCInExports)
         iptcCreatorName = UserDefaults.standard.string(forKey: Keys.iptcCreatorName) ?? ""
@@ -376,6 +380,7 @@ final class UserPreferences: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Keys.openSourceHotkey)
         UserDefaults.standard.removeObject(forKey: Keys.aiVisionHotkey)
         UserDefaults.standard.removeObject(forKey: Keys.photomatorHotkey)
+        UserDefaults.standard.removeObject(forKey: Keys.duckDevelopHotkey)
 
         UserDefaults.standard.removeObject(forKey: Keys.embedIPTCInExports)
         UserDefaults.standard.removeObject(forKey: Keys.iptcCreatorName)
@@ -423,6 +428,7 @@ final class UserPreferences: ObservableObject {
         openSourceHotkey = "cmd+o"
         aiVisionHotkey = "cmd+shift+a"
         photomatorHotkey = "e"
+        duckDevelopHotkey = "d"
 
         embedIPTCInExports = false
         iptcCreatorName = ""

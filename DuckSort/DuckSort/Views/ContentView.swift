@@ -409,11 +409,13 @@ struct PhotoKeyboardShortcuts {
         }
         return handle(event, firstResponder: keyWindow.firstResponder,
                       toggleShortcut: UserPreferences.shared.autoAdvanceToggleHotkey,
-                      editorShortcut: UserPreferences.shared.photomatorHotkey)
+                      editorShortcut: UserPreferences.shared.photomatorHotkey,
+                      duckDevelopShortcut: UserPreferences.shared.duckDevelopHotkey)
     }
 
     func handle(_ event: NSEvent, firstResponder: NSResponder?,
-                toggleShortcut: String? = nil, editorShortcut: String? = nil) -> Bool {
+                toggleShortcut: String? = nil, editorShortcut: String? = nil,
+                duckDevelopShortcut: String? = nil) -> Bool {
         guard !viewModel.isApplyingPeople else { return false }
         guard !isEditingText(firstResponder) else { return false }
 
@@ -434,13 +436,17 @@ struct PhotoKeyboardShortcuts {
         }
 
         if let pressed = shortcut(for: event) {
-            if let toggleShortcut, pressed == KeyboardShortcutInfo.parse(toggleShortcut) {
+            if let toggleShortcut, !toggleShortcut.isEmpty, pressed == KeyboardShortcutInfo.parse(toggleShortcut) {
                 UserPreferences.shared.speedCullingEnabled.toggle()
                 viewModel.triggerHapticFeedback()
                 viewModel.setStatusMessage("Speed Culling (Auto-Advance): \(UserPreferences.shared.speedCullingEnabled ? "Enabled" : "Disabled")")
                 return true
             }
-            if let editorShortcut, pressed == KeyboardShortcutInfo.parse(editorShortcut) {
+            if let duckDevelopShortcut, !duckDevelopShortcut.isEmpty, pressed == KeyboardShortcutInfo.parse(duckDevelopShortcut) {
+                viewModel.openSelectedInDuckDevelop()
+                return true
+            }
+            if let editorShortcut, !editorShortcut.isEmpty, pressed == KeyboardShortcutInfo.parse(editorShortcut) {
                 viewModel.openFocusedPhotoInPhotomator()
                 return true
             }
