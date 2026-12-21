@@ -159,7 +159,8 @@ struct ContentView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(only.isRaw ? Color.blue : Color.green)
                             .fixedSize()
-                            .padding(.horizontal, 6)
+                            .padding(.leading, 6)
+                            .padding(.trailing, 10)
                     }
                 }
             }

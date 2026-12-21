@@ -422,7 +422,7 @@ struct SimulatedFolderNodeView: View {
     /// folded into the root listing.
     private var outsideDestinationBadge: some View {
         Text("Outside Destination")
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 10, weight: .bold))
             .foregroundStyle(Theme.Color.textInverse)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -454,7 +454,7 @@ struct SimulatedFolderNodeView: View {
         }
 
         return Text(text)
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 10, weight: .bold))
             .foregroundStyle(Theme.Color.textInverse)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)

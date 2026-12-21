@@ -125,14 +125,14 @@ struct FilmstripThumbnailCell: View {
                 HStack(spacing: 3) {
                     if let rating = photoSet.rating, rating > 0 {
                         Image(systemName: "star.fill")
-                            .font(.system(size: 7, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 14, height: 14)
                             .background(Theme.Color.rating, in: Circle())
                     }
                     if let pick = photoSet.pick, pick == 1 || pick == -1 {
                         Image(systemName: pick == 1 ? "flag.fill" : "flag.slash.fill")
-                            .font(.system(size: 7, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 14, height: 14)
                             .background(pick == 1 ? Theme.Color.danger : Theme.Color.warning, in: Circle())
@@ -144,14 +144,14 @@ struct FilmstripThumbnailCell: View {
                 HStack(spacing: Theme.Space.s4) {
                     if photoSet.hasEdit {
                         Image(systemName: "wand.and.stars")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Theme.Color.textInverse)
                             .padding(Theme.Space.s4)
                             .background(Theme.Color.warning, in: Circle())
                     }
                     if photoSet.isSelected {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Theme.Color.textInverse)
                             .padding(Theme.Space.s4)
                             .background(Theme.Color.success, in: Circle())

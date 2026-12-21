@@ -13,6 +13,8 @@ struct LargeImageViewer: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
     @State private var isDevelopHovered = false
     @State private var isInspectorHovered = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -69,7 +71,7 @@ struct LargeImageViewer: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.92)))
                         }
                     }
-                    .animation(.spring(response: 0.22, dampingFraction: 0.85), value: viewModel.cullingToast?.id)
+                    .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.85), value: viewModel.cullingToast?.id)
 
                 FilmstripView(viewModel: viewModel)
             }
@@ -81,7 +83,7 @@ struct LargeImageViewer: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: viewModel.isInspectorOpen)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.isInspectorOpen)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .onChange(of: viewModel.currentFocusedPhotoSet?.id) { _, _ in
@@ -103,20 +105,21 @@ struct LargeImageViewer: View {
             } label: {
                 Image(systemName: "camera.aperture")
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(isDevelopHovered ? Color.white : Theme.Color.textPrimary)
+                    .foregroundStyle(isDevelopHovered ? Theme.Color.accent : Theme.Color.textPrimary)
                     .frame(width: 32, height: 26)
                     .background(
                         Capsule()
-                            .fill(isDevelopHovered ? Color.white.opacity(0.22) : Color.clear)
+                            .fill(isDevelopHovered ? Theme.Color.rowHoverFill : Color.clear)
                     )
                     .contentShape(Capsule())
             }
             .buttonStyle(ViewerToolbarPressStyle())
             .onHover { isDevelopHovered = $0 }
+            .accessibilityLabel("Open in DuckDevelop")
             .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
 
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     viewModel.isInspectorOpen.toggle()
                 }
             } label: {
@@ -125,22 +128,30 @@ struct LargeImageViewer: View {
                     .foregroundStyle(
                         viewModel.isInspectorOpen
                             ? Theme.Color.accent
-                            : (isInspectorHovered ? Color.white : Theme.Color.textPrimary)
+                            : Theme.Color.textPrimary
                     )
                     .frame(width: 32, height: 26)
                     .background(
                         Capsule()
-                            .fill(isInspectorHovered ? Color.white.opacity(0.22) : Color.clear)
+                            .fill(isInspectorHovered ? Theme.Color.rowHoverFill : Color.clear)
                     )
                     .contentShape(Capsule())
             }
             .buttonStyle(ViewerToolbarPressStyle())
             .onHover { isInspectorHovered = $0 }
+            .accessibilityLabel(viewModel.isInspectorOpen ? "Hide Inspector" : "Show Inspector")
             .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .ifTrue(reduceTransparency) { view in
+            view
+                .background(Theme.Color.toolbarBackground, in: Capsule())
+                .overlay(Capsule().stroke(Theme.Color.separator, lineWidth: 1))
+        }
+        .ifTrue(!reduceTransparency) { view in
+            view.glassEffect(.regular.interactive(), in: Capsule())
+        }
     }
 
     @ViewBuilder

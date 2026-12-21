@@ -65,8 +65,10 @@ enum Theme {
         // Semantic
         static let success            = SwiftUI.Color(red: 0.196, green: 0.776, blue: 0.408) // systemGreen
         static let warning            = SwiftUI.Color(red: 1.000, green: 0.733, blue: 0.247) // systemOrange
+        static let warningForeground  = SwiftUI.Color.black
         static let danger             = SwiftUI.Color(red: 1.000, green: 0.271, blue: 0.227) // #FF453A
         static let rating             = SwiftUI.Color(red: 1.000, green: 0.804, blue: 0.196) // systemYellow
+        static let ratingForeground   = SwiftUI.Color.black
 
         // Pre-cached dynamic NSColors so grid cell body evaluations never allocate
         // new NSColor provider closures on every scroll frame.
@@ -132,7 +134,7 @@ enum Theme {
 
         enum FileColor {
             static let raw   = SwiftUI.Color(red: 0.85, green: 0.20, blue: 0.20) // red
-            static let jpeg  = SwiftUI.Color(red: 0.18, green: 0.55, blue: 0.30) // green
+            static let jpeg  = SwiftUI.Color(red: 0.122, green: 0.459, blue: 0.231) // #1F753B (≥5.6:1 with white)
             static let heif  = SwiftUI.Color(red: 0.20, green: 0.35, blue: 0.85) // indigo
             static let other = SwiftUI.Color(nsColor: NSColor(name: nil) { appearance in
                 (appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
@@ -186,7 +188,7 @@ enum Theme {
         static let caption       = SwiftUI.Font.system(size: 11, weight: .medium)
         static let caption2      = SwiftUI.Font.system(size: 10, weight: .medium)
         static let badge         = SwiftUI.Font.system(size: 10, weight: .semibold)
-        static let badgeTiny     = SwiftUI.Font.system(size: 9,  weight: .semibold)
+        static let badgeTiny     = SwiftUI.Font.system(size: 10, weight: .semibold)
         static let iconBadge     = SwiftUI.Font.system(size: 12, weight: .bold)
         static let monoCaption   = SwiftUI.Font.system(size: 10, weight: .semibold, design: .monospaced)
         static let monoBody      = SwiftUI.Font.system(size: 11, weight: .regular, design: .monospaced)
@@ -237,9 +239,74 @@ extension ButtonStyle where Self == ResponsiveButtonStyle {
 // reference Theme tokens directly. If you re-introduce an old symbol, write
 // the mapping here as a one-line alias and call it out in code review.
 
+struct LiquidGlassHighlightModifier<S: Shape>: ViewModifier {
+    let isSelected: Bool
+    let isHovered: Bool
+    let shape: S
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let base = Group {
+            if isSelected {
+                if reduceTransparency {
+                    content
+                        .background(Theme.Color.rowSelectedFill, in: shape)
+                        .overlay(shape.stroke(contrast == .increased ? Theme.Color.accent : Theme.Color.separator, lineWidth: 1))
+                } else {
+                    content.glassEffect(.regular.interactive(), in: shape)
+                }
+            } else if isHovered {
+                if reduceTransparency {
+                    content
+                        .background(Theme.Color.rowHoverFill, in: shape)
+                        .overlay(shape.stroke(Theme.Color.separator, lineWidth: contrast == .increased ? 1 : 0.5))
+                } else {
+                    content.glassEffect(.regular, in: shape)
+                }
+            } else {
+                content
+            }
+        }
+        base
+            .animation(reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 1.0), value: isSelected)
+            .animation(reduceMotion ? nil : .spring(response: 0.15, dampingFraction: 1.0), value: isHovered)
+    }
+}
+
+struct FlatRowHighlightModifier: ViewModifier {
+    let isHovered: Bool
+    let isSelected: Bool
+    let cornerRadius: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        content
+            .background(
+                shape.fill(isSelected ? Theme.Color.rowSelectedFill : (isHovered ? Theme.Color.rowHoverFill : Color.clear))
+            )
+            .overlay(
+                shape.stroke(
+                    isSelected && contrast == .increased ? Theme.Color.accent : Color.clear,
+                    lineWidth: 1
+                )
+            )
+            .animation(reduceMotion ? nil : Theme.Motion.easeOutQuick, value: isSelected)
+            .animation(reduceMotion ? nil : Theme.Motion.easeOutQuick, value: isHovered)
+            .padding(.vertical, 1)
+            .contentShape(shape)
+    }
+}
+
 extension View {
     @ViewBuilder
-    func ifTrue<Content: View>(_ condition: Bool, transform: (Self) -> Content) -> some View {
+    func ifTrue<Content: View>(_ condition: Bool, @ViewBuilder transform: (Self) -> Content) -> some View {
         if condition {
             transform(self)
         } else {
@@ -247,21 +314,20 @@ extension View {
         }
     }
 
-    @ViewBuilder
     func liquidGlassHighlight(
         isSelected: Bool = false,
         isHovered: Bool = false,
         shape: some Shape = Circle()
     ) -> some View {
-        self
-            .ifTrue(isSelected) { view in
-                view.glassEffect(.regular.interactive(), in: shape)
-            }
-            .ifTrue(!isSelected && isHovered) { view in
-                view.glassEffect(.regular, in: shape)
-            }
-            .animation(.spring(response: 0.18, dampingFraction: 1.0), value: isSelected)
-            .animation(.spring(response: 0.15, dampingFraction: 1.0), value: isHovered)
+        modifier(LiquidGlassHighlightModifier(isSelected: isSelected, isHovered: isHovered, shape: shape))
+    }
+
+    func flatRowHighlight(
+        isHovered: Bool = false,
+        isSelected: Bool = false,
+        cornerRadius: CGFloat = Theme.Radius.m
+    ) -> some View {
+        modifier(FlatRowHighlightModifier(isHovered: isHovered, isSelected: isSelected, cornerRadius: cornerRadius))
     }
 }
 

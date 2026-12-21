@@ -182,7 +182,7 @@ struct LargeImageViewerSidebar: View {
                                                         .foregroundStyle(Theme.Color.textTertiary)
                                                 }
                                                 Image(systemName: "plus")
-                                                    .font(.system(size: 9, weight: .bold))
+                                                    .font(.system(size: 10, weight: .bold))
                                                     .foregroundStyle(Theme.Color.accent)
                                             }
                                             .padding(.horizontal, Theme.Space.s8)
@@ -746,7 +746,7 @@ private struct FileListRow: View {
     var body: some View {
         HStack(spacing: Theme.Space.s6) {
             Text(entry.roleLabel)
-                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                .font(.system(size: 10, weight: .heavy, design: .rounded))
                 .tracking(0.5)
                 .foregroundStyle(Theme.Color.textInverse)
                 .padding(.horizontal, 6)

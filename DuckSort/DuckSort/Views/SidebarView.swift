@@ -1060,7 +1060,7 @@ struct ActiveTagsBar: View {
         HStack(spacing: Theme.Space.s6) {
             HStack(spacing: Theme.Space.s6) {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(Theme.Color.textSecondary)
 
                 Image(systemName: isEmpty

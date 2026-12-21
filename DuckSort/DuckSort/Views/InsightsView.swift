@@ -403,7 +403,7 @@ private struct GearComboRow: View {
                     }
                     HStack(spacing: Theme.Space.s4) {
                         Image(systemName: "flag.fill")
-                            .font(.system(size: 8))
+                            .font(.system(size: 10))
                             .foregroundStyle(Theme.Color.success)
                         Text(String(format: "%.0f%%", combo.pickRatio * 100))
                             .font(Theme.Font.monoCaption)

@@ -71,18 +71,17 @@ struct DuckSortApp: App {
             }
 
             CommandMenu("Sort") {
-                ForEach(PhotoLibraryViewModel.SortOption.allCases) { option in
-                    Button {
-                        FloatingWindowManager.shared.activeViewModel?.sortOption = option
-                    } label: {
-                        if FloatingWindowManager.shared.activeViewModel?.sortOption == option {
-                            Text("✓ " + option.rawValue)
-                        } else {
-                            Text(option.rawValue)
-                        }
+                Picker("Sort Order", selection: Binding(
+                    get: { FloatingWindowManager.shared.activeViewModel?.sortOption ?? .dateDescending },
+                    set: { FloatingWindowManager.shared.activeViewModel?.sortOption = $0 }
+                )) {
+                    ForEach(PhotoLibraryViewModel.SortOption.allCases) { option in
+                        Text(option.rawValue).tag(option)
                     }
-                    .disabled(!windowManager.isReady)
                 }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .disabled(!windowManager.isReady)
             }
 
             CommandGroup(after: .sidebar) {
@@ -95,11 +94,13 @@ struct DuckSortApp: App {
                 ))
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(!windowManager.isReady)
+            }
 
-                Button("Activity Console...") {
+            CommandGroup(after: .windowList) {
+                Button("Activity Console…") {
                     FloatingWindowManager.shared.showLogConsole()
                 }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .keyboardShortcut("l", modifiers: [.command, .option])
                 .disabled(!windowManager.isReady)
             }
 

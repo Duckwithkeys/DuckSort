@@ -107,7 +107,7 @@ struct AutoTagSuggestionCard: View {
                         viewModel.acceptSuggestion(suggestion)
                     } label: {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Theme.Color.textInverse)
                             .frame(width: 18, height: 18)
                             .background(Theme.Color.success, in: Circle())
@@ -119,7 +119,7 @@ struct AutoTagSuggestionCard: View {
                         viewModel.dismissSuggestion(suggestion)
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 7, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Theme.Color.textSecondary)
                             .frame(width: 18, height: 18)
                             .background(isHovered ? Color.red.opacity(0.2) : Theme.Color.overlaySoft, in: Circle())

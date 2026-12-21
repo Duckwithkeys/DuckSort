@@ -431,7 +431,7 @@ struct FaceNameEditor: View {
                 .monospacedDigit()
             if zoom != nil {
                 Image(systemName: "plus.magnifyingglass")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
             }
         }
         .foregroundStyle(foreground)
@@ -486,7 +486,7 @@ struct PeopleNameAutocompleteList: View {
                             .foregroundStyle(Theme.Color.textPrimary)
                         Spacer()
                         Image(systemName: actionSymbol)
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Theme.Color.textTertiary)
                     }
                     .padding(.horizontal, Theme.Space.s8)

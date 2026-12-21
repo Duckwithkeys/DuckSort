@@ -107,7 +107,7 @@ struct TransferFooter: View {
             }
             .padding(.horizontal, Theme.Space.s10)
             .padding(.vertical, Theme.Space.s6)
-            .flatSidebarButton(isHovered: isDestHovered)
+            .flatRowHighlight(isHovered: isDestHovered)
         }
         .buttonStyle(.responsive)
         .onHover { isDestHovered = $0 }
@@ -127,7 +127,7 @@ struct TransferFooter: View {
             }
             .padding(.horizontal, Theme.Space.s10)
             .padding(.vertical, Theme.Space.s6)
-            .flatSidebarButton(isHovered: hoveredOp == op)
+            .flatRowHighlight(isHovered: hoveredOp == op)
         }
         .buttonStyle(.responsive)
         .disabled(!viewModel.canTransfer)
@@ -202,23 +202,4 @@ struct TransferFooter: View {
     }
 }
 
-fileprivate extension View {
-    func flatSidebarButton(
-        isHovered: Bool = false,
-        isSelected: Bool = false,
-        accentColor: Color = Theme.Color.accent
-    ) -> some View {
-        self
-            .ifTrue(isSelected) { view in
-                view.glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.m))
-            }
-            .ifTrue(!isSelected && isHovered) { view in
-                view.glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.m))
-            }
-            .animation(.spring(response: 0.18, dampingFraction: 1.0), value: isSelected)
-            .animation(.spring(response: 0.15, dampingFraction: 1.0), value: isHovered)
-            .padding(.vertical, 1)
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.m))
-    }
-}
 

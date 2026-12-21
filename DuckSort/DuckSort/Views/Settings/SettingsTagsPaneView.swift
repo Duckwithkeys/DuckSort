@@ -359,7 +359,7 @@ private struct TagPackSidebarRow: View {
                             .truncationMode(.tail)
                         if !state.isBuiltIn {
                             Text("Custom")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
@@ -1035,7 +1035,7 @@ private struct PackStyleSheet: View {
                             .font(Theme.Font.caption)
                             .foregroundStyle(Theme.Color.textInverse)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Theme.Color.textTertiary)
                     }
                     .padding(.horizontal, Theme.Space.s10)
@@ -1293,23 +1293,4 @@ private struct PackHotkeySheet: View {
     }
 }
 
-fileprivate extension View {
-    func flatSidebarButton(
-        isHovered: Bool = false,
-        isSelected: Bool = false,
-        accentColor: Color = Theme.Color.accent
-    ) -> some View {
-        self
-            .ifTrue(isSelected) { view in
-                view.glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.m))
-            }
-            .ifTrue(!isSelected && isHovered) { view in
-                view.glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.m))
-            }
-            .animation(.spring(response: 0.18, dampingFraction: 1.0), value: isSelected)
-            .animation(.spring(response: 0.15, dampingFraction: 1.0), value: isHovered)
-            .padding(.vertical, 1)
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.m))
-    }
-}
 
