@@ -138,7 +138,8 @@ struct ContentView: View {
                         .foregroundStyle(Theme.Color.textPrimary)
                         .lineLimit(1)
                         .fixedSize()
-                        .padding(.horizontal, 6)
+                        .padding(.leading, 6)
+                        .padding(.trailing, 14)
                 }
 
                 if mediaOptions.count > 1 {
