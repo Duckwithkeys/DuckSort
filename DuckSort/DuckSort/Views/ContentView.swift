@@ -315,14 +315,14 @@ struct ContentView: View {
 
                 Menu {
                     Button {
-                        viewModel.openFlaggedInDuckDevelop()
-                    } label: {
-                        Label("Develop All Flagged Photos", systemImage: "flag.fill")
-                    }
-                    Button {
                         viewModel.openSelectedInDuckDevelop()
                     } label: {
                         Label("Develop Selected Photos", systemImage: "slider.horizontal.3")
+                    }
+                    Button {
+                        viewModel.openFlaggedInDuckDevelop()
+                    } label: {
+                        Label("Develop All Flagged Photos", systemImage: "flag.fill")
                     }
                     Divider()
                     Menu("Export Flagged via DuckDevelop") {
@@ -333,8 +333,10 @@ struct ContentView: View {
                     }
                 } label: {
                     Label("DuckDevelop", systemImage: "camera.aperture")
+                } primaryAction: {
+                    viewModel.openSelectedInDuckDevelop()
                 }
-                .help("Send photos to DuckDevelop or batch-export via DuckDevelop")
+                .help("Open selected/focused photo in DuckDevelop, or use the menu for flagged photos & batch export")
             }
 
             trailingToolbarItems
