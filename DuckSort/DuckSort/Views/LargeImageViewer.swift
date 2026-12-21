@@ -11,6 +11,8 @@ import AppKit
 
 struct LargeImageViewer: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
+    @State private var isDevelopHovered = false
+    @State private var isInspectorHovered = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -94,7 +96,6 @@ struct LargeImageViewer: View {
 
     private var viewerActionButtons: some View {
         let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-        let pmShortcut = (viewModel.photomatorHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
 
         return HStack(spacing: 4) {
             Button {
@@ -102,24 +103,17 @@ struct LargeImageViewer: View {
             } label: {
                 Image(systemName: "camera.aperture")
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.Color.textPrimary)
-                    .frame(width: 30, height: 28)
-                    .contentShape(Rectangle())
+                    .foregroundStyle(isDevelopHovered ? Color.white : Theme.Color.textPrimary)
+                    .frame(width: 32, height: 26)
+                    .background(
+                        Capsule()
+                            .fill(isDevelopHovered ? Color.white.opacity(0.22) : Color.clear)
+                    )
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ViewerToolbarPressStyle())
+            .onHover { isDevelopHovered = $0 }
             .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
-
-            Button {
-                viewModel.openFocusedPhotoInPhotomator()
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.Color.textPrimary)
-                    .frame(width: 30, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(pmShortcut.isEmpty ? "Edit in Photomator" : "Edit in Photomator (\(pmShortcut))")
 
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -128,14 +122,23 @@ struct LargeImageViewer: View {
             } label: {
                 Image(systemName: "sidebar.right")
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(viewModel.isInspectorOpen ? Theme.Color.accent : Theme.Color.textPrimary)
-                    .frame(width: 30, height: 28)
-                    .contentShape(Rectangle())
+                    .foregroundStyle(
+                        viewModel.isInspectorOpen
+                            ? Theme.Color.accent
+                            : (isInspectorHovered ? Color.white : Theme.Color.textPrimary)
+                    )
+                    .frame(width: 32, height: 26)
+                    .background(
+                        Capsule()
+                            .fill(isInspectorHovered ? Color.white.opacity(0.22) : Color.clear)
+                    )
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ViewerToolbarPressStyle())
+            .onHover { isInspectorHovered = $0 }
             .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 4)
         .padding(.vertical, 3)
         .glassEffect(.regular.interactive(), in: Capsule())
     }
@@ -177,7 +180,7 @@ struct LargeImageViewer: View {
             HStack(spacing: Theme.Space.s12) {
                 ForEach(selected) { photo in
                     LargeImagePane(photoSet: photo, zoomState: viewModel.sharedZoomState) {
-                        viewModel.openFocusedPhotoInPhotomator()
+                        viewModel.openSelectedInDuckDevelop()
                     }
                         .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
@@ -187,7 +190,7 @@ struct LargeImageViewer: View {
             HStack(spacing: Theme.Space.s12) {
                 ForEach(selected) { photo in
                     LargeImagePane(photoSet: photo, zoomState: viewModel.sharedZoomState) {
-                        viewModel.openFocusedPhotoInPhotomator()
+                        viewModel.openSelectedInDuckDevelop()
                     }
                         .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
@@ -197,24 +200,24 @@ struct LargeImageViewer: View {
             VStack(spacing: Theme.Space.s12) {
                 HStack(spacing: Theme.Space.s12) {
                     LargeImagePane(photoSet: selected[0], zoomState: viewModel.sharedZoomState) {
-                        viewModel.openFocusedPhotoInPhotomator()
+                        viewModel.openSelectedInDuckDevelop()
                     }
                         .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
                     LargeImagePane(photoSet: selected[1], zoomState: viewModel.sharedZoomState) {
-                        viewModel.openFocusedPhotoInPhotomator()
+                        viewModel.openSelectedInDuckDevelop()
                     }
                         .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
                 }
                 HStack(spacing: Theme.Space.s12) {
                     LargeImagePane(photoSet: selected[2], zoomState: viewModel.sharedZoomState) {
-                        viewModel.openFocusedPhotoInPhotomator()
+                        viewModel.openSelectedInDuckDevelop()
                     }
                         .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
                     LargeImagePane(photoSet: selected[3], zoomState: viewModel.sharedZoomState) {
-                        viewModel.openFocusedPhotoInPhotomator()
+                        viewModel.openSelectedInDuckDevelop()
                     }
                         .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
@@ -223,6 +226,18 @@ struct LargeImageViewer: View {
         default:
             EmptyView()
         }
+    }
+}
+
+private struct ViewerToolbarPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                Capsule()
+                    .fill(configuration.isPressed ? Color.white.opacity(0.32) : Color.clear)
+            )
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

@@ -91,9 +91,6 @@ private struct ShortcutsDetailContent: View {
                     LabeledContent("Open in DuckDevelop") {
                         ShortcutRecorderView(hotkey: $viewModel.duckDevelopHotkey)
                     }
-                    LabeledContent("Edit in Photomator") {
-                        ShortcutRecorderView(hotkey: $viewModel.photomatorHotkey)
-                    }
                     LabeledContent("Toggle Speed Culling (Auto-Advance)") {
                         ShortcutRecorderView(hotkey: $preferences.autoAdvanceToggleHotkey)
                     }

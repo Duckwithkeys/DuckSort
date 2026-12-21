@@ -3297,6 +3297,12 @@ final class PhotoLibraryViewModel: ObservableObject {
                 userInfo: payload,
                 deliverImmediately: true
             )
+            if let running = NSWorkspace.shared.runningApplications.first(where: {
+                $0.localizedName == "DuckDevelop" || $0.executableURL?.lastPathComponent == "DuckDevelop"
+            }) {
+                running.unhide()
+                running.activate(options: .activateIgnoringOtherApps)
+            }
             setStatusMessage(action == "export"
                 ? "Sent \(urls.count) photo(s) to DuckDevelop for \(format) export"
                 : "Opened \(urls.count) photo(s) in DuckDevelop")

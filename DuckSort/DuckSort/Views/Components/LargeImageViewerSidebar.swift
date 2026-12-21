@@ -547,11 +547,11 @@ struct LargeImageViewerSidebar: View {
                     .onHover { isRejectHovered = $0 }
                     .help("Toggle Reject Flag")
                     
-                    // Edit Button (Photomator)
+                    // Develop Button (DuckDevelop)
                     Button {
-                        viewModel.openFocusedPhotoInPhotomator()
+                        viewModel.openSelectedInDuckDevelop()
                     } label: {
-                        Image(systemName: "slider.horizontal.3")
+                        Image(systemName: "camera.aperture")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(isEditHovered ? Theme.Color.accent : Theme.Color.textSecondary)
                             .frame(width: 24, height: 24)
@@ -564,7 +564,7 @@ struct LargeImageViewerSidebar: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { isEditHovered = $0 }
-                    .help("Open in Photomator")
+                    .help("Open in DuckDevelop")
                 }
                 .padding(.horizontal, Theme.Space.s12)
                 .padding(.vertical, Theme.Space.s8)

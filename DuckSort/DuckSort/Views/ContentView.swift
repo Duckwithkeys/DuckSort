@@ -502,10 +502,6 @@ struct PhotoKeyboardShortcuts {
                 viewModel.openSelectedInDuckDevelop()
                 return true
             }
-            if let editorShortcut, !editorShortcut.isEmpty, pressed == KeyboardShortcutInfo.parse(editorShortcut) {
-                viewModel.openFocusedPhotoInPhotomator()
-                return true
-            }
             if let packID = viewModel.packLibrary.packID(for: pressed) {
                 viewModel.switchTagPack(id: packID)
                 return true
