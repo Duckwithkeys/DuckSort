@@ -19,17 +19,6 @@ struct LargeImageViewerSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Reserve the 52pt unified macOS toolbar band so toolbar buttons
-            // never overlap sidebar controls like QUICK ACTIONS.
-            Color.clear
-                .frame(height: 52)
-                .overlay(
-                    Rectangle()
-                        .fill(Theme.Color.separator)
-                        .frame(height: 1),
-                    alignment: .bottom
-                )
-
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.s20) {
                     quickActionsSection
