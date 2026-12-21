@@ -2751,12 +2751,15 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var viewerPreferredFormat: String = "COMPANION"
 
     func viewerMediaOptions(for photo: PhotoSet) -> [(label: String, url: URL, isRaw: Bool)] {
-        let rawExts = FileExtension.rawLikeExtensions.subtracting(["heic", "heif", "hif", "heics", "heifs", "avif", "avifs"])
         var rawURL: URL?
         var renderedURL: URL?
         for url in photo.mediaFiles {
             let ext = url.pathExtension.lowercased()
-            if ext == "raw" || rawExts.contains(ext) {
+            // Always check JPEG and HEIF-family extensions before `rawLikeExtensions`
+            // because `.heic`/`.heif`/`.hif` appear in `rawLikeExtensions` for decode routing.
+            if ["jpg", "jpeg"].contains(ext) || FileExtension.heifLikeExtensions.contains(ext) {
+                if renderedURL == nil { renderedURL = url }
+            } else if ext == "raw" || FileExtension.rawLikeExtensions.contains(ext) {
                 if rawURL == nil { rawURL = url }
             } else {
                 if renderedURL == nil { renderedURL = url }

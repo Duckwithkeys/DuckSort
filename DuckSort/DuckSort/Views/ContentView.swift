@@ -142,26 +142,28 @@ struct ContentView: View {
                         .padding(.trailing, 14)
                 }
 
-                if mediaOptions.count > 1 {
-                    ToolbarItem(placement: .navigation) {
-                        Picker("Source Format", selection: $viewModel.viewerPreferredFormat) {
-                            ForEach(mediaOptions, id: \.label) { opt in
-                                Text(opt.label).tag(opt.isRaw ? "RAW" : "COMPANION")
+                let formatKey = "\(photo.id)-\(mediaOptions.map(\.label).joined(separator: "-"))"
+                ToolbarItem(placement: .navigation) {
+                    Group {
+                        if mediaOptions.count > 1 {
+                            Picker("Source Format", selection: $viewModel.viewerPreferredFormat) {
+                                ForEach(mediaOptions, id: \.label) { opt in
+                                    Text(opt.label).tag(opt.isRaw ? "RAW" : "COMPANION")
+                                }
                             }
-                        }
-                        .pickerStyle(.segmented)
-                        .fixedSize()
-                        .help("Switch between RAW and companion preview")
-                    }
-                } else if let only = mediaOptions.first {
-                    ToolbarItem(placement: .navigation) {
-                        Text(only.label)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(only.isRaw ? Color.blue : Color.green)
+                            .pickerStyle(.segmented)
                             .fixedSize()
-                            .padding(.leading, 6)
-                            .padding(.trailing, 10)
+                            .help("Switch between RAW and companion preview")
+                        } else if let only = mediaOptions.first {
+                            Text(only.label)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(only.isRaw ? Color.blue : Color.green)
+                                .fixedSize()
+                                .padding(.leading, 6)
+                                .padding(.trailing, 10)
+                        }
                     }
+                    .id(formatKey)
                 }
             }
         } else {
