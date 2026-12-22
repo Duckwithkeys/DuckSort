@@ -61,6 +61,8 @@ struct RoutedPlan: Identifiable, Sendable {
     let embedMetadata: Bool
     let exportDevelopedCompanion: Bool
     let developedFolderSuffix: String
+    let developedFileSuffix: String
+    let developedPlaceNextToOriginals: Bool
     let developedFormat: String
     let developedQuality: Int
     let embedXMPInDeveloped: Bool
@@ -73,6 +75,8 @@ struct RoutedPlan: Identifiable, Sendable {
         embedMetadata: Bool = false,
         exportDevelopedCompanion: Bool = false,
         developedFolderSuffix: String = " Edited",
+        developedFileSuffix: String = "",
+        developedPlaceNextToOriginals: Bool = false,
         developedFormat: String = "jpg",
         developedQuality: Int = 92,
         embedXMPInDeveloped: Bool = true
@@ -87,6 +91,8 @@ struct RoutedPlan: Identifiable, Sendable {
         self.embedMetadata = operation == .copyOriginals && embedMetadata
         self.exportDevelopedCompanion = exportDevelopedCompanion
         self.developedFolderSuffix = developedFolderSuffix
+        self.developedFileSuffix = developedFileSuffix
+        self.developedPlaceNextToOriginals = developedPlaceNextToOriginals
         self.developedFormat = developedFormat
         self.developedQuality = developedQuality
         self.embedXMPInDeveloped = embedXMPInDeveloped

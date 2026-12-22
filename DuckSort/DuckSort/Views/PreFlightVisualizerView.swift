@@ -28,6 +28,8 @@ struct PreFlightVisualizerView: View {
             embedMetadata: embedMetadata,
             exportDevelopedCompanion: plan.exportDevelopedCompanion,
             developedFolderSuffix: plan.developedFolderSuffix,
+            developedFileSuffix: plan.developedFileSuffix,
+            developedPlaceNextToOriginals: plan.developedPlaceNextToOriginals,
             developedFormat: plan.developedFormat,
             developedQuality: plan.developedQuality,
             embedXMPInDeveloped: plan.embedXMPInDeveloped
@@ -35,6 +37,7 @@ struct PreFlightVisualizerView: View {
     }
     @State private var summaryStats = SummaryStats()
     @State private var collapsedFolders: Set<URL> = []
+    @State private var hasInitializedCollapse = false
 
     struct SummaryStats {
         var totalFiles = 0
@@ -291,12 +294,18 @@ struct PreFlightVisualizerView: View {
                     }
 
                     if planCopy.exportDevelopedCompanion {
-                        let editedFolder = ExportPathRouter.developedCompanionFolder(
+                        let editedFolder = ExportPathRouter.developedDestinationFolder(
                             for: folder,
                             relativeTo: planCopy.baseDestination,
-                            suffix: planCopy.developedFolderSuffix
+                            suffix: planCopy.developedFolderSuffix,
+                            placeNextToOriginals: planCopy.developedPlaceNextToOriginals
                         )
-                        let editedDest = editedFolder.appendingPathComponent("\(routed.photoSet.baseName).\(planCopy.developedFormat)")
+                        let editedName = ExportPathRouter.developedFilename(
+                            baseName: routed.photoSet.baseName,
+                            fileSuffix: planCopy.developedFileSuffix,
+                            format: planCopy.developedFormat
+                        )
+                        let editedDest = editedFolder.appendingPathComponent(editedName)
                         let srcMedia = routed.photoSet.preferredPreviewURL ?? editedDest
                         let devFile = SimulatedFile(
                             sourceURL: srcMedia,
@@ -316,11 +325,25 @@ struct PreFlightVisualizerView: View {
         }
 
         do {
-            (rootNode, summaryStats) = try await simulation.value
+            let (root, stats) = try await simulation.value
+            rootNode = root
+            summaryStats = stats
+            if !hasInitializedCollapse {
+                collapsedFolders = Self.allFolderURLs(in: root)
+                hasInitializedCollapse = true
+            }
         } catch {
             simulationError = error.localizedDescription
         }
         self.isSimulating = false
+    }
+
+    private static func allFolderURLs(in node: SimulatedFolderTree.Node) -> Set<URL> {
+        var result: Set<URL> = [node.url]
+        for child in node.childFolders {
+            result.formUnion(allFolderURLs(in: child))
+        }
+        return result
     }
 }
 
@@ -360,7 +383,7 @@ struct SimulatedFolderNodeView: View {
                             .font(Theme.Font.caption)
                             .foregroundStyle(file.isSidecar ? Theme.Color.accent : Theme.Color.textSecondary)
 
-                        Text(file.sourceURL.lastPathComponent)
+                        Text(file.destinationURL.lastPathComponent)
                             .font(Theme.Font.monoCaption)
                             .foregroundStyle(Theme.Color.textPrimary)
 

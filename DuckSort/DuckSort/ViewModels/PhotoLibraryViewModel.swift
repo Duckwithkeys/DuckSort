@@ -456,6 +456,32 @@ final class PhotoLibraryViewModel: ObservableObject {
                 self?.applyDuckDevelopSidecarUpdate(sidecarURL: URL(fileURLWithPath: sidecarPath), removed: removed)
             }
         }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.ducksort.duckdevelop.xmpUpdated"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let xmpPath = info["xmpPath"] as? String else { return }
+            let rating = info["rating"] as? Int
+            let pick = info["pick"] as? Int
+            Task { @MainActor [weak self] in
+                self?.applyDuckDevelopXMPUpdate(xmpURL: URL(fileURLWithPath: xmpPath), rating: rating, pick: pick)
+            }
+        }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.ducksort.duckdevelop.reveal"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let photoPath = info["photoPath"] as? String else { return }
+            Task { @MainActor [weak self] in
+                self?.revealPhotoFromDuckDevelop(photoURL: URL(fileURLWithPath: photoPath))
+            }
+        }
         
         UserPreferences.shared.objectWillChange
             .sink { [weak self] _ in
@@ -2595,6 +2621,8 @@ final class PhotoLibraryViewModel: ObservableObject {
             photos: routedPhotos,
             exportDevelopedCompanion: rule.exportDevelopedCompanion,
             developedFolderSuffix: rule.developedFolderSuffix,
+            developedFileSuffix: rule.developedFileSuffix,
+            developedPlaceNextToOriginals: rule.developedPlaceNextToOriginals,
             developedFormat: rule.developedFormat,
             developedQuality: rule.developedQuality,
             embedXMPInDeveloped: rule.embedXMPInDeveloped
@@ -2647,7 +2675,10 @@ final class PhotoLibraryViewModel: ObservableObject {
                         categoryNameProvider: categoryNameProvider
                     )
                     if devCount > 0 {
-                        finalStatus += " + \(devCount) developed \(plan.developedFormat.uppercased())(s) in \"\(plan.developedFolderSuffix.trimmingCharacters(in: .whitespaces))\" folder."
+                        let whereText = plan.developedPlaceNextToOriginals
+                            ? "next to originals"
+                            : "in \"\(plan.developedFolderSuffix.trimmingCharacters(in: .whitespaces))\" folder"
+                        finalStatus += " + \(devCount) developed \(plan.developedFormat.uppercased())(s) \(whereText)."
                     }
                 }
 
@@ -3386,6 +3417,39 @@ final class PhotoLibraryViewModel: ObservableObject {
         updateDerivedState()
     }
 
+    func applyDuckDevelopXMPUpdate(xmpURL: URL, rating: Int?, pick: Int?) {
+        let dir = xmpURL.deletingLastPathComponent().standardizedFileURL.path
+        let stem = xmpURL.deletingPathExtension().lastPathComponent
+        guard let idx = photoSets.firstIndex(where: { set in
+            set.baseName.caseInsensitiveCompare(stem) == .orderedSame &&
+            (set.mediaFiles.first?.deletingLastPathComponent().standardizedFileURL.path == dir)
+        }) else { return }
+        if let rating {
+            photoSets[idx].rating = (rating == 0) ? nil : rating
+        }
+        if let pick {
+            photoSets[idx].pick = pick
+        }
+        updateDerivedState()
+    }
+
+    func revealPhotoFromDuckDevelop(photoURL: URL) {
+        let dir = photoURL.deletingLastPathComponent().standardizedFileURL.path
+        let stem = photoURL.deletingPathExtension().lastPathComponent
+        if let filteredIdx = filteredPhotoSets.firstIndex(where: { set in
+            set.baseName.caseInsensitiveCompare(stem) == .orderedSame &&
+            (set.mediaFiles.first?.deletingLastPathComponent().standardizedFileURL.path == dir)
+        }) {
+            let target = filteredPhotoSets[filteredIdx]
+            focusedPhotoIndex = filteredIdx
+            selectionAnchorID = target.id
+            applyBatchSelection { $0.id == target.id }
+            setStatusMessage("Revealed \(target.baseName) from DuckDevelop")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+    }
+
     func exportFlaggedViaDuckDevelop(format: String) {
         let flagged = photoSets.filter { $0.pick == 1 }
         let urls = flagged.compactMap { preferredDevelopURL(for: $0) }
@@ -3474,13 +3538,19 @@ final class PhotoLibraryViewModel: ObservableObject {
             let tagNames = routed.tags.map(\.name)
 
             for origFolder in folders {
-                let editedFolder = ExportPathRouter.developedCompanionFolder(
+                let editedFolder = ExportPathRouter.developedDestinationFolder(
                     for: origFolder,
                     relativeTo: plan.baseDestination,
-                    suffix: plan.developedFolderSuffix
+                    suffix: plan.developedFolderSuffix,
+                    placeNextToOriginals: plan.developedPlaceNextToOriginals
                 )
                 try? fm.createDirectory(at: editedFolder, withIntermediateDirectories: true)
-                let finalDest = editedFolder.appendingPathComponent("\(routed.photoSet.baseName).\(plan.developedFormat)")
+                let outName = ExportPathRouter.developedFilename(
+                    baseName: routed.photoSet.baseName,
+                    fileSuffix: plan.developedFileSuffix,
+                    format: plan.developedFormat
+                )
+                let finalDest = editedFolder.appendingPathComponent(outName)
                 let tempRendered = stagingRoot.appendingPathComponent("\(UUID().uuidString).\(plan.developedFormat)")
 
                 jobs.append(ManifestJob(
@@ -3504,14 +3574,32 @@ final class PhotoLibraryViewModel: ObservableObject {
         guard let data = try? JSONEncoder().encode(manifest) else { return 0 }
         try? data.write(to: manifestURL)
 
-        // Run DuckDevelop headlessly on background thread
-        await Task.detached(priority: .userInitiated) {
+        // Run DuckDevelop headlessly on background thread and capture stderr / exit code
+        let runResult: (exitCode: Int32, stderr: String, launchError: String?) = await Task.detached(priority: .userInitiated) {
             let proc = Process()
+            let errPipe = Pipe()
             proc.executableURL = execURL
             proc.arguments = ["--export-job=\(manifestURL.path)"]
-            try? proc.run()
+            proc.standardError = errPipe
+            do {
+                try proc.run()
+            } catch {
+                return (-1, "", error.localizedDescription)
+            }
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
+            let errText = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (proc.terminationStatus, errText, nil)
         }.value
+
+        if let launchError = runResult.launchError {
+            self.errorMessage = "Could not launch DuckDevelop for headless export: \(launchError)"
+            return 0
+        }
+        if runResult.exitCode != 0 {
+            let detail = runResult.stderr.isEmpty ? "exit code \(runResult.exitCode)" : runResult.stderr
+            self.errorMessage = "DuckDevelop headless export reported errors:\n\(detail)"
+        }
 
         // Embed full XMP metadata losslessly into each exported file (using DuckSort's MetadataStamper)
         let stamper = MetadataStamper(root: nil)

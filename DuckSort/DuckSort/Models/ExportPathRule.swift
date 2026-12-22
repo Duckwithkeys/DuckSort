@@ -50,9 +50,9 @@ enum ExportPathComponent: Codable, Hashable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .cameraModel:            return "Camera Model (Legacy)"
-        case .lensModel:              return "Lens Model (Legacy)"
-        case .captureDate:            return "Capture Date (Legacy)"
+        case .cameraModel:            return "Camera"
+        case .lensModel:              return "Lens"
+        case .captureDate:            return "Full Date (YYYY-MM-DD)"
         case .tagCategory:            return "Tag Category"
         case .customText:             return "Custom Text"
         case .year:                   return "Year"
@@ -97,6 +97,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
     var components: [ExportPathComponent]
     var exportDevelopedCompanion: Bool
     var developedFolderSuffix: String
+    var developedFileSuffix: String
+    var developedPlaceNextToOriginals: Bool
     var developedFormat: String
     var developedQuality: Int
     var embedXMPInDeveloped: Bool
@@ -107,6 +109,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         components: [ExportPathComponent] = [],
         exportDevelopedCompanion: Bool = false,
         developedFolderSuffix: String = " Edited",
+        developedFileSuffix: String = "",
+        developedPlaceNextToOriginals: Bool = false,
         developedFormat: String = "jpg",
         developedQuality: Int = 92,
         embedXMPInDeveloped: Bool = true
@@ -116,6 +120,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         self.components = components
         self.exportDevelopedCompanion = exportDevelopedCompanion
         self.developedFolderSuffix = developedFolderSuffix
+        self.developedFileSuffix = developedFileSuffix
+        self.developedPlaceNextToOriginals = developedPlaceNextToOriginals
         self.developedFormat = developedFormat
         self.developedQuality = developedQuality
         self.embedXMPInDeveloped = embedXMPInDeveloped
@@ -123,7 +129,7 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, components
-        case exportDevelopedCompanion, developedFolderSuffix, developedFormat, developedQuality, embedXMPInDeveloped
+        case exportDevelopedCompanion, developedFolderSuffix, developedFileSuffix, developedPlaceNextToOriginals, developedFormat, developedQuality, embedXMPInDeveloped
     }
 
     init(from decoder: Decoder) throws {
@@ -133,6 +139,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         components = try c.decode([ExportPathComponent].self, forKey: .components)
         exportDevelopedCompanion = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedCompanion) ?? false
         developedFolderSuffix = try c.decodeIfPresent(String.self, forKey: .developedFolderSuffix) ?? " Edited"
+        developedFileSuffix = try c.decodeIfPresent(String.self, forKey: .developedFileSuffix) ?? ""
+        developedPlaceNextToOriginals = try c.decodeIfPresent(Bool.self, forKey: .developedPlaceNextToOriginals) ?? false
         developedFormat = try c.decodeIfPresent(String.self, forKey: .developedFormat) ?? "jpg"
         developedQuality = try c.decodeIfPresent(Int.self, forKey: .developedQuality) ?? 92
         embedXMPInDeveloped = try c.decodeIfPresent(Bool.self, forKey: .embedXMPInDeveloped) ?? true
@@ -147,6 +155,25 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
 // MARK: - Router
 
 enum ExportPathRouter {
+    static func developedDestinationFolder(
+        for originalFolder: URL,
+        relativeTo baseDestination: URL,
+        suffix: String,
+        placeNextToOriginals: Bool
+    ) -> URL {
+        if placeNextToOriginals {
+            return originalFolder
+        }
+        return developedCompanionFolder(for: originalFolder, relativeTo: baseDestination, suffix: suffix)
+    }
+
+    static func developedFilename(baseName: String, fileSuffix: String, format: String) -> String {
+        let cleanSuffix = fileSuffix
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        return "\(baseName)\(cleanSuffix).\(format)"
+    }
+
     /// Computes the sibling "Edited" companion folder for a routed original folder.
     /// - If `originalFolder` has 2+ levels beneath `baseDestination` (e.g. `Soccer 2026/Game One (Date)/Cash`),
     ///   appends `suffix` to the top subfolder (`Soccer 2026/Game One (Date) Edited/Cash`).
@@ -366,9 +393,9 @@ enum ExportPathRouter {
     ) -> String {
         rule.map { component in
             switch component {
-            case .cameraModel:            return "Camera Model (Legacy)"
-            case .lensModel:              return "Lens Model (Legacy)"
-            case .captureDate:            return "Date (Legacy)"
+            case .cameraModel:            return "Camera"
+            case .lensModel:              return "Lens"
+            case .captureDate:            return "Date (YYYY-MM-DD)"
             case .tagCategory(let id):
                 return categoryNameProvider(id) ?? "Tag"
             case .customText(let text):   return text
