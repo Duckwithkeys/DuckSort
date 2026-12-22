@@ -163,7 +163,7 @@ struct FaceReference: Sendable {
 
 enum FaceExampleCompression {
     // Bound allocations before trusting the content size in an imported frame.
-    private static let limit = 64 * 1024 * 1024
+    private static let limit = 512 * 1024 * 1024
 
     static func compress(_ json: Data) throws -> Data {
         guard json.count <= limit else { throw FaceExamples.Problem.tooLarge }
@@ -213,7 +213,7 @@ struct FaceExamples: Codable, Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .tooLarge: "Face example files are limited to 64 MiB of uncompressed data."
+            case .tooLarge: "Face example files are limited to 512 MiB of uncompressed data."
             case .incompatible: "Choose the same detector and recognizer as the exported file."
             case .invalid: "This file contains invalid face examples or an unsupported format."
             case .conflict: "A face already has a different name or embedding. Nothing was imported."
