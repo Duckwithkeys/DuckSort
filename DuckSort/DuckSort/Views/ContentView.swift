@@ -243,9 +243,13 @@ struct ContentView: View {
                             Button {
                                 viewModel.ruleStore.selectRule(id: rule.id)
                             } label: {
-                                let label = rule.exportDevelopedCompanion
-                                    ? "\(rule.name) (+ \(rule.developedFolderSuffix.isEmpty ? "Edited" : rule.developedFolderSuffix))"
-                                    : rule.name
+                                let label: String = {
+                                    guard rule.exportDevelopedCompanion else { return rule.name }
+                                    if rule.developedPlaceNextToOriginals {
+                                        return "\(rule.name) (+ edited next to originals)"
+                                    }
+                                    return "\(rule.name) (+ \(rule.developedFolderSuffix.isEmpty ? "Edited" : rule.developedFolderSuffix))"
+                                }()
                                 if viewModel.ruleStore.selectedRuleID == rule.id {
                                     Label(label, systemImage: "checkmark")
                                 } else {
@@ -276,7 +280,13 @@ struct ContentView: View {
                 .help(
                     viewModel.ruleStore.selectedRule.map { rule in
                         let suffix = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let companionNote = rule.exportDevelopedCompanion ? " (+ \(suffix.isEmpty ? "Edited" : suffix) folder via DuckDevelop)" : ""
+                        let companionNote: String = {
+                            guard rule.exportDevelopedCompanion else { return "" }
+                            if rule.developedPlaceNextToOriginals {
+                                return " (+ developed next to originals via DuckDevelop)"
+                            }
+                            return " (+ \(suffix.isEmpty ? "Edited" : suffix) folder via DuckDevelop)"
+                        }()
                         return "Active Export Rule: \(rule.name)\(companionNote)"
                     } ?? "Select or configure Export Routing Rule"
                 )

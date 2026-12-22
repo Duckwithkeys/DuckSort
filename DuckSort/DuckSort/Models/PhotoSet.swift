@@ -49,13 +49,25 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     let preferredPreviewURL: URL?
     let mediaFormats: PhotoSetMediaFormats
     let formatLabel: String
-    /// All files that would be transferred (media + sidecar). Computed once
-    /// at init — `editPath` is never mutated after construction so this is
-    /// safe to cache.
-    let allFiles: [URL]
+    /// All files that would be transferred (media + live edit sidecar).
+    var allFiles: [URL] {
+        var all = mediaFiles
+        if let editPath { all.append(editPath) }
+        return all
+    }
     /// Structured breakdown of every file the set owns, tagged with the
     /// role it plays. Used by the large image viewer's metadata sidebar.
-    let fileBreakdown: [FileBreakdownEntry]
+    var fileBreakdown: [FileBreakdownEntry] {
+        var entries: [FileBreakdownEntry] = []
+        entries.reserveCapacity(mediaFiles.count + (editPath == nil ? 0 : 1))
+        for url in mediaFiles {
+            entries.append(FileBreakdownEntry(url: url, role: Self.role(for: url)))
+        }
+        if let editPath {
+            entries.append(FileBreakdownEntry(url: editPath, role: .edit))
+        }
+        return entries
+    }
     /// Total file size in bytes captured during scanning, if available.
     let totalFileSize: Int64?
     /// Earliest/primary file modification date captured during scanning, if available.
@@ -139,36 +151,14 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         if hasRaw { parts.append("RAW") }
         if hasHeif { parts.append("HEIF") }
         if hasJpeg { parts.append("JPEG") }
-        if parts.isEmpty {
-            self.formatLabel = "MEDIA"
-        } else {
-            self.formatLabel = parts.joined(separator: " + ")
-        }
-
-        // Cache allFiles (media + edit sidecar) once. `editPath` is never
-        // mutated after init, so this is safe to store as a `let`.
-        var all = sortedFiles
-        if let editPath { all.append(editPath) }
-        self.allFiles = all
-
-        // Cache fileBreakdown once. The role lookup is cheap but called
-        // from the large viewer's metadata sidebar on every focused-photo
-        // change, so storing it avoids the per-render array allocation.
-        var entries: [FileBreakdownEntry] = []
-        entries.reserveCapacity(sortedFiles.count + (editPath == nil ? 0 : 1))
-        for url in sortedFiles {
-            entries.append(FileBreakdownEntry(url: url, role: Self.role(for: url)))
-        }
-        if let editPath {
-            entries.append(FileBreakdownEntry(url: editPath, role: .edit))
-        }
-        self.fileBreakdown = entries
+        self.formatLabel = parts.isEmpty ? "MEDIA" : parts.joined(separator: " + ")
     }
 
     // MARK: - Hashable / Equatable
 
     nonisolated static func == (lhs: PhotoSet, rhs: PhotoSet) -> Bool {
         lhs.id == rhs.id &&
+        lhs.editPath == rhs.editPath &&
         lhs.sidecarConflicts == rhs.sidecarConflicts &&
         lhs.isSelected == rhs.isSelected &&
         lhs.rating == rhs.rating &&
@@ -177,6 +167,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     nonisolated func hash(into hasher: inout Hasher) {
         hasher.combine(id)
+        hasher.combine(editPath)
         hasher.combine(sidecarConflicts)
         hasher.combine(isSelected)
         hasher.combine(rating)

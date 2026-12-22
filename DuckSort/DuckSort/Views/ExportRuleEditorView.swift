@@ -144,13 +144,11 @@ struct ExportRuleEditorView: View {
                         Button("Year") { addComponent(.year, to: rule) }
                         Button("Month") { addComponent(.month, to: rule) }
                         Button("Day") { addComponent(.day, to: rule) }
-                        Button("Capture Date (Legacy)") { addComponent(.captureDate, to: rule) }
+                        Button("Full Date (YYYY-MM-DD)") { addComponent(.captureDate, to: rule) }
                     }
                     Menu("Equipment Tokens") {
                         Button("Camera") { addComponent(.camera, to: rule) }
                         Button("Lens") { addComponent(.lens, to: rule) }
-                        Button("Camera Model (Legacy)") { addComponent(.cameraModel, to: rule) }
-                        Button("Lens Model (Legacy)") { addComponent(.lensModel, to: rule) }
                     }
                     Menu("Exposure Tokens") {
                         Button("ISO") { addComponent(.iso, to: rule) }
@@ -197,16 +195,47 @@ struct ExportRuleEditorView: View {
                 }
 
                 if rule.exportDevelopedCompanion {
+                    Picker("Placement:", selection: Binding(
+                        get: { rule.developedPlaceNextToOriginals },
+                        set: { sameFolder in
+                            var updated = rule
+                            updated.developedPlaceNextToOriginals = sameFolder
+                            ruleStore.updateRule(updated)
+                        }
+                    )) {
+                        Text("Sibling Edited Folder").tag(false)
+                        Text("Next to Originals").tag(true)
+                    }
+                    .frame(width: 280)
+
                     HStack(spacing: 14) {
+                        if !rule.developedPlaceNextToOriginals {
+                            HStack(spacing: 6) {
+                                Text("Folder suffix:")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                TextField(" Edited", text: Binding(
+                                    get: { rule.developedFolderSuffix },
+                                    set: { val in
+                                        var updated = rule
+                                        updated.developedFolderSuffix = val
+                                        ruleStore.updateRule(updated)
+                                    }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 110)
+                            }
+                        }
+
                         HStack(spacing: 6) {
-                            Text("Folder suffix:")
+                            Text("Filename suffix:")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            TextField(" Edited", text: Binding(
-                                get: { rule.developedFolderSuffix },
+                            TextField("_edited", text: Binding(
+                                get: { rule.developedFileSuffix },
                                 set: { val in
                                     var updated = rule
-                                    updated.developedFolderSuffix = val
+                                    updated.developedFileSuffix = val
                                     ruleStore.updateRule(updated)
                                 }
                             ))
@@ -247,7 +276,7 @@ struct ExportRuleEditorView: View {
                         }
                     }
 
-                    Toggle("Embed full XMP metadata (People, Tags, Rating, Caption) into exported photos", isOn: Binding(
+                    Toggle("Embed full XMP metadata (People, Tags, Rating, Caption, IPTC) into exported photos", isOn: Binding(
                         get: { rule.embedXMPInDeveloped },
                         set: { on in
                             var updated = rule
@@ -257,7 +286,14 @@ struct ExportRuleEditorView: View {
                     ))
                     .font(.caption)
 
-                    Text("Originals (RAW, JPEG, .duckdevelop, .xmp) stay untouched in the primary folder; developed exports mirror the exact same subfolder structure under \"<Folder>\(rule.developedFolderSuffix)\".")
+                    let sampleName = ExportPathRouter.developedFilename(
+                        baseName: "DSCF0189",
+                        fileSuffix: rule.developedFileSuffix,
+                        format: rule.developedFormat
+                    )
+                    Text(rule.developedPlaceNextToOriginals
+                         ? "Originals stay untouched; developed exports (e.g. \(sampleName)) are saved right beside them."
+                         : "Originals stay untouched; developed exports (e.g. \(sampleName)) mirror the subfolder structure under \"<Folder>\(rule.developedFolderSuffix)\".")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

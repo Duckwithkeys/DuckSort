@@ -174,9 +174,26 @@ private struct RuleEditorDetail: View {
 
                 HStack {
                     Menu {
-                        Button("Camera Model") { addComponent(.cameraModel, to: rule) }
-                        Button("Lens Model")   { addComponent(.lensModel, to: rule) }
-                        Button("Capture Date") { addComponent(.captureDate, to: rule) }
+                        Menu("Date Tokens") {
+                            Button("Year") { addComponent(.year, to: rule) }
+                            Button("Month") { addComponent(.month, to: rule) }
+                            Button("Day") { addComponent(.day, to: rule) }
+                            Button("Full Date (YYYY-MM-DD)") { addComponent(.captureDate, to: rule) }
+                        }
+                        Menu("Gear Tokens") {
+                            Button("Camera") { addComponent(.camera, to: rule) }
+                            Button("Lens") { addComponent(.lens, to: rule) }
+                        }
+                        Menu("Exposure Tokens") {
+                            Button("ISO") { addComponent(.iso, to: rule) }
+                            Button("Aperture") { addComponent(.aperture, to: rule) }
+                            Button("Shutter Speed") { addComponent(.shutterSpeed, to: rule) }
+                        }
+                        Menu("Workflow Tokens") {
+                            Button("Rating") { addComponent(.ratingStars, to: rule) }
+                            Button("Flag Status") { addComponent(.flagStatus, to: rule) }
+                            Button("Primary Tag") { addComponent(.primaryTag, to: rule) }
+                        }
                         Divider()
                         ForEach(tagStore.categories) { category in
                             Button("Tag Category: \(category.name)") {
@@ -209,11 +226,34 @@ private struct RuleEditorDetail: View {
                 }
 
                 if rule.exportDevelopedCompanion {
-                    TextField("Companion Folder Suffix", text: Binding(
-                        get: { rule.developedFolderSuffix },
+                    Picker("Placement", selection: Binding(
+                        get: { rule.developedPlaceNextToOriginals },
+                        set: { sameFolder in
+                            var updated = rule
+                            updated.developedPlaceNextToOriginals = sameFolder
+                            ruleStore.updateRule(updated)
+                        }
+                    )) {
+                        Text("Sibling Edited Folder").tag(false)
+                        Text("Next to Originals").tag(true)
+                    }
+
+                    if !rule.developedPlaceNextToOriginals {
+                        TextField("Companion Folder Suffix", text: Binding(
+                            get: { rule.developedFolderSuffix },
+                            set: { val in
+                                var updated = rule
+                                updated.developedFolderSuffix = val
+                                ruleStore.updateRule(updated)
+                            }
+                        ))
+                    }
+
+                    TextField("Filename Suffix (e.g. _edited)", text: Binding(
+                        get: { rule.developedFileSuffix },
                         set: { val in
                             var updated = rule
-                            updated.developedFolderSuffix = val
+                            updated.developedFileSuffix = val
                             ruleStore.updateRule(updated)
                         }
                     ))
@@ -270,25 +310,33 @@ private struct RuleEditorDetail: View {
                     }
                 }
             } header: {
-                Text("DuckDevelop Edited Companion Folder")
+                Text("DuckDevelop Developed Exports")
             } footer: {
-                Text("Keeps your routed RAWs, JPEGs, .duckdevelop, and .xmp untouched in the main folder while exporting developed copies with embedded XMP into a parallel sibling folder (e.g. Game One Edited/Cash).")
+                Text("Keeps your routed RAWs, JPEGs, .duckdevelop, and .xmp untouched while exporting developed copies with embedded XMP either into a parallel sibling folder (e.g. Game One Edited/Cash) or right next to the originals.")
             }
         }
         .formStyle(.grouped)
     }
 
     private func editedPathPreview(for rule: ExportPathRule) -> String {
-        let suffix = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveSuffix = suffix.isEmpty ? "Edited" : suffix
-        if rule.components.isEmpty {
-            return "\(effectiveSuffix)/"
-        }
+        let sampleFile = ExportPathRouter.developedFilename(
+            baseName: "DSCF0189",
+            fileSuffix: rule.developedFileSuffix,
+            format: rule.developedFormat
+        )
         let described = ExportPathRouter.describe(rule.components) { tagStore.categoryName(id: $0) }
         let parts = described.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard let first = parts.first else { return "\(effectiveSuffix)/" }
+
+        if rule.developedPlaceNextToOriginals {
+            if parts.isEmpty { return sampleFile }
+            return (parts + [sampleFile]).joined(separator: " / ")
+        }
+
+        let suffix = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSuffix = suffix.isEmpty ? "Edited" : suffix
+        guard let first = parts.first else { return "\(effectiveSuffix) / \(sampleFile)" }
         let rest = parts.dropFirst()
-        return ([ "\(first) \(effectiveSuffix)" ] + rest).joined(separator: " / ")
+        return ([ "\(first) \(effectiveSuffix)" ] + rest + [sampleFile]).joined(separator: " / ")
     }
 
     private func addComponent(_ component: ExportPathComponent, to rule: ExportPathRule) {

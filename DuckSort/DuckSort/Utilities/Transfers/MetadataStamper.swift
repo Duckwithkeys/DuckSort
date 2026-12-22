@@ -76,7 +76,18 @@ actor MetadataStamper {
             ("xmp:Rating", "-XMP:Rating", nil),
             ("xmpDM:pick", "-XMP:Pick", nil),
             ("dc:subject", "-XMP:Subject", "rdf:Bag"),
-            ("dc:description", "-XMP:Description", "rdf:Alt")
+            ("lr:hierarchicalSubject", "-XMP-lr:HierarchicalSubject", "rdf:Bag"),
+            ("dc:description", "-XMP:Description", "rdf:Alt"),
+            ("dc:creator", "-XMP:Creator", "rdf:Seq"),
+            ("dc:rights", "-XMP:Rights", "rdf:Alt"),
+            ("xmpRights:UsageTerms", "-XMP:UsageTerms", "rdf:Alt"),
+            ("Iptc4xmpCore:CiEmailWork", "-XMP-iptcCore:CreatorWorkEmail", nil),
+            ("Iptc4xmpCore:CiTelWork", "-XMP-iptcCore:CreatorWorkTelephone", nil),
+            ("Iptc4xmpCore:CiUrlWork", "-XMP-iptcCore:CreatorWorkURL", nil),
+            ("photoshop:Credit", "-XMP-photoshop:Credit", nil),
+            ("photoshop:City", "-XMP-photoshop:City", nil),
+            ("photoshop:State", "-XMP-photoshop:State", nil),
+            ("photoshop:Country", "-XMP-photoshop:Country", nil),
         ]
         var copy: [String] = []
         var clear: [String] = []
