@@ -482,59 +482,79 @@ final class StreamDeckBridge: ObservableObject {
 
     private static func generateActionIcons(into outDir: URL) {
         let size = NSSize(width: 144, height: 144)
-        let specs: [(String, String, NSColor, NSColor)] = [
-            ("approve_people", "person.crop.circle.badge.checkmark", .white, NSColor(srgbRed: 0.35, green: 0.30, blue: 0.78, alpha: 1)),
-            ("open_people", "person.2.fill", .white, NSColor(srgbRed: 0.30, green: 0.32, blue: 0.65, alpha: 1)),
-            ("flag_pick", "flag.fill", NSColor(srgbRed: 0.25, green: 0.90, blue: 0.45, alpha: 1), NSColor(srgbRed: 0.10, green: 0.24, blue: 0.14, alpha: 1)),
-            ("flag_reject", "flag.slash.fill", NSColor(srgbRed: 1.0, green: 0.33, blue: 0.33, alpha: 1), NSColor(srgbRed: 0.28, green: 0.10, blue: 0.10, alpha: 1)),
-            ("flag_clear", "flag", .lightGray, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("rate_0", "star.slash", .lightGray, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("rate_1", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1)),
-            ("rate_2", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1)),
-            ("rate_3", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1)),
-            ("rate_4", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1)),
-            ("rate_5", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1)),
-            ("prev_photo", "chevron.left", .white, NSColor(srgbRed: 0.16, green: 0.17, blue: 0.20, alpha: 1)),
-            ("next_photo", "chevron.right", .white, NSColor(srgbRed: 0.16, green: 0.17, blue: 0.20, alpha: 1)),
-            ("open_duckdevelop", "camera.aperture", .white, NSColor(srgbRed: 0.85, green: 0.52, blue: 0.10, alpha: 1)),
-            ("open_flagged_duckdevelop", "wand.and.stars", NSColor(srgbRed: 1.0, green: 0.82, blue: 0.22, alpha: 1), NSColor(srgbRed: 0.26, green: 0.22, blue: 0.08, alpha: 1)),
-            ("reveal_ducksort", "square.grid.2x2.fill", .white, NSColor(srgbRed: 0.08, green: 0.58, blue: 0.65, alpha: 1)),
-            ("copy_routed", "doc.on.doc.fill", .white, NSColor(srgbRed: 0.10, green: 0.42, blue: 0.85, alpha: 1)),
-            ("move_routed", "folder.fill", .white, NSColor(srgbRed: 0.10, green: 0.42, blue: 0.85, alpha: 1)),
-            ("select_all", "checkmark.square.fill", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1)),
-            ("clear_selection", "xmark.square", .lightGray, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("open_rules", "gearshape.fill", .white, NSColor(srgbRed: 0.20, green: 0.22, blue: 0.26, alpha: 1)),
-            ("auto_enhance", "wand.and.stars", NSColor(srgbRed: 1.0, green: 0.82, blue: 0.22, alpha: 1), NSColor(srgbRed: 0.26, green: 0.22, blue: 0.08, alpha: 1)),
-            ("before_after", "rectangle.split.2x1.fill", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1)),
-            ("undo", "arrow.uturn.backward", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1)),
-            ("redo", "arrow.uturn.forward", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1)),
-            ("reset_all", "arrow.counterclockwise", NSColor(srgbRed: 1.0, green: 0.45, blue: 0.40, alpha: 1), NSColor(srgbRed: 0.26, green: 0.12, blue: 0.12, alpha: 1)),
-            ("export", "square.and.arrow.up", .white, NSColor(srgbRed: 0.05, green: 0.42, blue: 0.90, alpha: 1)),
-            ("tag", "tag.fill", NSColor(srgbRed: 0.45, green: 0.80, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.10, green: 0.22, blue: 0.32, alpha: 1)),
-            ("exposure", "sun.max.fill", NSColor(srgbRed: 1.0, green: 0.84, blue: 0.28, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("contrast", "circle.lefthalf.filled", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("highlights", "sun.max.trianglebadge.exclamationmark", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("shadows", "moon.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("temperature", "thermometer.medium", NSColor(srgbRed: 1.0, green: 0.65, blue: 0.25, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("tint", "eyedropper", NSColor(srgbRed: 0.82, green: 0.55, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("vibrance", "sparkles", NSColor(srgbRed: 0.45, green: 0.90, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("saturation", "paintpalette.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("zoom", "magnifyingglass", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("brush_size", "paintbrush.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1)),
-            ("scrub_photo", "photo.on.rectangle.angled", .white, NSColor(srgbRed: 0.16, green: 0.20, blue: 0.28, alpha: 1)),
-            ("scrub_rating", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1)),
-            ("none", "minus", NSColor(white: 0.35, alpha: 1), NSColor(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 1)),
+        let specs: [(String, String, NSColor, NSColor, NSColor?)] = [
+            ("approve_people", "person.crop.circle.badge.checkmark", .white, NSColor(srgbRed: 0.35, green: 0.30, blue: 0.78, alpha: 1), nil),
+            ("open_people", "person.2.fill", .white, NSColor(srgbRed: 0.30, green: 0.32, blue: 0.65, alpha: 1), nil),
+            ("flag_pick", "flag.fill", NSColor(srgbRed: 0.25, green: 0.90, blue: 0.45, alpha: 1), NSColor(srgbRed: 0.10, green: 0.24, blue: 0.14, alpha: 1), nil),
+            ("flag_pick_active", "flag.fill", .white, NSColor(srgbRed: 0.14, green: 0.62, blue: 0.28, alpha: 1), NSColor(srgbRed: 0.45, green: 1.0, blue: 0.62, alpha: 1)),
+            ("flag_reject", "flag.slash.fill", NSColor(srgbRed: 1.0, green: 0.33, blue: 0.33, alpha: 1), NSColor(srgbRed: 0.28, green: 0.10, blue: 0.10, alpha: 1), nil),
+            ("flag_reject_active", "flag.slash.fill", .white, NSColor(srgbRed: 0.72, green: 0.16, blue: 0.16, alpha: 1), NSColor(srgbRed: 1.0, green: 0.50, blue: 0.50, alpha: 1)),
+            ("flag_clear", "flag", .lightGray, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("rate_0", "star.slash", .lightGray, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("rate_1", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1), nil),
+            ("rate_2", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1), nil),
+            ("rate_3", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1), nil),
+            ("rate_4", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1), nil),
+            ("rate_5", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1), nil),
+            ("prev_photo", "chevron.left", .white, NSColor(srgbRed: 0.16, green: 0.17, blue: 0.20, alpha: 1), nil),
+            ("next_photo", "chevron.right", .white, NSColor(srgbRed: 0.16, green: 0.17, blue: 0.20, alpha: 1), nil),
+            ("open_duckdevelop", "camera.aperture", .white, NSColor(srgbRed: 0.85, green: 0.52, blue: 0.10, alpha: 1), nil),
+            ("open_flagged_duckdevelop", "wand.and.stars", NSColor(srgbRed: 1.0, green: 0.82, blue: 0.22, alpha: 1), NSColor(srgbRed: 0.26, green: 0.22, blue: 0.08, alpha: 1), nil),
+            ("reveal_ducksort", "square.grid.2x2.fill", .white, NSColor(srgbRed: 0.08, green: 0.58, blue: 0.65, alpha: 1), nil),
+            ("copy_routed", "doc.on.doc.fill", .white, NSColor(srgbRed: 0.10, green: 0.42, blue: 0.85, alpha: 1), nil),
+            ("move_routed", "folder.fill", .white, NSColor(srgbRed: 0.10, green: 0.42, blue: 0.85, alpha: 1), nil),
+            ("select_all", "checkmark.square.fill", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("clear_selection", "xmark.square", .lightGray, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("open_rules", "gearshape.fill", .white, NSColor(srgbRed: 0.20, green: 0.22, blue: 0.26, alpha: 1), nil),
+            ("auto_enhance", "wand.and.stars", NSColor(srgbRed: 1.0, green: 0.82, blue: 0.22, alpha: 1), NSColor(srgbRed: 0.26, green: 0.22, blue: 0.08, alpha: 1), nil),
+            ("auto_enhance_active", "wand.and.stars", NSColor(srgbRed: 0.14, green: 0.10, blue: 0.02, alpha: 1), NSColor(srgbRed: 0.98, green: 0.78, blue: 0.16, alpha: 1), NSColor(srgbRed: 1.0, green: 0.94, blue: 0.55, alpha: 1)),
+            ("before_after", "rectangle.split.2x1.fill", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("undo", "arrow.uturn.backward", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("redo", "arrow.uturn.forward", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("reset_all", "arrow.counterclockwise", NSColor(srgbRed: 1.0, green: 0.45, blue: 0.40, alpha: 1), NSColor(srgbRed: 0.26, green: 0.12, blue: 0.12, alpha: 1), nil),
+            ("export", "square.and.arrow.up", .white, NSColor(srgbRed: 0.05, green: 0.42, blue: 0.90, alpha: 1), nil),
+            ("tab_edits", "slider.horizontal.3", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("tab_crop", "crop", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("tab_masks", "circle.lefthalf.filled", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("tab_repair", "bandage", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("tab_history", "clock.arrow.circlepath", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("cycle_tab", "arrow.triangle.2.circlepath", .white, NSColor(srgbRed: 0.18, green: 0.22, blue: 0.30, alpha: 1), nil),
+            ("toggle_inspector", "sidebar.right", .white, NSColor(srgbRed: 0.18, green: 0.20, blue: 0.24, alpha: 1), nil),
+            ("tag", "tag.fill", NSColor(srgbRed: 0.45, green: 0.80, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.10, green: 0.22, blue: 0.32, alpha: 1), nil),
+            ("exposure", "sun.max.fill", NSColor(srgbRed: 1.0, green: 0.84, blue: 0.28, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("contrast", "circle.lefthalf.filled", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("highlights", "sun.max.trianglebadge.exclamationmark", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("shadows", "moon.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("whites", "circle.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("blacks", "circle", .lightGray, NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 1), nil),
+            ("temperature", "thermometer.medium", NSColor(srgbRed: 1.0, green: 0.65, blue: 0.25, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("tint", "eyedropper", NSColor(srgbRed: 0.82, green: 0.55, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("vibrance", "sparkles", NSColor(srgbRed: 0.45, green: 0.90, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("saturation", "paintpalette.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("clarity", "diamond.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("dehaze", "cloud.sun.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("zoom", "magnifyingglass", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("zoom_fit", "arrow.up.left.and.arrow.down.right", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("brush_size", "paintbrush.fill", .white, NSColor(srgbRed: 0.18, green: 0.18, blue: 0.20, alpha: 1), nil),
+            ("scrub_photo", "photo.on.rectangle.angled", .white, NSColor(srgbRed: 0.16, green: 0.20, blue: 0.28, alpha: 1), nil),
+            ("scrub_rating", "star.fill", NSColor(srgbRed: 1.0, green: 0.76, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.24, green: 0.20, blue: 0.08, alpha: 1), nil),
+            ("none", "minus", NSColor(white: 0.35, alpha: 1), NSColor(srgbRed: 0.10, green: 0.10, blue: 0.12, alpha: 1), nil),
         ]
-        for (name, symbolName, fg, bg) in specs {
+        for (name, symbolName, fg, bg, ringColor) in specs {
             let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
             let rect = NSRect(origin: .zero, size: size)
-            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 2, dy: 2), xRadius: 24, yRadius: 24)
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 3, dy: 3), xRadius: 24, yRadius: 24)
             bg.setFill()
             path.fill()
-            NSColor(white: 1.0, alpha: 0.12).setStroke()
-            path.lineWidth = 2
+            if let ring = ringColor {
+                ring.setStroke()
+                path.lineWidth = 5
+            } else {
+                NSColor(white: 1.0, alpha: 0.12).setStroke()
+                path.lineWidth = 2
+            }
             path.stroke()
             let cfg = NSImage.SymbolConfiguration(pointSize: 64, weight: .semibold).applying(.init(paletteColors: [fg]))
             if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
@@ -555,40 +575,88 @@ final class StreamDeckBridge: ObservableObject {
     const contexts = new Map();
     const imageCache = new Map();
     async function safeFetchJSON(url, opts) { try { const r = await fetch(url, opts); return r.ok ? await r.json() : null; } catch (_) { return null; } }
-    async function detectActiveApp() {
+    async function detectActiveAppAndState() {
       const [dd, ds] = await Promise.all([
         safeFetchJSON(`http://127.0.0.1:${PORTS.duckdevelop}/state`),
         safeFetchJSON(`http://127.0.0.1:${PORTS.ducksort}/state`),
       ]);
-      if (ds && !dd) return "ducksort";
-      if (dd && !ds) return "duckdevelop";
-      if (!ds && !dd) return "ducksort";
-      if (dd.isActive && !ds.isActive) return "duckdevelop";
-      if (ds.isActive && !dd.isActive) return "ducksort";
-      return (dd.lastFocusedAt || 0) > (ds.lastFocusedAt || 0) ? "duckdevelop" : "ducksort";
+      if (ds && !dd) return { app: "ducksort", state: ds };
+      if (dd && !ds) return { app: "duckdevelop", state: dd };
+      if (!ds && !dd) return { app: "ducksort", state: null };
+      if (dd.isActive && !ds.isActive) return { app: "duckdevelop", state: dd };
+      if (ds.isActive && !dd.isActive) return { app: "ducksort", state: ds };
+      return (dd.lastFocusedAt || 0) > (ds.lastFocusedAt || 0)
+        ? { app: "duckdevelop", state: dd }
+        : { app: "ducksort", state: ds };
     }
     async function fetchProfileAndCatalog(app) {
       const p = PORTS[app];
-      const [profile, catalog] = await Promise.all([safeFetchJSON(`http://127.0.0.1:${p}/profile`), safeFetchJSON(`http://127.0.0.1:${p}/catalog`)]);
+      const [profile, catalog] = await Promise.all([
+        safeFetchJSON(`http://127.0.0.1:${p}/profile`),
+        safeFetchJSON(`http://127.0.0.1:${p}/catalog`),
+      ]);
       return { profile, catalog: catalog || [] };
     }
-    function titleFor(id, catalog) { const item = catalog.find(x => x.id === id); return item ? item.title : (id === "none" ? "" : id); }
-    function iconNameFor(id) { if (!id || id === "none") return "none"; if (id.startsWith("tag:")) return "tag"; if (id.startsWith("reset_")) return "reset_all"; return id; }
+    function catalogItem(id, catalog) { return catalog.find(x => x.id === id) || null; }
+    function titleFor(id, catalog) { const item = catalogItem(id, catalog); return item ? item.title : (id === "none" ? "" : id); }
+    function iconNameFor(id, state, app) {
+      if (!id || id === "none") return "none";
+      if (id === "auto_enhance" && app === "duckdevelop" && state && state.autoToneApplied) return "auto_enhance_active";
+      if (id === "flag_pick" && state) {
+        if ((app === "duckdevelop" && state.flag === 1) || (app === "ducksort" && state.pick === 1)) return "flag_pick_active";
+      }
+      if (id === "flag_reject" && state) {
+        if ((app === "duckdevelop" && state.flag === -1) || (app === "ducksort" && state.pick === -1)) return "flag_reject_active";
+      }
+      if (id.startsWith("tag:")) return "tag";
+      if (id.startsWith("reset_")) return "reset_all";
+      return id;
+    }
+    function formatDialValue(app, id, state, tapTitle) {
+      if (!state) return tapTitle ? ("Tap: " + tapTitle) : "";
+      if (app === "duckdevelop") {
+        const c = state.controls || {};
+        if (id === "exposure" && c.exposure !== undefined) return (c.exposure >= 0 ? "+" : "") + c.exposure.toFixed(2) + " EV";
+        if (id === "temperature" && c.temperature !== undefined) return Math.round(c.temperature) + " K";
+        if (id === "tint" && c.tint !== undefined) return (c.tint >= 0 ? "+" : "") + Math.round(c.tint);
+        if (id === "zoom" && state.zoom !== undefined) return Math.round(state.zoom * 100) + "%";
+        if (id === "brush_size" && state.brushSize !== undefined) return (state.brushSize * 100).toFixed(1) + "%";
+        if (c[id] !== undefined) {
+          const pct = Math.round(c[id] * 100);
+          return (pct > 0 ? "+" : "") + pct;
+        }
+      } else {
+        if (id === "scrub_photo") {
+          const count = state.totalVisible || 0;
+          return state.photo ? `${state.photo} (${count})` : `${count} photos`;
+        }
+        if (id === "scrub_rating") return state.rating ? `${state.rating}★` : "Unrated";
+      }
+      return tapTitle ? ("Tap: " + tapTitle) : "";
+    }
     async function loadIconDataURL(name) {
       if (imageCache.has(name)) return imageCache.get(name);
-      try { const res = await fetch(`images/actions/${name}.png`); if (!res.ok) return null; const blob = await res.blob();
+      try {
+        const res = await fetch(`images/actions/${name}.png`);
+        if (!res.ok) return null;
+        const blob = await res.blob();
         const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(blob); });
-        imageCache.set(name, url); return url;
+        imageCache.set(name, url);
+        return url;
       } catch (_) { return null; }
     }
     async function sendCommand(app, action, delta) {
       const body = delta === undefined ? { action } : { action, delta };
-      await safeFetchJSON(`http://127.0.0.1:${PORTS[app]}/command`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      await safeFetchJSON(`http://127.0.0.1:${PORTS[app]}/command`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
     }
     function keyIndexFromCoords(c) { return c ? ((c.row || 0) * 4 + (c.column || 0)) : 0; }
     async function refreshAllTitles() {
       if (!ws || ws.readyState !== 1 || contexts.size === 0) return;
-      const app = await detectActiveApp();
+      const { app, state } = await detectActiveAppAndState();
       const { profile, catalog } = await fetchProfileAndCatalog(app);
       if (!profile) return;
       for (const [ctx, info] of contexts.entries()) {
@@ -596,10 +664,13 @@ final class StreamDeckBridge: ObservableObject {
           const idx = keyIndexFromCoords(info.coordinates) % 8;
           const actionID = (profile.keys && profile.keys[idx]) || "none";
           ws.send(JSON.stringify({ event: "setTitle", context: ctx, payload: { title: "", target: 0 } }));
-          const iconName = iconNameFor(actionID);
+          const iconName = iconNameFor(actionID, state, app);
           if (info.lastIcon !== iconName) {
             const img = (await loadIconDataURL(iconName)) || (await loadIconDataURL("none"));
-            if (img) { ws.send(JSON.stringify({ event: "setImage", context: ctx, payload: { image: img, target: 0 } })); info.lastIcon = iconName; }
+            if (img) {
+              ws.send(JSON.stringify({ event: "setImage", context: ctx, payload: { image: img, target: 0 } }));
+              info.lastIcon = iconName;
+            }
           }
         } else if (info.action === "com.ducksort.streamdeck.dial") {
           const idx = (info.coordinates ? info.coordinates.column : 0) % 4;
@@ -607,9 +678,10 @@ final class StreamDeckBridge: ObservableObject {
           if (!slot) continue;
           const mainTitle = titleFor(slot.rotateActionID, catalog) || "Dial " + (idx + 1);
           const tapTitle = titleFor(slot.touchTapActionID, catalog);
-          const iconName = iconNameFor(slot.rotateActionID !== "none" ? slot.rotateActionID : slot.pressActionID);
+          const iconName = iconNameFor(slot.rotateActionID !== "none" ? slot.rotateActionID : slot.pressActionID, state, app);
           const iconURL = await loadIconDataURL(iconName);
-          const payload = { title: mainTitle, value: tapTitle ? ("Tap: " + tapTitle) : "" };
+          const value = formatDialValue(app, slot.rotateActionID, state, tapTitle);
+          const payload = { title: mainTitle, value };
           if (iconURL) payload.icon = iconURL;
           ws.send(JSON.stringify({ event: "setFeedback", context: ctx, payload }));
         }
@@ -617,24 +689,39 @@ final class StreamDeckBridge: ObservableObject {
     }
     function connectElgatoStreamDeckSocket(inPort, inPluginUUID, inRegisterEvent) {
       ws = new WebSocket(`ws://127.0.0.1:${inPort}`);
-      ws.onopen = () => { ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inPluginUUID })); setInterval(refreshAllTitles, 500); };
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inPluginUUID }));
+        setInterval(refreshAllTitles, 500);
+      };
       ws.onmessage = async (evt) => {
         let msg; try { msg = JSON.parse(evt.data); } catch (_) { return; }
         const { event, action, context, payload } = msg;
         if (event === "willAppear") { contexts.set(context, { action, coordinates: payload && payload.coordinates, lastIcon: null }); refreshAllTitles(); return; }
         if (event === "willDisappear") { contexts.delete(context); return; }
         if (event === "keyDown") {
-          const app = await detectActiveApp(); const { profile } = await fetchProfileAndCatalog(app); if (!profile) return;
+          const { app } = await detectActiveAppAndState();
+          const { profile } = await fetchProfileAndCatalog(app);
+          if (!profile) return;
           const actionID = profile.keys && profile.keys[keyIndexFromCoords(payload && payload.coordinates) % 8];
-          if (actionID && actionID !== "none") await sendCommand(app, actionID); return;
+          if (actionID && actionID !== "none") { await sendCommand(app, actionID); setTimeout(refreshAllTitles, 80); }
+          return;
         }
         if (event === "dialRotate" || event === "dialDown" || event === "touchTap") {
-          const app = await detectActiveApp(); const { profile } = await fetchProfileAndCatalog(app); if (!profile) return;
+          const { app } = await detectActiveAppAndState();
+          const { profile, catalog } = await fetchProfileAndCatalog(app);
+          if (!profile) return;
           const slot = profile.dials && profile.dials[((payload && payload.coordinates) ? payload.coordinates.column : 0) % 4];
           if (!slot) return;
-          if (event === "dialRotate") await sendCommand(app, slot.rotateActionID, ((payload && payload.ticks) || 1) * (slot.sensitivity || 1.0) * 0.05);
-          else if (event === "dialDown") await sendCommand(app, slot.pressActionID);
-          else if (event === "touchTap") await sendCommand(app, slot.touchTapActionID);
+          if (event === "dialRotate") {
+            const item = catalogItem(slot.rotateActionID, catalog);
+            const step = (item && item.defaultStep) ? item.defaultStep : 0.05;
+            await sendCommand(app, slot.rotateActionID, ((payload && payload.ticks) || 1) * (slot.sensitivity || 1.0) * step);
+          } else if (event === "dialDown") {
+            await sendCommand(app, slot.pressActionID);
+          } else if (event === "touchTap") {
+            await sendCommand(app, slot.touchTapActionID);
+          }
+          setTimeout(refreshAllTitles, 80);
         }
       };
     }
