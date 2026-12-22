@@ -2708,6 +2708,9 @@ final class PhotoLibraryViewModel: ObservableObject {
     
     // MARK: - Tag loading (now merged into loadMetadataAndTags)
 
+    // MARK: - Stream Deck+ Bridge
+    lazy var streamDeck = StreamDeckBridge(viewModel: self)
+
     // MARK: - Keyboard Monitor Retention
     nonisolated(unsafe) private var keyboardMonitor: Any? = nil
 
