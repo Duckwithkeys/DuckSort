@@ -341,7 +341,6 @@ struct ContentView: View {
                     Menu("Export Flagged via DuckDevelop") {
                         Button("JPEG (92%)") { viewModel.exportFlaggedViaDuckDevelop(format: "JPEG") }
                         Button("TIFF (16-bit)") { viewModel.exportFlaggedViaDuckDevelop(format: "TIFF (16-bit)") }
-                        Button("PNG") { viewModel.exportFlaggedViaDuckDevelop(format: "PNG") }
                         Button("JPEG XL") { viewModel.exportFlaggedViaDuckDevelop(format: "JPEG XL") }
                     }
                 } label: {

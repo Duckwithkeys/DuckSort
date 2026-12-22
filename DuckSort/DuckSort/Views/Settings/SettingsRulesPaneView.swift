@@ -268,7 +268,6 @@ private struct RuleEditorDetail: View {
                     )) {
                         Text("JPEG (.jpg)").tag("jpg")
                         Text("TIFF 16-bit (.tif)").tag("tif")
-                        Text("PNG (.png)").tag("png")
                         Text("JPEG XL (.jxl)").tag("jxl")
                     }
 

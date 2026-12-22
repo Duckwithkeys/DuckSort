@@ -253,7 +253,6 @@ struct ExportRuleEditorView: View {
                         )) {
                             Text("JPEG").tag("jpg")
                             Text("TIFF (16-bit)").tag("tif")
-                            Text("PNG").tag("png")
                             Text("JPEG XL").tag("jxl")
                         }
                         .frame(width: 160)
