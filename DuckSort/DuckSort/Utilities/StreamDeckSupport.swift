@@ -38,6 +38,8 @@ struct StreamDeckAction: Identifiable, Hashable, Codable, Sendable {
         .init(id: "scrub_rating", title: "Adjust Rating", category: "Dials", systemImage: "star", isDialCapable: true),
 
         // Workflow & Companion
+        .init(id: "approve_people", title: "Approve People (P)", category: "People", systemImage: "person.crop.circle.badge.checkmark", isDialCapable: false),
+        .init(id: "open_people", title: "Open People Window", category: "People", systemImage: "person.2", isDialCapable: false),
         .init(id: "open_duckdevelop", title: "Open in DuckDevelop", category: "Workflow", systemImage: "camera.aperture", isDialCapable: false),
         .init(id: "open_flagged_duckdevelop", title: "Open Flagged in DuckDevelop", category: "Workflow", systemImage: "wand.and.stars", isDialCapable: false),
         .init(id: "select_all", title: "Select All Visible", category: "Workflow", systemImage: "checkmark.square", isDialCapable: false),
@@ -91,8 +93,8 @@ struct StreamDeckConfig: Codable, Hashable, Sendable {
     @MainActor
     static func defaultProfile(tagStore: TagStore) -> StreamDeckConfig {
         var keys = [
-            "flag_pick", "flag_reject", "open_duckdevelop", "copy_routed",
-            "prev_photo", "next_photo", "rate_5", "rate_3",
+            "approve_people", "flag_pick", "flag_reject", "open_duckdevelop",
+            "prev_photo", "next_photo", "copy_routed", "rate_5",
         ]
         // Auto-populate the last 2 keys with the user's real first 2 tags if available
         let firstTags = tagStore.categories.flatMap { tagStore.tags(in: $0.id) }.prefix(2)
@@ -312,6 +314,14 @@ final class StreamDeckBridge: ObservableObject {
             let cur = focusedPhoto()?.rating ?? 0
             let next = max(0, min(5, cur + ((delta ?? 1) >= 0 ? 1 : -1)))
             vm.setRating(next == 0 ? nil : next, forIDs: targetIDs)
+            return true
+        case "approve_people":
+            guard let photo = vm.currentFocusedPhotoSet ?? focusedPhoto() else { return false }
+            vm.applyPeople(to: photo.id, advance: true)
+            return true
+        case "open_people":
+            let photoID = vm.currentFocusedPhotoSet?.id ?? focusedPhoto()?.id
+            FloatingWindowManager.shared.showPeople(viewModel: vm, photoID: photoID)
             return true
         case "open_duckdevelop": vm.openSelectedInDuckDevelop(); return true
         case "open_flagged_duckdevelop": vm.openFlaggedInDuckDevelop(); return true
