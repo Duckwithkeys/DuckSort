@@ -15,7 +15,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case tags        = "Tags"
     case copyright   = "Copyright"
     case shortcuts   = "Shortcuts"
-    case streamDeck  = "Stream Deck+"
     case autoTagging = "Mode Switching"
     case appearance  = "Appearance"
     case updates     = "Updates"
@@ -28,7 +27,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .tags:        return "tag"
         case .copyright:   return "c.circle"
         case .shortcuts:   return "keyboard"
-        case .streamDeck:  return "square.grid.2x2"
         case .autoTagging: return "slider.horizontal.3"
         case .appearance:  return "paintpalette"
         case .updates:     return "arrow.down.circle"
@@ -84,8 +82,6 @@ struct SettingsPaneView: View {
                 SettingsIPTCPaneView(preferences: UserPreferences.shared)
             case .shortcuts:
                 SettingsShortcutsPaneView(viewModel: viewModel)
-            case .streamDeck:
-                SettingsStreamDeckPaneView(viewModel: viewModel, bridge: viewModel.streamDeck)
             case .autoTagging:
                 SettingsAutoTaggingPaneView(
                     preferences: UserPreferences.shared,

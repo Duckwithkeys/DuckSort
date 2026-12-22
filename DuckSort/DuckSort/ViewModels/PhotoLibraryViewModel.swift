@@ -482,11 +482,6 @@ final class PhotoLibraryViewModel: ObservableObject {
                 self?.revealPhotoFromDuckDevelop(photoURL: URL(fileURLWithPath: photoPath))
             }
         }
-
-        // Start the local Stream Deck+ bridge automatically on launch when enabled.
-        Task { @MainActor [weak self] in
-            _ = self?.streamDeck
-        }
         
         UserPreferences.shared.objectWillChange
             .sink { [weak self] _ in
@@ -2712,9 +2707,6 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
     
     // MARK: - Tag loading (now merged into loadMetadataAndTags)
-
-    // MARK: - Stream Deck+ Bridge
-    lazy var streamDeck = StreamDeckBridge(viewModel: self)
 
     // MARK: - Keyboard Monitor Retention
     nonisolated(unsafe) private var keyboardMonitor: Any? = nil
