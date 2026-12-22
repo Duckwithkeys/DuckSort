@@ -142,10 +142,21 @@ final class StreamDeckBridge: ObservableObject {
 
     private var listener: NWListener?
     private weak var viewModel: PhotoLibraryViewModel?
+    private var lastFocusedAt: TimeInterval = Date().timeIntervalSince1970
+    private var focusObserver: NSObjectProtocol?
 
     init(viewModel: PhotoLibraryViewModel) {
         self.viewModel = viewModel
         self.config = StreamDeckConfig.load(tagStore: viewModel.tagStore)
+        self.focusObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.lastFocusedAt = Date().timeIntervalSince1970
+            }
+        }
         if config.isEnabled {
             start()
         }
@@ -251,6 +262,8 @@ final class StreamDeckBridge: ObservableObject {
                 : vm.selectedPhotoSets.first
             let state: [String: Any] = [
                 "app": "DuckSort",
+                "isActive": NSApp.isActive,
+                "lastFocusedAt": lastFocusedAt,
                 "photo": focused?.baseName ?? "",
                 "rating": focused?.rating ?? 0,
                 "pick": focused?.pick ?? 0,
@@ -543,9 +556,16 @@ final class StreamDeckBridge: ObservableObject {
     const imageCache = new Map();
     async function safeFetchJSON(url, opts) { try { const r = await fetch(url, opts); return r.ok ? await r.json() : null; } catch (_) { return null; } }
     async function detectActiveApp() {
-      const dd = await safeFetchJSON(`http://127.0.0.1:${PORTS.duckdevelop}/state`);
-      const ds = await safeFetchJSON(`http://127.0.0.1:${PORTS.ducksort}/state`);
-      if (ds && !dd) return "ducksort"; if (dd && !ds) return "duckdevelop"; return ds ? "ducksort" : "duckdevelop";
+      const [dd, ds] = await Promise.all([
+        safeFetchJSON(`http://127.0.0.1:${PORTS.duckdevelop}/state`),
+        safeFetchJSON(`http://127.0.0.1:${PORTS.ducksort}/state`),
+      ]);
+      if (ds && !dd) return "ducksort";
+      if (dd && !ds) return "duckdevelop";
+      if (!ds && !dd) return "ducksort";
+      if (dd.isActive && !ds.isActive) return "duckdevelop";
+      if (ds.isActive && !dd.isActive) return "ducksort";
+      return (dd.lastFocusedAt || 0) > (ds.lastFocusedAt || 0) ? "duckdevelop" : "ducksort";
     }
     async function fetchProfileAndCatalog(app) {
       const p = PORTS[app];
@@ -597,7 +617,7 @@ final class StreamDeckBridge: ObservableObject {
     }
     function connectElgatoStreamDeckSocket(inPort, inPluginUUID, inRegisterEvent) {
       ws = new WebSocket(`ws://127.0.0.1:${inPort}`);
-      ws.onopen = () => { ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inPluginUUID })); setInterval(refreshAllTitles, 1200); };
+      ws.onopen = () => { ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inPluginUUID })); setInterval(refreshAllTitles, 500); };
       ws.onmessage = async (evt) => {
         let msg; try { msg = JSON.parse(evt.data); } catch (_) { return; }
         const { event, action, context, payload } = msg;
