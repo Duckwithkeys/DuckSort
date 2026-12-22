@@ -143,19 +143,24 @@ final class StreamDeckBridge: ObservableObject {
     private var listener: NWListener?
     private weak var viewModel: PhotoLibraryViewModel?
     private var lastFocusedAt: TimeInterval = Date().timeIntervalSince1970
-    private var focusObserver: NSObjectProtocol?
+    private var focusObservers: [NSObjectProtocol] = []
+
+    var isStreamDeckAppInstalled: Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.elgato.StreamDeck") != nil
+            || FileManager.default.fileExists(atPath: "/Applications/Elgato Stream Deck.app")
+    }
 
     init(viewModel: PhotoLibraryViewModel) {
         self.viewModel = viewModel
         self.config = StreamDeckConfig.load(tagStore: viewModel.tagStore)
-        self.focusObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.lastFocusedAt = Date().timeIntervalSince1970
+        let center = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification] {
+            let obs = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.lastFocusedAt = Date().timeIntervalSince1970
+                }
             }
+            focusObservers.append(obs)
         }
         if config.isEnabled {
             start()
@@ -570,8 +575,9 @@ final class StreamDeckBridge: ObservableObject {
 
     private static let pluginHTML = """
     <!DOCTYPE html><html><head><meta charset="utf-8"><title>DuckSort &amp; DuckDevelop</title></head><body><script>
-    const PORTS = { ducksort: 47123, duckdevelop: 47124 };
+    let PORTS = { ducksort: 47123, duckdevelop: 47124 };
     let ws = null;
+    let forcedApp = null; // { app: "ducksort"|"duckdevelop", until: timestampMs }
     const contexts = new Map();
     const imageCache = new Map();
     async function safeFetchJSON(url, opts) { try { const r = await fetch(url, opts); return r.ok ? await r.json() : null; } catch (_) { return null; } }
@@ -580,6 +586,12 @@ final class StreamDeckBridge: ObservableObject {
         safeFetchJSON(`http://127.0.0.1:${PORTS.duckdevelop}/state`),
         safeFetchJSON(`http://127.0.0.1:${PORTS.ducksort}/state`),
       ]);
+      if (forcedApp && Date.now() < forcedApp.until) {
+        const targetState = forcedApp.app === "duckdevelop" ? dd : ds;
+        if (targetState) return { app: forcedApp.app, state: targetState };
+      } else {
+        forcedApp = null;
+      }
       if (ds && !dd) return { app: "ducksort", state: ds };
       if (dd && !ds) return { app: "duckdevelop", state: dd };
       if (!ds && !dd) return { app: "ducksort", state: null };
@@ -691,19 +703,30 @@ final class StreamDeckBridge: ObservableObject {
       ws = new WebSocket(`ws://127.0.0.1:${inPort}`);
       ws.onopen = () => {
         ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inPluginUUID }));
-        setInterval(refreshAllTitles, 500);
+        setInterval(refreshAllTitles, 200);
       };
       ws.onmessage = async (evt) => {
         let msg; try { msg = JSON.parse(evt.data); } catch (_) { return; }
         const { event, action, context, payload } = msg;
         if (event === "willAppear") { contexts.set(context, { action, coordinates: payload && payload.coordinates, lastIcon: null }); refreshAllTitles(); return; }
         if (event === "willDisappear") { contexts.delete(context); return; }
+        const maybeSwitchApp = (id) => {
+          if (id === "open_duckdevelop" || id === "open_flagged_duckdevelop") {
+            forcedApp = { app: "duckdevelop", until: Date.now() + 2500 };
+          } else if (id === "reveal_ducksort") {
+            forcedApp = { app: "ducksort", until: Date.now() + 2500 };
+          }
+        };
         if (event === "keyDown") {
           const { app } = await detectActiveAppAndState();
           const { profile } = await fetchProfileAndCatalog(app);
           if (!profile) return;
           const actionID = profile.keys && profile.keys[keyIndexFromCoords(payload && payload.coordinates) % 8];
-          if (actionID && actionID !== "none") { await sendCommand(app, actionID); setTimeout(refreshAllTitles, 80); }
+          if (actionID && actionID !== "none") {
+            await sendCommand(app, actionID);
+            maybeSwitchApp(actionID);
+            setTimeout(refreshAllTitles, 60);
+          }
           return;
         }
         if (event === "dialRotate" || event === "dialDown" || event === "touchTap") {
@@ -718,10 +741,12 @@ final class StreamDeckBridge: ObservableObject {
             await sendCommand(app, slot.rotateActionID, ((payload && payload.ticks) || 1) * (slot.sensitivity || 1.0) * step);
           } else if (event === "dialDown") {
             await sendCommand(app, slot.pressActionID);
+            maybeSwitchApp(slot.pressActionID);
           } else if (event === "touchTap") {
             await sendCommand(app, slot.touchTapActionID);
+            maybeSwitchApp(slot.touchTapActionID);
           }
-          setTimeout(refreshAllTitles, 80);
+          setTimeout(refreshAllTitles, 60);
         }
       };
     }
@@ -757,6 +782,9 @@ struct SettingsStreamDeckPaneView: View {
     }
 
     @State private var selection: Selection = .key(0)
+    @State private var dialSlotTab: Int = 0 // 0 = Rotate, 1 = In-Press, 2 = Touchscreen
+    @State private var searchText: String = ""
+    @State private var selectedCategory: String = "All"
 
     var body: some View {
         let catalog = StreamDeckAction.catalog(tagStore: viewModel.tagStore)
@@ -774,6 +802,24 @@ struct SettingsStreamDeckPaneView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                if !bridge.isStreamDeckAppInstalled {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Elgato Stream Deck app isn't installed yet.")
+                            .font(.caption)
+                        Spacer()
+                        Button("Download from Elgato…") {
+                            if let url = URL(string: "https://www.elgato.com/us/en/s/downloads") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 Toggle(isOn: Binding(
@@ -866,74 +912,54 @@ struct SettingsStreamDeckPaneView: View {
                 Group {
                     switch selection {
                     case .key(let idx):
-                        HStack {
-                            Text("LCD Key \(idx + 1) Action:")
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("LCD Key \(idx + 1) Action")
                                 .font(.subheadline.weight(.medium))
-                            Picker("", selection: Binding(
-                                get: { bridge.config.keys[idx] },
-                                set: { val in
-                                    var next = bridge.config
-                                    next.keys[idx] = val
-                                    bridge.updateConfig(next)
-                                }
-                            )) {
-                                ForEach(catalog) { act in
-                                    Text("\(act.category) — \(act.title)").tag(act.id)
-                                }
+                            StreamDeckActionPickerView(
+                                actions: catalog,
+                                selectedID: bridge.config.keys[idx],
+                                searchText: $searchText,
+                                selectedCategory: $selectedCategory
+                            ) { val in
+                                var next = bridge.config
+                                next.keys[idx] = val
+                                bridge.updateConfig(next)
                             }
-                            .labelsHidden()
                         }
                     case .dial(let idx):
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Dial \(idx + 1) Mapping")
-                                .font(.subheadline.weight(.medium))
                             HStack {
-                                Text("Rotate:").frame(width: 82, alignment: .leading).font(.caption)
-                                Picker("", selection: Binding(
-                                    get: { bridge.config.dials[idx].rotateActionID },
-                                    set: { val in
-                                        var next = bridge.config
-                                        next.dials[idx].rotateActionID = val
-                                        bridge.updateConfig(next)
-                                    }
-                                )) {
-                                    ForEach(catalog.filter(\.isDialCapable)) { act in
-                                        Text(act.title).tag(act.id)
-                                    }
+                                Text("Dial \(idx + 1)")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                Picker("", selection: $dialSlotTab) {
+                                    Text("Rotate").tag(0)
+                                    Text("In-Press").tag(1)
+                                    Text("Touchscreen").tag(2)
                                 }
+                                .pickerStyle(.segmented)
                                 .labelsHidden()
+                                .frame(width: 260)
                             }
-                            HStack {
-                                Text("In-Press:").frame(width: 82, alignment: .leading).font(.caption)
-                                Picker("", selection: Binding(
-                                    get: { bridge.config.dials[idx].pressActionID },
-                                    set: { val in
-                                        var next = bridge.config
-                                        next.dials[idx].pressActionID = val
-                                        bridge.updateConfig(next)
-                                    }
-                                )) {
-                                    ForEach(catalog) { act in
-                                        Text("\(act.category) — \(act.title)").tag(act.id)
-                                    }
+                            let filteredActions = dialSlotTab == 0 ? catalog.filter(\.isDialCapable) : catalog
+                            let currentID = dialSlotTab == 0
+                                ? bridge.config.dials[idx].rotateActionID
+                                : (dialSlotTab == 1 ? bridge.config.dials[idx].pressActionID : bridge.config.dials[idx].touchTapActionID)
+                            StreamDeckActionPickerView(
+                                actions: filteredActions,
+                                selectedID: currentID,
+                                searchText: $searchText,
+                                selectedCategory: $selectedCategory
+                            ) { val in
+                                var next = bridge.config
+                                if dialSlotTab == 0 {
+                                    next.dials[idx].rotateActionID = val
+                                } else if dialSlotTab == 1 {
+                                    next.dials[idx].pressActionID = val
+                                } else {
+                                    next.dials[idx].touchTapActionID = val
                                 }
-                                .labelsHidden()
-                            }
-                            HStack {
-                                Text("Touchscreen:").frame(width: 82, alignment: .leading).font(.caption)
-                                Picker("", selection: Binding(
-                                    get: { bridge.config.dials[idx].touchTapActionID },
-                                    set: { val in
-                                        var next = bridge.config
-                                        next.dials[idx].touchTapActionID = val
-                                        bridge.updateConfig(next)
-                                    }
-                                )) {
-                                    ForEach(catalog) { act in
-                                        Text("\(act.category) — \(act.title)").tag(act.id)
-                                    }
-                                }
-                                .labelsHidden()
+                                bridge.updateConfig(next)
                             }
                         }
                     }
@@ -958,6 +984,104 @@ struct SettingsStreamDeckPaneView: View {
                 }
             }
             .padding(20)
+        }
+    }
+}
+
+private struct StreamDeckActionPickerView: View {
+    let actions: [StreamDeckAction]
+    let selectedID: String
+    @Binding var searchText: String
+    @Binding var selectedCategory: String
+    let onSelect: (String) -> Void
+
+    private var categories: [String] {
+        var seen: Set<String> = []
+        var list = ["All"]
+        for act in actions where seen.insert(act.category).inserted {
+            list.append(act.category)
+        }
+        return list
+    }
+
+    private var filtered: [StreamDeckAction] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activeCat = categories.contains(selectedCategory) ? selectedCategory : "All"
+        return actions.filter { act in
+            if activeCat != "All" && act.category != activeCat { return false }
+            if q.isEmpty { return true }
+            return act.title.lowercased().contains(q) || act.category.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Search actions…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(categories, id: \.self) { cat in
+                        let active = (categories.contains(selectedCategory) ? selectedCategory : "All") == cat
+                        Button { selectedCategory = cat } label: {
+                            Text(cat)
+                                .font(.caption.weight(active ? .semibold : .regular))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(active ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                                .foregroundStyle(active ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
+                    ForEach(filtered) { act in
+                        let isSelected = act.id == selectedID
+                        Button { onSelect(act.id) } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: act.systemImage)
+                                    .font(.caption)
+                                    .frame(width: 16)
+                                    .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                                Text(act.title)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.weight(.bold))
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(isSelected ? Color.accentColor : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 168)
         }
     }
 }
