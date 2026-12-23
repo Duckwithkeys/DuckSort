@@ -142,7 +142,7 @@ struct ContentView: View {
                         .padding(.trailing, 14)
                 }
 
-                let formatKey = "\(photo.id)-\(mediaOptions.map(\.label).joined(separator: "-"))"
+                let formatKey = mediaOptions.map(\.label).joined(separator: "-")
                 ToolbarItem(placement: .navigation) {
                     Group {
                         if mediaOptions.count > 1 {

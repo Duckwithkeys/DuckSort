@@ -30,10 +30,16 @@ struct LargeImagePane: View {
     let photoSet: PhotoSet
     @ObservedObject var zoomState: SynchronizedZoomState
     var overrideURL: URL? = nil
+    var forceRawDemosaic: Bool = false
     var onEdit: (() -> Void)? = nil
     @StateObject private var imageLoader = LargeImageLoader()
 
     private var activeURL: URL? { overrideURL ?? photoSet.preferredPreviewURL }
+
+    private struct LoadKey: Equatable {
+        let url: URL?
+        let forceRawDemosaic: Bool
+    }
 
     private let minZoom: CGFloat = 0.5
     private let maxZoom: CGFloat = 5.0
@@ -48,30 +54,52 @@ struct LargeImagePane: View {
                 Color.clear
                     .ignoresSafeArea()
 
-                let source = activeURL.flatMap { ThumbnailSource($0) }
-                let highResImage = (imageLoader.loadedURL == activeURL ? imageLoader.image : nil)
-                    ?? source.flatMap { LargeImageLoader.cachedImage(for: $0) }
+                let source = activeURL.flatMap { ThumbnailSource.peek(for: $0) }
+                let highResCG = source.flatMap { LargeImageLoader.cachedCGImage(for: $0, forceRawDemosaic: forceRawDemosaic) }
+                let highResImage = (imageLoader.loadedURL == activeURL && imageLoader.loadedRawDemosaic == forceRawDemosaic ? imageLoader.image : nil)
+                    ?? source.flatMap { LargeImageLoader.cachedImage(for: $0, forceRawDemosaic: forceRawDemosaic) }
                 let lowResImage = source.flatMap {
                     ThumbnailCache.global.anyCachedImage(for: $0)
                 }
+                let lowResCG = lowResImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 
-                if highResImage != nil || lowResImage != nil {
+                if highResCG != nil || highResImage != nil || lowResCG != nil || lowResImage != nil {
                     GeometryReader { geometry in
                         ZStack {
                             Color.clear
                             
-                            if let lowRes = lowResImage, highResImage == nil {
-                                Image(nsImage: lowRes)
+                            if highResCG == nil && highResImage == nil {
+                                if let lowCG = lowResCG {
+                                    Image(decorative: lowCG, scale: 1.0)
+                                        .resizable()
+                                        .interpolation(.medium)
+                                        .scaledToFit()
+                                        .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                        .offset(zoomState.panOffset)
+                                        .opacity(0.9)
+                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                } else if let lowRes = lowResImage {
+                                    Image(nsImage: lowRes)
+                                        .resizable()
+                                        .interpolation(.medium)
+                                        .scaledToFit()
+                                        .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                        .offset(zoomState.panOffset)
+                                        .opacity(0.9)
+                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                }
+                            }
+                            
+                            if let highCG = highResCG {
+                                Image(decorative: highCG, scale: 1.0)
                                     .resizable()
-                                    .interpolation(.medium)
+                                    .interpolation(.high)
                                     .scaledToFit()
                                     .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
                                     .offset(zoomState.panOffset)
-                                    .opacity(0.9)
+                                    .transition(.opacity)
                                     .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                            }
-                            
-                            if let highRes = highResImage {
+                            } else if let highRes = highResImage {
                                 Image(nsImage: highRes)
                                     .resizable()
                                     .interpolation(.high)
@@ -142,8 +170,8 @@ struct LargeImagePane: View {
                 }
             }
         }
-        .task(id: activeURL) {
-            await imageLoader.load(url: activeURL)
+        .task(id: LoadKey(url: activeURL, forceRawDemosaic: forceRawDemosaic)) {
+            await imageLoader.load(url: activeURL, forceRawDemosaic: forceRawDemosaic)
         }
     }
 
@@ -187,6 +215,7 @@ private final class LargeImageCacheWrapper: @unchecked Sendable {
 final class LargeImageLoader: ObservableObject {
     @Published var image: NSImage?
     @Published var loadedURL: URL? = nil
+    @Published var loadedRawDemosaic: Bool = false
     @Published var loadError: String? = nil
 
     nonisolated private static let cacheWrapper = LargeImageCacheWrapper()
@@ -220,21 +249,26 @@ final class LargeImageLoader: ObservableObject {
         return context.makeImage()
     }
 
-    static func cachedImage(for url: URL?) -> NSImage? {
+    nonisolated private static func cacheKey(for source: ThumbnailSource, forceRawDemosaic: Bool) -> String {
+        forceRawDemosaic ? "\(source.key(size: cacheSize))_raw" : source.key(size: cacheSize)
+    }
+
+    static func cachedImage(for url: URL?, forceRawDemosaic: Bool = false) -> NSImage? {
         guard let url, let source = ThumbnailSource(url) else { return nil }
-        return cachedImage(for: source)
+        return cachedImage(for: source, forceRawDemosaic: forceRawDemosaic)
     }
 
-    static func cachedImage(for source: ThumbnailSource) -> NSImage? {
-        cacheWrapper.cache.object(forKey: source.key(size: cacheSize) as NSString)?.nsImage
+    static func cachedImage(for source: ThumbnailSource, forceRawDemosaic: Bool = false) -> NSImage? {
+        cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: forceRawDemosaic) as NSString)?.nsImage
     }
 
-    nonisolated static func cachedCGImage(for source: ThumbnailSource) -> CGImage? {
-        cacheWrapper.cache.object(forKey: source.key(size: cacheSize) as NSString)?.cgImage
+    nonisolated static func cachedCGImage(for source: ThumbnailSource, forceRawDemosaic: Bool = false) -> CGImage? {
+        cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: forceRawDemosaic) as NSString)?.cgImage
     }
 
     nonisolated static func evictAll() {
         cacheWrapper.cache.removeAllObjects()
+        ThumbnailSource.invalidateAll()
     }
 
     /// Fetches an image at high resolution with deduplication of in-flight decoding tasks.
@@ -243,9 +277,9 @@ final class LargeImageLoader: ObservableObject {
         return await fetchImage(for: source)
     }
 
-    static func fetchImage(for source: ThumbnailSource) async -> NSImage? {
+    static func fetchImage(for source: ThumbnailSource, forceRawDemosaic: Bool = false) async -> NSImage? {
         let url = source.url
-        let keyString = source.key(size: cacheSize)
+        let keyString = cacheKey(for: source, forceRawDemosaic: forceRawDemosaic)
         if let cached = cacheWrapper.cache.object(forKey: keyString as NSString) {
             return cached.nsImage
         }
@@ -267,6 +301,7 @@ final class LargeImageLoader: ObservableObject {
                 let store = { (nsImage: NSImage, cgImage: CGImage) -> NSImage in
                     let cost = cgImage.width * cgImage.height * 4
                     cacheWrapper.cache.setObject(CachedLargeImage(nsImage: nsImage, cgImage: cgImage), forKey: cacheKey, cost: cost)
+                    ThumbnailSource.record(source)
                     return nsImage
                 }
 
@@ -275,7 +310,9 @@ final class LargeImageLoader: ObservableObject {
 
                 // 0. Photo Mechanic–style zero-copy RAW embedded JPEG extraction (~5–10 ms,
                 // completely bypasses RawCamera.bundle when embedded preview >= 1600 px).
-                if isRaw {
+                // Skipped when the user explicitly toggles RAW on a RAW+companion pair so
+                // they see the true demosaiced RAW sensor image instead of the camera preview.
+                if isRaw && !forceRawDemosaic {
                     let fastCG: CGImage? = await withCheckedContinuation { continuation in
                         decodeQueue.async {
                             continuation.resume(returning: FastRAWPreviewExtractor.decodePreviewCGImage(
@@ -292,7 +329,7 @@ final class LargeImageLoader: ObservableObject {
                 }
 
                 // 1. Fast path for RAW only (not HEIF/HIF): ImageIO embedded JPEG preview fallback.
-                if isRaw,
+                if isRaw && !forceRawDemosaic,
                    let embedded = await decodeThumbnailWithImageIO(url: url, maxPixels: 3072, alwaysCreate: false),
                    max(embedded.width, embedded.height) >= 1600 {
                     let preview = NSImage(cgImage: embedded, size: NSSize(width: embedded.width, height: embedded.height))
@@ -488,23 +525,25 @@ final class LargeImageLoader: ObservableObject {
         }
     }
 
-    func load(url: URL?) async {
+    func load(url: URL?, forceRawDemosaic: Bool = false) async {
         loadError = nil
         guard let url = url else {
             image = nil
             loadedURL = nil
+            loadedRawDemosaic = false
             return
         }
 
-        guard let source = ThumbnailSource(url) else {
+        guard let source = await ThumbnailService.shared.source(for: url) else {
             loadError = "Failed to load image"
             return
         }
 
-        // 1. High-res cache hit (single stat() shared across all checks)
-        if let cached = Self.cachedImage(for: source) {
+        // 1. High-res cache hit (distinct key for demosaiced RAW vs embedded preview)
+        if let cached = Self.cachedImage(for: source, forceRawDemosaic: forceRawDemosaic) {
             image = cached
             loadedURL = url
+            loadedRawDemosaic = forceRawDemosaic
             return
         }
 
@@ -512,14 +551,16 @@ final class LargeImageLoader: ObservableObject {
         if let proxy = ThumbnailCache.global.anyCachedImage(for: source) {
             image = proxy
             loadedURL = url
+            loadedRawDemosaic = false
         }
 
-        let decoded = await Self.fetchImage(for: source)
+        let decoded = await Self.fetchImage(for: source, forceRawDemosaic: forceRawDemosaic)
         if Task.isCancelled { return }
 
         if let decoded {
             self.image = decoded
             self.loadedURL = url
+            self.loadedRawDemosaic = forceRawDemosaic
         } else if image == nil {
             loadError = "Failed to load image"
         }

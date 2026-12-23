@@ -481,9 +481,23 @@ struct PeopleWorkspace: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollViewReader { proxy in
-                List(selection: $review.focused) {
-                    Section("\(activeFilterTitle) · \(photos.count)") {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("\(activeFilterTitle) · \(photos.count)")
+                        .font(Theme.Font.caption.weight(.semibold))
+                        .foregroundStyle(Theme.Color.textSecondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Theme.Space.s16)
+                .padding(.vertical, Theme.Space.s8)
+                .background(Theme.Color.sidebarBackground)
+
+                Divider()
+
+                ScrollViewReader { proxy in
+                    List(selection: $review.focused) {
                         ForEach(photos) { photo in
                             HStack(spacing: Theme.Space.s10) {
                                 ThumbnailView(
@@ -513,14 +527,15 @@ struct PeopleWorkspace: View {
                             .id(photo.id)
                         }
                     }
-                }
-                .listStyle(.inset)
-                .onChange(of: review.focused, initial: true) { _, newID in
-                    if let newID { proxy.scrollTo(newID) }
-                    if !zoomedFaceTargetValid {
-                        zoomedFace = nil
+                    .listStyle(.inset)
+                    .clipped()
+                    .onChange(of: review.focused, initial: true) { _, newID in
+                        if let newID { proxy.scrollTo(newID) }
+                        if !zoomedFaceTargetValid {
+                            zoomedFace = nil
+                        }
+                        prefetchNeighbors(around: newID, in: photos)
                     }
-                    prefetchNeighbors(around: newID, in: photos)
                 }
             }
         }

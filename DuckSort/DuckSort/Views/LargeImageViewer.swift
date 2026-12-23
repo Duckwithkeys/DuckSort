@@ -172,10 +172,13 @@ struct LargeImageViewer: View {
             } else if let activePhoto = viewModel.currentFocusedPhotoSet {
                 // Render only the focused photo directly instead of laying out a
                 // LazyHStack of thousands of full-screen pages on open.
+                let isExplicitRaw = viewModel.viewerPreferredFormat == "RAW"
+                    && viewModel.viewerMediaOptions(for: activePhoto).count > 1
                 LargeImagePane(
                     photoSet: activePhoto,
                     zoomState: viewModel.singleZoomState,
-                    overrideURL: viewModel.activeViewerURL(for: activePhoto)
+                    overrideURL: viewModel.activeViewerURL(for: activePhoto),
+                    forceRawDemosaic: isExplicitRaw
                 )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.Color.background, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))

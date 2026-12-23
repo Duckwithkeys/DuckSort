@@ -32,6 +32,17 @@ struct ThumbnailSource: Sendable, Equatable {
     let url: URL
     private let version: String
 
+    private final class Box: @unchecked Sendable {
+        let source: ThumbnailSource
+        init(_ source: ThumbnailSource) { self.source = source }
+    }
+
+    nonisolated(unsafe) private static let sourceCache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.countLimit = 25_000
+        return cache
+    }()
+
     init?(_ url: URL) {
         var info = stat()
         guard url.withUnsafeFileSystemRepresentation({ path in
@@ -43,6 +54,33 @@ struct ThumbnailSource: Sendable, Equatable {
         let changed = info.st_ctimespec
         version = "\(info.st_dev):\(info.st_ino):\(info.st_size):"
             + "\(modified.tv_sec):\(modified.tv_nsec):\(changed.tv_sec):\(changed.tv_nsec)"
+    }
+
+    /// Pure in-memory lookup: NEVER calls `stat()` so it is safe on the MainActor.
+    static func peek(for url: URL) -> ThumbnailSource? {
+        sourceCache.object(forKey: url.path as NSString)?.source
+    }
+
+    static func record(_ source: ThumbnailSource) {
+        sourceCache.setObject(Box(source), forKey: source.url.path as NSString)
+    }
+
+    static func cached(for url: URL) -> ThumbnailSource? {
+        let key = url.path as NSString
+        if let box = sourceCache.object(forKey: key) {
+            return box.source
+        }
+        guard let fresh = ThumbnailSource(url) else { return nil }
+        sourceCache.setObject(Box(fresh), forKey: key)
+        return fresh
+    }
+
+    static func invalidate(url: URL) {
+        sourceCache.removeObject(forKey: url.path as NSString)
+    }
+
+    static func invalidateAll() {
+        sourceCache.removeAllObjects()
     }
 
     func key(size: CGSize) -> String {
