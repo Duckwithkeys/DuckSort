@@ -89,7 +89,7 @@ struct FilmstripView: View {
         urlsToPrefetch.reserveCapacity(end - start + 1)
         for i in start...end {
             guard let url = list[i].preferredPreviewURL else { continue }
-            if ThumbnailCache.global.anyCachedImage(for: url) != nil { continue }
+            if ThumbnailCache.global.image(for: url, size: bucketed) != nil { continue }
             urlsToPrefetch.append(url)
         }
         if !urlsToPrefetch.isEmpty {

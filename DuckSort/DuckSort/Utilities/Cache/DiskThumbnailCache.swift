@@ -64,6 +64,11 @@ actor DiskThumbnailCache {
     // MARK: - State
 
     private let cacheDirectory: URL
+    nonisolated(unsafe) private let hashCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 4000
+        return cache
+    }()
     private var currentDiskBytes: Int = 0
     private var didScanOnLaunch = false
 
@@ -144,9 +149,14 @@ actor DiskThumbnailCache {
     /// using SHA-256 so the name is always safe for the filesystem.
     nonisolated private func cacheFileURL(for source: ThumbnailSource, size: CGSize) -> URL {
         let key = source.key(size: size)
+        let nsKey = key as NSString
+        if let cachedHash = hashCache.object(forKey: nsKey) as String? {
+            return cacheDirectory.appendingPathComponent("\(cachedHash).jpg")
+        }
         let hash = SHA256.hash(data: Data(key.utf8))
             .compactMap { String(format: "%02x", $0) }
             .joined()
+        hashCache.setObject(hash as NSString, forKey: nsKey)
         return cacheDirectory.appendingPathComponent("\(hash).jpg")
     }
 

@@ -88,8 +88,11 @@ final class FloatingWindowManager: ObservableObject {
     private var settingsToolbarDelegate: SettingsToolbarDelegate?
     private var logConsoleController: NSWindowController?
     static let peopleWindowID = NSUserInterfaceItemIdentifier("DuckSort.People")
+    static let similarFacesWindowID = NSUserInterfaceItemIdentifier("DuckSort.SimilarFaces")
     private var peopleWindows: [ObjectIdentifier: NSWindowController] = [:]
     private var peopleWindowOwners: [ObjectIdentifier: WeakLibraryBox] = [:]
+    private var similarFacesWindows: [ObjectIdentifier: NSWindowController] = [:]
+    private var similarFacesWindowOwners: [ObjectIdentifier: WeakLibraryBox] = [:]
     private var activeViewModelStateCancellable: AnyCancellable?
 
     private init() {
@@ -167,6 +170,9 @@ final class FloatingWindowManager: ObservableObject {
         }
         for (key, controller) in peopleWindows where controller.window === window {
             return peopleWindowOwners[key]?.viewModel
+        }
+        for (key, controller) in similarFacesWindows where controller.window === window {
+            return similarFacesWindowOwners[key]?.viewModel
         }
         return nil
     }
@@ -307,6 +313,41 @@ final class FloatingWindowManager: ObservableObject {
         controller.showWindow(nil)
     }
 
+    func showSimilarFaces(viewModel: PhotoLibraryViewModel) {
+        activeViewModel = viewModel
+        let key = ObjectIdentifier(viewModel)
+        if let existing = similarFacesWindows[key] {
+            if existing.window?.isMiniaturized == true {
+                existing.window?.deminiaturize(nil)
+            }
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        let content = SimilarFacesWindowRoot(library: viewModel)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: content))
+        window.identifier = Self.similarFacesWindowID
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.titleVisibility = .visible
+        window.title = "Similar Faces"
+        window.minSize = NSSize(width: 520, height: 380)
+        window.setContentSize(NSSize(width: 860, height: 640))
+        window.backgroundColor = .windowBackgroundColor
+        window.center()
+        let delegate = PanelDelegate { [weak self] in
+            self?.similarFacesWindows[key] = nil
+            self?.similarFacesWindowOwners[key] = nil
+        }
+        window.delegate = delegate
+        window.setAssociatedDelegate(delegate)
+        let controller = NSWindowController(window: window)
+        similarFacesWindows[key] = controller
+        similarFacesWindowOwners[key] = WeakLibraryBox(viewModel)
+        controller.showWindow(nil)
+        NSApp.activate()
+    }
+
     func showLogConsole() {
         if let controller = logConsoleController {
             controller.showWindow(nil)
@@ -344,6 +385,7 @@ final class FloatingWindowManager: ObservableObject {
     }
 
     func closeAll() {
+        for controller in Array(similarFacesWindows.values) { controller.close() }
         for controller in Array(peopleWindows.values) { controller.close() }
         settingsController?.close()
         logConsoleController?.close()
@@ -411,6 +453,16 @@ private struct PeopleWorkspaceWindowRoot: View {
 
     var body: some View {
         PeopleWorkspace(library: library, review: library.peopleReview)
+            .tint(preferences.customAccent.color)
+    }
+}
+
+private struct SimilarFacesWindowRoot: View {
+    @ObservedObject var library: PhotoLibraryViewModel
+    @ObservedObject private var preferences = UserPreferences.shared
+
+    var body: some View {
+        SimilarFaces(review: library.peopleReview, photos: library.photoSets)
             .tint(preferences.customAccent.color)
     }
 }

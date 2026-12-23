@@ -48,8 +48,10 @@ struct LargeImagePane: View {
                 Color.clear
                     .ignoresSafeArea()
 
-                let highResImage = (imageLoader.loadedURL == activeURL ? imageLoader.image : nil) ?? LargeImageLoader.cachedImage(for: activeURL)
-                let lowResImage = activeURL.flatMap {
+                let source = activeURL.flatMap { ThumbnailSource($0) }
+                let highResImage = (imageLoader.loadedURL == activeURL ? imageLoader.image : nil)
+                    ?? source.flatMap { LargeImageLoader.cachedImage(for: $0) }
+                let lowResImage = source.flatMap {
                     ThumbnailCache.global.anyCachedImage(for: $0)
                 }
 
@@ -220,7 +222,11 @@ final class LargeImageLoader: ObservableObject {
 
     static func cachedImage(for url: URL?) -> NSImage? {
         guard let url, let source = ThumbnailSource(url) else { return nil }
-        return cacheWrapper.cache.object(forKey: source.key(size: cacheSize) as NSString)?.nsImage
+        return cachedImage(for: source)
+    }
+
+    static func cachedImage(for source: ThumbnailSource) -> NSImage? {
+        cacheWrapper.cache.object(forKey: source.key(size: cacheSize) as NSString)?.nsImage
     }
 
     nonisolated static func cachedCGImage(for source: ThumbnailSource) -> CGImage? {
@@ -234,6 +240,11 @@ final class LargeImageLoader: ObservableObject {
     /// Fetches an image at high resolution with deduplication of in-flight decoding tasks.
     static func fetchImage(for url: URL) async -> NSImage? {
         guard let source = ThumbnailSource(url) else { return nil }
+        return await fetchImage(for: source)
+    }
+
+    static func fetchImage(for source: ThumbnailSource) async -> NSImage? {
+        let url = source.url
         let keyString = source.key(size: cacheSize)
         if let cached = cacheWrapper.cache.object(forKey: keyString as NSString) {
             return cached.nsImage
@@ -485,20 +496,25 @@ final class LargeImageLoader: ObservableObject {
             return
         }
 
-        // 1. High-res cache hit
-        if let cached = Self.cachedImage(for: url) {
+        guard let source = ThumbnailSource(url) else {
+            loadError = "Failed to load image"
+            return
+        }
+
+        // 1. High-res cache hit (single stat() shared across all checks)
+        if let cached = Self.cachedImage(for: source) {
             image = cached
             loadedURL = url
             return
         }
 
         // 2. Instantly promote any cached thumbnail as placeholder while high-res decodes
-        if let proxy = ThumbnailCache.global.anyCachedImage(for: url) {
+        if let proxy = ThumbnailCache.global.anyCachedImage(for: source) {
             image = proxy
             loadedURL = url
         }
 
-        let decoded = await Self.fetchImage(for: url)
+        let decoded = await Self.fetchImage(for: source)
         if Task.isCancelled { return }
 
         if let decoded {

@@ -9,7 +9,6 @@ struct PeopleWorkspace: View {
     @ObservedObject private var download = PeopleModelDownload.shared
 
     @State private var zoomedFace: ReviewFace?
-    @State private var showingSets = false
     @State private var showingGroups = false
     @State private var transferRequest: FaceTransferRequest?
     @State private var renameRequest: PersonRenameRequest?
@@ -71,9 +70,6 @@ struct PeopleWorkspace: View {
         .onDisappear {
             prefetchTask?.cancel()
             prefetchTask = nil
-        }
-        .sheet(isPresented: $showingSets) {
-            SimilarFaces(review: review, photos: library.photoSets)
         }
         .sheet(item: activeZoomedFace) { face in
             if let context = resolvedZoomedFaceContext(for: face) {
@@ -229,7 +225,7 @@ struct PeopleWorkspace: View {
     private func peopleToolbar(hasDetectedFaces: Bool, sortedPeople: [String]) -> some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             Button {
-                showingSets = true
+                FloatingWindowManager.shared.showSimilarFaces(viewModel: library)
             } label: {
                 Label("Similar Faces", systemImage: "person.2.crop.square.stack")
             }

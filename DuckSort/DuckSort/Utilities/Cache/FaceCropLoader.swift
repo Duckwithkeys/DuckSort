@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 
 // Serialize source decodes and cache bounded face crops plus a 2-entry source LRU.
 actor FaceCropLoader {
@@ -8,8 +9,18 @@ actor FaceCropLoader {
     private static let cropSide = 224
     private static let cropSize = CGSize(width: cropSide, height: cropSide)
     private static let cropCost = cropSide * cropSide * 4
+    private static let fastCropSide = 128
+    private static let fastCropCost = fastCropSide * fastCropSide * 4
     private static let cropPadding: CGFloat = 1.8
     private static let maxRecentSources = 2
+    private static let fastPreviewMaxPixels: CGFloat = 640
+
+    nonisolated(unsafe) private static let fastCropCache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = 800
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
 
     private let decoder: @Sendable (URL) throws -> CGImage
     private let cropCache = NSCache<NSString, CGImage>()
@@ -19,6 +30,66 @@ actor FaceCropLoader {
         self.decoder = decoder
         cropCache.countLimit = 600
         cropCache.totalCostLimit = 120 * 1024 * 1024
+    }
+
+    func cachedCrop(_ box: CGRect, at url: URL) -> CGImage? {
+        guard let source = ThumbnailSource(url) else { return nil }
+        let key = "\(source.key(size: Self.cropSize))_\(box.origin.x)_\(box.origin.y)_\(box.width)_\(box.height)" as NSString
+        return cropCache.object(forKey: key)
+    }
+
+    /// Fast, non-blocking low-resolution crop from an already cached thumbnail or a small
+    /// embedded preview decode. Runs off the `FaceCropLoader` actor so grids paint rapidly
+    /// while full-resolution HQ crops load progressively behind them.
+    static func fastCrop(_ box: CGRect, at url: URL) async -> CGImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled, let source = ThumbnailSource(url) else { return nil }
+            let fastSize = CGSize(width: fastCropSide, height: fastCropSide)
+            let key = "\(source.key(size: fastSize))_\(box.origin.x)_\(box.origin.y)_\(box.width)_\(box.height)" as NSString
+            if let cached = fastCropCache.object(forKey: key) {
+                return cached
+            }
+
+            let previewImage: CGImage?
+            if let cachedNS = ThumbnailCache.global.anyCachedImage(for: url),
+               let cg = cachedNS.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                previewImage = cg
+            } else if let rawPreview = FastRAWPreviewExtractor.decodePreviewCGImage(
+                from: url,
+                maxPixels: fastPreviewMaxPixels
+            ) {
+                previewImage = rawPreview
+            } else if let cgSource = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
+                previewImage = CGImageSourceCreateThumbnailAtIndex(cgSource, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: fastPreviewMaxPixels,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true
+                ] as CFDictionary)
+            } else {
+                previewImage = nil
+            }
+
+            guard let previewImage,
+                  !Task.isCancelled,
+                  let crop = FacePipeline.closeUp(box, in: previewImage, padding: cropPadding),
+                  let context = CGContext(
+                      data: nil,
+                      width: fastCropSide,
+                      height: fastCropSide,
+                      bitsPerComponent: 8,
+                      bytesPerRow: 0,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                  ) else {
+                return nil
+            }
+            context.interpolationQuality = .low
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: fastCropSide, height: fastCropSide))
+            guard let result = context.makeImage() else { return nil }
+            fastCropCache.setObject(result, forKey: key, cost: fastCropCost)
+            return result
+        }.value
     }
 
     func crop(_ box: CGRect, at url: URL) throws -> CGImage {
@@ -71,6 +142,7 @@ actor FaceCropLoader {
 
     func evictAll() {
         cropCache.removeAllObjects()
+        Self.fastCropCache.removeAllObjects()
         recentSources.removeAll()
     }
 

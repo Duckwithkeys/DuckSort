@@ -282,6 +282,92 @@ struct ConfirmedTags: View {
     }
 }
 
+enum FaceSetSelectionHelper {
+    enum DragMode: Equatable {
+        case exclude
+        case include
+    }
+
+    static let tileSize: CGFloat = 108
+    static let spacing: CGFloat = Theme.Space.s10
+
+    static func columnCount(forWidth width: CGFloat, itemWidth: CGFloat = tileSize, spacing: CGFloat = spacing) -> Int {
+        guard width.isFinite, width > 0 else { return 1 }
+        let divisor = itemWidth + spacing
+        guard divisor > 0 else { return 1 }
+        return max(1, Int(floor((width + spacing) / divisor)))
+    }
+
+    static func tileIndex(
+        at point: CGPoint,
+        containerWidth: CGFloat,
+        itemWidth: CGFloat = tileSize,
+        itemHeight: CGFloat = tileSize,
+        spacing: CGFloat = spacing,
+        count: Int
+    ) -> Int? {
+        guard count > 0, containerWidth > 0, point.x >= 0, point.y >= 0 else { return nil }
+        let cols = columnCount(forWidth: containerWidth, itemWidth: itemWidth, spacing: spacing)
+        let colWidth = (containerWidth - spacing * CGFloat(max(0, cols - 1))) / CGFloat(cols)
+        let strideX = colWidth + spacing
+        let strideY = itemHeight + spacing
+        guard strideX > 0, strideY > 0 else { return nil }
+
+        let col = Int(floor(point.x / strideX))
+        let row = Int(floor(point.y / strideY))
+        guard col >= 0, col < cols, row >= 0 else { return nil }
+
+        // Ignore drags strictly inside the horizontal/vertical gaps past the tile slot.
+        let localX = point.x - CGFloat(col) * strideX
+        let localY = point.y - CGFloat(row) * strideY
+        guard localX <= colWidth, localY <= itemHeight else { return nil }
+
+        let index = row * cols + col
+        return index < count ? index : nil
+    }
+
+    static func applyRange(
+        from anchorID: UUID,
+        to targetID: UUID,
+        in ids: [UUID],
+        excluded: inout Set<UUID>,
+        exclude: Bool
+    ) {
+        guard let start = ids.firstIndex(of: anchorID),
+              let end = ids.firstIndex(of: targetID) else { return }
+        let range = min(start, end)...max(start, end)
+        if exclude {
+            excluded.formUnion(ids[range])
+        } else {
+            excluded.subtract(ids[range])
+        }
+    }
+
+    @discardableResult
+    static func applyDragStep(
+        to id: UUID,
+        mode: DragMode,
+        visited: inout Set<UUID>,
+        excluded: inout Set<UUID>
+    ) -> Bool {
+        guard visited.insert(id).inserted else { return false }
+        switch mode {
+        case .exclude:
+            excluded.insert(id)
+        case .include:
+            excluded.remove(id)
+        }
+        return true
+    }
+}
+
+private struct SimilarFaceZoomContext: Identifiable {
+    let id: UUID
+    let url: URL
+    let faces: [ReviewFace]
+    let index: Int
+}
+
 struct SimilarFaces: View {
     @ObservedObject var review: PeopleReview
     let photos: [PhotoSet]
@@ -290,6 +376,14 @@ struct SimilarFaces: View {
     @State private var sets: [PeopleReview.FaceSet]?
     @State private var sources: [UUID: (ReviewFace, URL)] = [:]
     @State private var refresh = UUID()
+    @State private var shouldRebuildSources = true
+    @State private var backgroundRegroupTask: Task<Void, Never>?
+    @State private var liveRefreshTask: Task<Void, Never>?
+    @State private var suppressLiveRefresh = false
+    @State private var undoStack: [(original: PeopleReview.FaceSet, savedPerson: UUID?)] = []
+    @State private var scrollToTopID: UUID?
+    @State private var isRefreshing = false
+    @State private var zoomedContext: SimilarFaceZoomContext?
 
     var body: some View {
         PeopleSheetScaffold(showFooter: false) {
@@ -298,18 +392,33 @@ struct SimilarFaces: View {
                     Text("Similar Faces")
                         .font(Theme.Font.title)
                         .foregroundStyle(Theme.Color.textPrimary)
-                    Text("Suggested names come from confirmed faces. Click mismatches to exclude them. Photo keywords stay unchanged.")
+                    Text("Click or drag to exclude. Shift-click for a range. Right-click a face to inspect larger.")
                         .font(Theme.Font.body)
                         .foregroundStyle(Theme.Color.textSecondary)
                 }
                 Spacer()
-                Button("Refresh") { refresh = UUID() }
-                    .help("Include newly detected faces and regroup the review sets")
-                Button("Undo Last Set") {
-                    review.undoLink()
+                Button {
+                    backgroundRegroupTask?.cancel()
+                    backgroundRegroupTask = nil
+                    shouldRebuildSources = true
+                    isRefreshing = true
                     refresh = UUID()
+                } label: {
+                    if isRefreshing {
+                        HStack(spacing: Theme.Space.s6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("Refresh")
+                        }
+                    } else {
+                        Text("Refresh")
+                    }
                 }
-                .disabled(!review.canUndoLink)
+                .disabled(isRefreshing)
+                .help("Include newly detected faces and regroup the review sets")
+                Button("Undo Last Set", action: performUndo)
+                    .disabled(!review.canUndoLink)
+                    .help("Undo last set (⌘Z / ⌃Z)")
                 PeopleSheetCloseButton(helpText: "Close Similar Faces") {
                     dismiss()
                 }
@@ -337,22 +446,34 @@ struct SimilarFaces: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ScrollView {
-                            LazyVStack(spacing: Theme.Space.s16) {
-                                ForEach(sets) { set in
-                                    FaceSetRow(set: set, sources: sources, review: review) { ids, name in
-                                        if review.linkFaces(ids, name: name, person: set.person) != nil {
-                                            refresh = UUID()
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(spacing: Theme.Space.s16) {
+                                    ForEach(sets) { set in
+                                        FaceSetRow(set: set, sources: sources, review: review) { ids, name in
+                                            handleSave(set: set, selectedIDs: ids, name: name)
+                                        } ignore: { ids in
+                                            handleIgnore(set: set, selectedIDs: ids)
+                                        } separate: {
+                                            handleSeparate(set: set)
+                                        } inspect: { face, url in
+                                            openCloseUp(for: face, at: url)
                                         }
-                                    } separate: {
-                                        review.separateFaces(Set(set.ids), person: set.person)
-                                        refresh = UUID()
+                                        .id("\(set.id.uuidString)-\(set.person != nil)-\(set.suggestedName ?? "")-\(set.ids.count)")
                                     }
-                                    .id(set.ids)
                                 }
+                                .padding(.horizontal, Theme.Space.s24)
+                                .padding(.vertical, Theme.Space.s16)
                             }
-                            .padding(.horizontal, Theme.Space.s24)
-                            .padding(.vertical, Theme.Space.s16)
+                            .onChange(of: scrollToTopID) { _, targetID in
+                                guard let targetID,
+                                      let targetSet = self.sets?.first(where: { $0.id == targetID }) else { return }
+                                let rowID = "\(targetSet.id.uuidString)-\(targetSet.person != nil)-\(targetSet.suggestedName ?? "")-\(targetSet.ids.count)"
+                                withAnimation(Theme.Motion.snappy) {
+                                    proxy.scrollTo(rowID, anchor: .top)
+                                }
+                                scrollToTopID = nil
+                            }
                         }
                     }
                 } else {
@@ -364,25 +485,295 @@ struct SimilarFaces: View {
             EmptyView()
         }
         .frame(
-            minWidth: 740,
-            idealWidth: 840,
+            minWidth: 520,
+            idealWidth: 860,
             maxWidth: .infinity,
-            minHeight: 520,
-            idealHeight: 620,
+            minHeight: 380,
+            idealHeight: 640,
             maxHeight: .infinity
         )
-        .background(ResizableSheetWindowAccessor(minSize: NSSize(width: 740, height: 520)))
+        .background(
+            SimilarFacesUndoKeyMonitor(isEnabled: review.canUndoLink) {
+                performUndo()
+            }
+        )
         .tint(preferences.customAccent.color)
+        .sheet(item: $zoomedContext) { context in
+            FaceCloseUp(
+                url: context.url,
+                faces: context.faces,
+                index: context.index,
+                review: review
+            )
+        }
+        .onChange(of: review.canUndoLink) { _, canUndo in
+            if !canUndo {
+                undoStack.removeAll()
+            }
+        }
+        .onChange(of: review.faces.count) { _, _ in
+            scheduleLiveRefresh()
+        }
+        .onChange(of: review.confirmed.count) { _, _ in
+            scheduleLiveRefresh()
+        }
+        .onChange(of: review.ignored.count) { _, _ in
+            scheduleLiveRefresh()
+        }
+        .onChange(of: photos.count) { _, _ in
+            scheduleLiveRefresh()
+        }
+        .onDisappear {
+            backgroundRegroupTask?.cancel()
+            backgroundRegroupTask = nil
+            liveRefreshTask?.cancel()
+            liveRefreshTask = nil
+        }
         .task(id: refresh) {
-            var lookup: [UUID: (ReviewFace, URL)] = [:]
-            for photo in photos {
-                guard let url = photo.preferredPreviewURL else { continue }
-                for face in review.faces[photo.id] ?? [] { lookup[face.id] = (face, url) }
+            isRefreshing = true
+            defer { isRefreshing = false }
+            if shouldRebuildSources || sources.isEmpty {
+                sources = buildSources()
+                shouldRebuildSources = false
             }
             let results = await review.faceSets(in: photos.map(\.id))
             guard !Task.isCancelled else { return }
-            sources = lookup
-            sets = results
+            let sorted = sortSets(results)
+            sets = sorted
+            if let firstID = sorted.first?.id {
+                scrollToTopID = firstID
+            }
+        }
+    }
+
+    private func buildSources() -> [UUID: (ReviewFace, URL)] {
+        var lookup: [UUID: (ReviewFace, URL)] = [:]
+        for photo in photos {
+            guard let url = photo.preferredPreviewURL else { continue }
+            for face in review.faces[photo.id] ?? [] { lookup[face.id] = (face, url) }
+        }
+        return lookup
+    }
+
+    private func handleSave(set: PeopleReview.FaceSet, selectedIDs: Set<UUID>, name: String) {
+        backgroundRegroupTask?.cancel()
+        liveRefreshTask?.cancel()
+        guard let personKey = review.linkFaces(selectedIDs, name: name, person: set.person) else {
+            review.message = "Couldn’t save this set because one or more faces were already changed. Press Refresh and try again."
+            return
+        }
+        review.message = nil
+        undoStack.append((original: set, savedPerson: personKey))
+        let isUnnamed = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isUnnamed {
+            let orderedIDs = set.ids.filter { selectedIDs.contains($0) }
+            let updatedSet = PeopleReview.FaceSet(person: personKey, ids: orderedIDs)
+            if var current = sets {
+                current.removeAll { $0.id == set.id }
+                current.append(updatedSet)
+                sets = current
+            }
+        } else {
+            removeSet(matching: set)
+            scheduleSilentRegroup()
+        }
+    }
+
+    private func handleIgnore(set: PeopleReview.FaceSet, selectedIDs: Set<UUID>) {
+        suppressLiveRefresh = true
+        backgroundRegroupTask?.cancel()
+        liveRefreshTask?.cancel()
+        guard review.ignoreFaces(selectedIDs, person: set.person) else {
+            review.message = "Couldn’t ignore this set because one or more faces were already confirmed. Press Refresh and try again."
+            return
+        }
+        review.message = nil
+        undoStack.append((original: set, savedPerson: set.person))
+        removeSet(matching: set)
+    }
+
+    private func handleSeparate(set: PeopleReview.FaceSet) {
+        backgroundRegroupTask?.cancel()
+        liveRefreshTask?.cancel()
+        review.separateFaces(Set(set.ids), person: set.person)
+        undoStack.append((original: set, savedPerson: nil))
+        removeSet(matching: set)
+    }
+
+    private func performUndo() {
+        guard review.canUndoLink else { return }
+        suppressLiveRefresh = true
+        backgroundRegroupTask?.cancel()
+        backgroundRegroupTask = nil
+        liveRefreshTask?.cancel()
+        liveRefreshTask = nil
+        review.undoLink()
+        if let entry = undoStack.popLast() {
+            let restored = entry.original
+            var current = sets ?? []
+            let restoredIDSet = Set(restored.ids)
+            current.removeAll { existing in
+                existing.id == restored.id
+                    || (entry.savedPerson != nil && existing.person == entry.savedPerson)
+                    || (restored.person != nil && existing.person == restored.person)
+                    || Set(existing.ids) == restoredIDSet
+            }
+            current.insert(restored, at: 0)
+            sets = current
+            scrollToTopID = restored.id
+        } else {
+            scheduleSilentRegroup()
+        }
+    }
+
+    private func removeSet(matching set: PeopleReview.FaceSet) {
+        guard var current = sets else { return }
+        current.removeAll { $0.id == set.id }
+        sets = current
+    }
+
+    private func openCloseUp(for face: ReviewFace, at url: URL) {
+        if let photoEntry = review.faces.first(where: { $0.value.contains(where: { $0.id == face.id }) }),
+           let index = photoEntry.value.firstIndex(where: { $0.id == face.id }) {
+            zoomedContext = SimilarFaceZoomContext(
+                id: face.id,
+                url: url,
+                faces: photoEntry.value,
+                index: index
+            )
+        } else {
+            zoomedContext = SimilarFaceZoomContext(
+                id: face.id,
+                url: url,
+                faces: [face],
+                index: 0
+            )
+        }
+    }
+
+    private func scheduleSilentRegroup() {
+        backgroundRegroupTask?.cancel()
+        liveRefreshTask?.cancel()
+        let photoIDs = photos.map(\.id)
+        backgroundRegroupTask = Task {
+            let latestSources = buildSources()
+            let results = await review.faceSets(in: photoIDs)
+            guard !Task.isCancelled else { return }
+            sources = latestSources
+            sets = sortSets(results)
+        }
+    }
+
+    private func scheduleLiveRefresh() {
+        guard sets != nil else { return }
+        if suppressLiveRefresh {
+            suppressLiveRefresh = false
+            return
+        }
+        liveRefreshTask?.cancel()
+        let photoIDs = photos.map(\.id)
+        liveRefreshTask = Task {
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            let latestSources = buildSources()
+            let results = await review.faceSets(in: photoIDs)
+            guard !Task.isCancelled else { return }
+            sources = latestSources
+            sets = sortSets(results)
+        }
+    }
+
+    private func sortSets(_ results: [PeopleReview.FaceSet]) -> [PeopleReview.FaceSet] {
+        func tier(_ set: PeopleReview.FaceSet) -> Int {
+            if set.person != nil { return 2 }          // Saved unnamed at the bottom
+            if set.suggestedName != nil { return 0 }   // Suggested names at the top
+            return 1                                   // Unreviewed unnamed in the middle
+        }
+        return results.sorted { lhs, rhs in
+            let lhsTier = tier(lhs)
+            let rhsTier = tier(rhs)
+            if lhsTier != rhsTier { return lhsTier < rhsTier }
+            if lhs.ids.count != rhs.ids.count {
+                return lhs.ids.count > rhs.ids.count
+            }
+            return (lhs.suggestedName ?? "") < (rhs.suggestedName ?? "")
+        }
+    }
+}
+
+private struct SimilarFacesUndoKeyMonitor: NSViewRepresentable {
+    let isEnabled: Bool
+    let onUndo: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.isEnabled = isEnabled
+        view.onUndo = onUndo
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.isEnabled = isEnabled
+        view.onUndo = onUndo
+    }
+
+    final class MonitorView: NSView {
+        var isEnabled = false
+        var onUndo: (() -> Void)?
+        nonisolated(unsafe) private var keyMonitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                installKeyMonitor()
+            } else {
+                removeKeyMonitor()
+            }
+        }
+
+        deinit {
+            if let monitor = keyMonitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        private func installKeyMonitor() {
+            guard keyMonitor == nil else { return }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self,
+                      self.isEnabled,
+                      let window = self.window,
+                      event.window === window,
+                      event.charactersIgnoringModifiers?.lowercased() == "z" else {
+                    return event
+                }
+                let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                guard modifiers == .command || modifiers == .control else {
+                    return event
+                }
+                if Self.isEditingText(window.firstResponder) {
+                    return event
+                }
+                self.onUndo?()
+                return nil
+            }
+        }
+
+        private func removeKeyMonitor() {
+            if let monitor = keyMonitor {
+                NSEvent.removeMonitor(monitor)
+                keyMonitor = nil
+            }
+        }
+
+        private static func isEditingText(_ firstResponder: NSResponder?) -> Bool {
+            if let textView = firstResponder as? NSTextView {
+                return textView.isEditable
+            }
+            if let textField = firstResponder as? NSTextField {
+                return textField.isEditable
+            }
+            return false
         }
     }
 }
@@ -392,23 +783,37 @@ private struct FaceSetRow: View {
     let sources: [UUID: (ReviewFace, URL)]
     @ObservedObject var review: PeopleReview
     let save: (Set<UUID>, String) -> Void
+    let ignore: (Set<UUID>) -> Void
     let separate: () -> Void
+    let inspect: (ReviewFace, URL) -> Void
     @ObservedObject private var preferences = UserPreferences.shared
     @State private var excluded = Set<UUID>()
     @State private var editedName: String?
     @State private var pickedSuggestion: String?
+    @State private var gridWidth: CGFloat = 0
+    @State private var lastAnchorID: UUID?
+    @State private var lastAnchorExcluded = true
+    @State private var dragActive = false
+    @State private var shiftHandled = false
+    @State private var dragMode: FaceSetSelectionHelper.DragMode?
+    @State private var dragVisited = Set<UUID>()
+
+    private var gridCoordinateSpace: String {
+        "faceGrid-\(set.id.uuidString)"
+    }
 
     var body: some View {
         let selected = Set(set.ids).subtracting(excluded)
         let name = editedName ?? set.suggestedName ?? ""
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let unnamed = trimmed.isEmpty
-        let canSave = selected.count >= 2 && !(set.person != nil && unnamed && excluded.isEmpty)
+        let canSave = selected.count >= 2
         let suggestions: [String] = (editedName != nil && pickedSuggestion != name)
             ? review.autocompleteNames(matching: name).filter {
                 $0.localizedCaseInsensitiveCompare(trimmed) != .orderedSame
             }
             : []
+        let displayIDs = set.ids.filter { sources[$0] != nil }
 
         VStack(alignment: .leading, spacing: Theme.Space.s12) {
             HStack(spacing: Theme.Space.s10) {
@@ -445,6 +850,12 @@ private struct FaceSetRow: View {
                         if canSave { save(selected, name) }
                     }
 
+                Button("Ignore") {
+                    ignore(selected)
+                }
+                .disabled(selected.isEmpty)
+                .help("Ignore the selected faces so they no longer appear in Similar Faces")
+
                 Button(unnamed ? "Save Unnamed" : "Confirm Name") {
                     save(selected, name)
                 }
@@ -463,31 +874,109 @@ private struct FaceSetRow: View {
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: Theme.Space.s10)], spacing: Theme.Space.s10) {
-                ForEach(set.ids, id: \.self) { id in
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: FaceSetSelectionHelper.tileSize), spacing: FaceSetSelectionHelper.spacing)],
+                spacing: FaceSetSelectionHelper.spacing
+            ) {
+                ForEach(displayIDs, id: \.self) { id in
                     if let (face, url) = sources[id] {
                         let isExcluded = excluded.contains(id)
-                        Button {
-                            if !excluded.insert(id).inserted { excluded.remove(id) }
-                        } label: {
-                            FacePortrait(face: face, url: url)
-                                .opacity(isExcluded ? 0.35 : 1)
-                                .overlay(alignment: .topTrailing) {
-                                    if isExcluded {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 20))
-                                            .symbolRenderingMode(.palette)
-                                            .foregroundStyle(.white, Theme.Color.danger)
-                                            .shadow(color: Color.black.opacity(0.35), radius: 2, x: 0, y: 1)
-                                            .padding(5)
-                                    }
+                        FacePortrait(face: face, url: url)
+                            .opacity(isExcluded ? 0.35 : 1)
+                            .overlay(alignment: .topTrailing) {
+                                if isExcluded {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 20))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Theme.Color.danger)
+                                        .shadow(color: Color.black.opacity(0.35), radius: 2, x: 0, y: 1)
+                                        .padding(5)
                                 }
-                        }
-                        .buttonStyle(.plain)
-                        .help(url.lastPathComponent)
+                            }
+                            .help(url.lastPathComponent)
                     }
                 }
             }
+            .coordinateSpace(name: gridCoordinateSpace)
+            .contentShape(Rectangle())
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { gridWidth = proxy.size.width }
+                        .onChange(of: proxy.size.width) { _, newWidth in
+                            gridWidth = newWidth
+                        }
+                }
+            )
+            .overlay {
+                FaceSetSecondaryClickOverlay { point in
+                    guard let idx = FaceSetSelectionHelper.tileIndex(
+                        at: point,
+                        containerWidth: gridWidth,
+                        count: displayIDs.count
+                    ),
+                    let (face, url) = sources[displayIDs[idx]] else { return }
+                    inspect(face, url)
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named(gridCoordinateSpace))
+                    .onChanged { value in
+                        if !dragActive {
+                            guard let startIdx = FaceSetSelectionHelper.tileIndex(
+                                at: value.startLocation,
+                                containerWidth: gridWidth,
+                                count: displayIDs.count
+                            ) else {
+                                dragActive = true
+                                shiftHandled = true
+                                return
+                            }
+                            let startID = displayIDs[startIdx]
+                            dragActive = true
+                            if NSEvent.modifierFlags.contains(.shift), let anchorID = lastAnchorID {
+                                FaceSetSelectionHelper.applyRange(
+                                    from: anchorID,
+                                    to: startID,
+                                    in: displayIDs,
+                                    excluded: &excluded,
+                                    exclude: lastAnchorExcluded
+                                )
+                                shiftHandled = true
+                                return
+                            }
+                            let mode: FaceSetSelectionHelper.DragMode = excluded.contains(startID) ? .include : .exclude
+                            dragMode = mode
+                            FaceSetSelectionHelper.applyDragStep(
+                                to: startID,
+                                mode: mode,
+                                visited: &dragVisited,
+                                excluded: &excluded
+                            )
+                            lastAnchorID = startID
+                            lastAnchorExcluded = (mode == .exclude)
+                        } else if !shiftHandled, let mode = dragMode {
+                            guard let idx = FaceSetSelectionHelper.tileIndex(
+                                at: value.location,
+                                containerWidth: gridWidth,
+                                count: displayIDs.count
+                            ) else { return }
+                            let id = displayIDs[idx]
+                            FaceSetSelectionHelper.applyDragStep(
+                                to: id,
+                                mode: mode,
+                                visited: &dragVisited,
+                                excluded: &excluded
+                            )
+                        }
+                    }
+                    .onEnded { _ in
+                        dragActive = false
+                        shiftHandled = false
+                        dragMode = nil
+                        dragVisited.removeAll()
+                    }
+            )
         }
         .padding(Theme.Space.s16)
         .background(Theme.Color.sidebarBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
@@ -495,6 +984,63 @@ private struct FaceSetRow: View {
             RoundedRectangle(cornerRadius: Theme.Radius.xl)
                 .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
         )
+    }
+}
+
+private struct FaceSetSecondaryClickOverlay: NSViewRepresentable {
+    let onSecondaryClick: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.onSecondaryClick = onSecondaryClick
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.onSecondaryClick = onSecondaryClick
+    }
+
+    final class MonitorView: NSView {
+        var onSecondaryClick: ((CGPoint) -> Void)?
+        nonisolated(unsafe) private var monitor: Any?
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                installMonitor()
+            } else {
+                removeMonitor()
+            }
+        }
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        private func installMonitor() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else {
+                    return event
+                }
+                let local = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(local) else { return event }
+                self.onSecondaryClick?(local)
+                return nil
+            }
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }
 
@@ -532,9 +1078,22 @@ private struct FacePortrait: View {
                 .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
         )
         .task(id: face.id) {
-            do { image = try await FaceCropLoader.shared.crop(face.box, at: url) }
-            catch is CancellationError { return }
-            catch { failed = true }
+            if let cached = await FaceCropLoader.shared.cachedCrop(face.box, at: url) {
+                image = cached
+                return
+            }
+            if let fast = await FaceCropLoader.fastCrop(face.box, at: url), !Task.isCancelled {
+                image = fast
+            }
+            do {
+                let hq = try await FaceCropLoader.shared.crop(face.box, at: url)
+                guard !Task.isCancelled else { return }
+                image = hq
+            } catch is CancellationError {
+                return
+            } catch {
+                if image == nil { failed = true }
+            }
         }
     }
 }
@@ -1151,109 +1710,4 @@ private struct PeopleSheetScaffold<Header: View, Content: View, Footer: View>: V
     }
 }
 
-private struct ResizableSheetWindowAccessor: NSViewRepresentable {
-    let minSize: NSSize
 
-    func makeNSView(context: Context) -> NSView {
-        let view = WindowObservingView()
-        view.minSize = minSize
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if let view = nsView as? WindowObservingView {
-            view.minSize = minSize
-            view.configureWindow()
-        }
-    }
-
-    private final class WindowObservingView: NSView {
-        var minSize: NSSize = NSSize(width: 740, height: 520)
-        private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
-
-        deinit {
-            for observer in observers {
-                NotificationCenter.default.removeObserver(observer)
-            }
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            removeObservers()
-            attachIfSheet()
-            DispatchQueue.main.async { [weak self] in
-                self?.attachIfSheet()
-            }
-        }
-
-        private func isSheetWindow(_ window: NSWindow) -> Bool {
-            window.isSheet || window.sheetParent != nil
-        }
-
-        private func attachIfSheet() {
-            guard let window, isSheetWindow(window) else { return }
-            configureWindow()
-            guard observers.isEmpty else { return }
-            let center = NotificationCenter.default
-            observers = [
-                center.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.configureWindow()
-                    }
-                },
-                center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.configureWindow()
-                    }
-                },
-                center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.enforceMinimumSize()
-                    }
-                }
-            ]
-        }
-
-        private func removeObservers() {
-            for observer in observers {
-                NotificationCenter.default.removeObserver(observer)
-            }
-            observers.removeAll()
-        }
-
-        func configureWindow() {
-            guard let window, isSheetWindow(window) else { return }
-            if !window.styleMask.contains(.resizable) {
-                window.styleMask.insert(.resizable)
-            }
-            window.contentMinSize = minSize
-            window.minSize = minSize
-            window.maxSize = NSSize(
-                width: CGFloat.greatestFiniteMagnitude,
-                height: CGFloat.greatestFiniteMagnitude
-            )
-            window.contentMaxSize = NSSize(
-                width: CGFloat.greatestFiniteMagnitude,
-                height: CGFloat.greatestFiniteMagnitude
-            )
-        }
-
-        private func enforceMinimumSize() {
-            guard let window, isSheetWindow(window) else { return }
-            configureWindow()
-            var frame = window.frame
-            var needsAdjust = false
-            if frame.size.width < minSize.width {
-                frame.size.width = minSize.width
-                needsAdjust = true
-            }
-            if frame.size.height < minSize.height {
-                frame.size.height = minSize.height
-                needsAdjust = true
-            }
-            if needsAdjust {
-                window.setFrame(frame, display: true)
-            }
-        }
-    }
-}

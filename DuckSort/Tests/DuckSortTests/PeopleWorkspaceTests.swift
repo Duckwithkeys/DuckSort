@@ -1930,4 +1930,95 @@ struct PeopleWorkspaceTests {
 
         await model.tagStore.waitForSave()
     }
+
+    @Test func faceSetSelectionHelperSupportsDragPaintAndShiftRange() {
+        let ids = (0..<6).map { _ in UUID() }
+
+        // Width 360 with 108pt tiles + 10pt spacing fits 3 columns -> 2 rows.
+        #expect(FaceSetSelectionHelper.columnCount(forWidth: 360) == 3)
+        #expect(FaceSetSelectionHelper.tileIndex(at: CGPoint(x: 10, y: 10), containerWidth: 360, count: ids.count) == 0)
+        #expect(FaceSetSelectionHelper.tileIndex(at: CGPoint(x: 130, y: 10), containerWidth: 360, count: ids.count) == 1)
+        #expect(FaceSetSelectionHelper.tileIndex(at: CGPoint(x: 260, y: 130), containerWidth: 360, count: ids.count) == 5)
+        // Out of bounds / empty space returns nil.
+        #expect(FaceSetSelectionHelper.tileIndex(at: CGPoint(x: -5, y: 10), containerWidth: 360, count: ids.count) == nil)
+        #expect(FaceSetSelectionHelper.tileIndex(at: CGPoint(x: 10, y: 300), containerWidth: 360, count: ids.count) == nil)
+        #expect(FaceSetSelectionHelper.tileIndex(at: CGPoint(x: 10, y: 10), containerWidth: 360, count: 0) == nil)
+
+        // Drag-paint exclude with visited deduplication.
+        var excluded = Set<UUID>()
+        var visited = Set<UUID>()
+        #expect(FaceSetSelectionHelper.applyDragStep(to: ids[0], mode: .exclude, visited: &visited, excluded: &excluded))
+        #expect(FaceSetSelectionHelper.applyDragStep(to: ids[1], mode: .exclude, visited: &visited, excluded: &excluded))
+        #expect(!FaceSetSelectionHelper.applyDragStep(to: ids[0], mode: .exclude, visited: &visited, excluded: &excluded))
+        #expect(excluded == [ids[0], ids[1]])
+
+        // Drag-paint include restores faces.
+        visited.removeAll()
+        #expect(FaceSetSelectionHelper.applyDragStep(to: ids[1], mode: .include, visited: &visited, excluded: &excluded))
+        #expect(excluded == [ids[0]])
+
+        // Forward shift-range across rows (index 1 -> 4).
+        FaceSetSelectionHelper.applyRange(from: ids[1], to: ids[4], in: ids, excluded: &excluded, exclude: true)
+        #expect(excluded == [ids[0], ids[1], ids[2], ids[3], ids[4]])
+
+        // Backward shift-range restore across rows (index 4 -> 2).
+        FaceSetSelectionHelper.applyRange(from: ids[4], to: ids[2], in: ids, excluded: &excluded, exclude: false)
+        #expect(excluded == [ids[0], ids[1]])
+    }
+
+    @Test func batchedLinkFacesAndUndoPersistCleanlyAcrossPhotos() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeJPEG(width: 64, height: 64, color: CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1), to: root.appendingPathComponent("a.jpg"))
+        try writeJPEG(width: 64, height: 64, color: CGColor(red: 0.8, green: 0.4, blue: 0.2, alpha: 1), to: root.appendingPathComponent("b.jpg"))
+        try writeJPEG(width: 64, height: 64, color: CGColor(red: 0.2, green: 0.8, blue: 0.4, alpha: 1), to: root.appendingPathComponent("c.jpg"))
+
+        let model = try library(at: root)
+        let photos = model.photoSets
+        let peopleDir = model.tagStore.peopleDirectory
+        let models = root.appendingPathComponent("Models")
+        let selection = FaceModelSelection()
+        let scanner = PeopleScanner()
+
+        let faces = try [syntheticFace(), syntheticFace(), syntheticFace()]
+        for (index, photo) in photos.prefix(3).enumerated() {
+            let url = try #require(photo.preferredPreviewURL)
+            let (file, _) = try await scanner.lookup(url, in: peopleDir, selection: selection, directory: models)
+            try PhotoReview(faces: [faces[index]], completed: [.vision, .yuNet]).write(to: file)
+        }
+
+        let review = model.peopleReview
+        await review.scan(photos, selection: selection, directory: models, paused: true)
+
+        let ids = Set(faces.map(\.id))
+        let linkedKey = try #require(review.linkFaces(ids, name: "Sam"))
+        #expect(review.canUndoLink)
+        #expect(review.linkedFaces[linkedKey] == ids)
+        for face in faces {
+            #expect(review.confirmed[face.id] == "Sam")
+        }
+
+        // Verify persisted state after reload.
+        let reloadedAfterLink = PeopleReview(store: peopleDir)
+        await reloadedAfterLink.scan(photos, selection: selection, directory: models, paused: true)
+        for face in faces {
+            #expect(reloadedAfterLink.confirmed[face.id] == "Sam")
+        }
+
+        // Verify Undo Last Set restores both in-memory and persisted state.
+        review.undoLink()
+        #expect(!review.canUndoLink)
+        #expect(review.linkedFaces[linkedKey] == nil)
+        for face in faces {
+            #expect(review.confirmed[face.id] == nil)
+        }
+
+        let reloadedAfterUndo = PeopleReview(store: peopleDir)
+        await reloadedAfterUndo.scan(photos, selection: selection, directory: models, paused: true)
+        for face in faces {
+            #expect(reloadedAfterUndo.confirmed[face.id] == nil)
+        }
+
+        await model.tagStore.waitForSave()
+    }
 }

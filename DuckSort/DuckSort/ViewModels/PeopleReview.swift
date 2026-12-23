@@ -435,6 +435,7 @@ final class PeopleReview: ObservableObject {
         let person: UUID
         let previous: Set<UUID>?
         let named: [ReviewFace]
+        var ignoredFaces: [ReviewFace] = []
         var rejected: [UUID: Set<UUID>]?
     }
     @Published private var edits: [LinkEdit] = []
@@ -467,20 +468,30 @@ final class PeopleReview: ObservableObject {
     func linkFaces(_ ids: Set<UUID>, name: String, person: UUID? = nil) -> UUID? {
         let key = person ?? UUID()
         let previous = linkedFaces[key]
-        let selected = faces.values.flatMap { $0.filter { ids.contains($0.id) } }
-        guard ids.count >= 2, selected.count == ids.count,
-              ids.isDisjoint(with: ignored), ids.isDisjoint(with: confirmed.keys),
+        guard ids.count >= 2,
+              ids.isDisjoint(with: ignored),
+              ids.isDisjoint(with: confirmed.keys),
               person == nil || previous?.isSuperset(of: ids) == true,
-              !linkedFaces.contains(where: { $0.key != key && !$0.value.isDisjoint(with: ids) }),
-              faces.values.allSatisfy({ $0.filter { ids.contains($0.id) }.count <= 1 })
+              !linkedFaces.contains(where: { $0.key != key && !$0.value.isDisjoint(with: ids) })
         else { return nil }
+        var selected: [ReviewFace] = []
+        selected.reserveCapacity(ids.count)
+        for detected in faces.values {
+            var photoMatchCount = 0
+            for face in detected where ids.contains(face.id) {
+                photoMatchCount += 1
+                if photoMatchCount > 1 { return nil }
+                selected.append(face)
+            }
+        }
+        guard selected.count == ids.count else { return nil }
         var people = linkedFaces
         people[key] = ids
         guard savePeople(people) else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let named = trimmed.isEmpty ? [] : selected
         edits.append(LinkEdit(person: key, previous: previous, named: named))
-        for face in named { setName(trimmed, for: face) }
+        if !named.isEmpty { setNames(trimmed, for: named) }
         return key
     }
 
@@ -508,7 +519,48 @@ final class PeopleReview: ObservableObject {
         if let previous = last.rejected { roster.rejected = previous }
         guard savePeople(people) else { roster.rejected = rejected; return }
         edits.removeLast()
-        for face in last.named { setName("", for: face) }
+        if !last.named.isEmpty { setNames("", for: last.named) }
+        if !last.ignoredFaces.isEmpty {
+            var nextIgnored = ignored
+            for face in last.ignoredFaces { nextIgnored.remove(face.id) }
+            ignored = nextIgnored
+            saveReviews(of: last.ignoredFaces)
+        }
+    }
+
+    @discardableResult
+    func ignoreFaces(_ ids: Set<UUID>, person: UUID? = nil) -> Bool {
+        guard !ids.isEmpty, ids.isDisjoint(with: confirmed.keys) else { return false }
+        var selected: [ReviewFace] = []
+        selected.reserveCapacity(ids.count)
+        for detected in faces.values {
+            for face in detected where ids.contains(face.id) {
+                selected.append(face)
+            }
+        }
+        guard !selected.isEmpty else { return false }
+        let key = person ?? linkedFaces.first(where: { !$0.value.isDisjoint(with: ids) })?.key ?? UUID()
+        let previous = linkedFaces[key]
+        var people = linkedFaces
+        if var remaining = people[key] {
+            remaining.subtract(ids)
+            people[key] = remaining.count >= 2 ? remaining : nil
+        }
+        guard savePeople(people) else { return false }
+        var nextConfirmed = confirmed
+        var nextReferences = references
+        var nextIgnored = ignored
+        for face in selected {
+            nextConfirmed[face.id] = nil
+            nextReferences[face.id] = nil
+            nextIgnored.insert(face.id)
+        }
+        confirmed = nextConfirmed
+        references = nextReferences
+        ignored = nextIgnored
+        edits.append(LinkEdit(person: key, previous: previous, named: [], ignoredFaces: selected))
+        saveReviews(of: selected)
+        return true
     }
 
     private func savePeople(_ people: [UUID: Set<UUID>]) -> Bool {
@@ -769,11 +821,24 @@ final class PeopleReview: ObservableObject {
     }
 
     private func setName(_ name: String, for face: ReviewFace) {
+        setNames(name, for: [face])
+    }
+
+    private func setNames(_ name: String, for targetFaces: [ReviewFace]) {
+        guard !targetFaces.isEmpty else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        ignored.remove(face.id)
-        confirmed[face.id] = trimmed.isEmpty ? nil : trimmed
-        references[face.id] = trimmed.isEmpty ? nil : FaceReference(name: trimmed, embedding: face.embedding)
-        saveReview(of: face)
+        var nextIgnored = ignored
+        var nextConfirmed = confirmed
+        var nextReferences = references
+        for face in targetFaces {
+            nextIgnored.remove(face.id)
+            nextConfirmed[face.id] = trimmed.isEmpty ? nil : trimmed
+            nextReferences[face.id] = trimmed.isEmpty ? nil : FaceReference(name: trimmed, embedding: face.embedding)
+        }
+        ignored = nextIgnored
+        confirmed = nextConfirmed
+        references = nextReferences
+        saveReviews(of: targetFaces)
     }
 
     func noFacesMessage(for id: UUID, paused: Bool) -> String {
@@ -791,22 +856,58 @@ final class PeopleReview: ObservableObject {
     }
 
     private func saveReview(of face: ReviewFace) {
-        if confirmed[face.id] == nil && groups.values.contains(where: { $0.contains(face.id) }) {
-            for group in groups.keys { roster.members[group]?.remove(face.id) }
-            saveGroups()
+        saveReviews(of: [face])
+    }
+
+    private func saveReviews(of targetFaces: [ReviewFace]) {
+        guard !targetFaces.isEmpty else { return }
+        let clearedIDs = Set(targetFaces.compactMap { confirmed[$0.id] == nil ? $0.id : nil })
+        if !clearedIDs.isEmpty {
+            var groupsDirty = false
+            for group in groups.keys {
+                if let members = roster.members[group], !members.isDisjoint(with: clearedIDs) {
+                    roster.members[group]?.subtract(clearedIDs)
+                    groupsDirty = true
+                }
+            }
+            if groupsDirty { saveGroups() }
         }
-        guard let (id, detected) = faces.first(where: { $0.value.contains { $0.id == face.id } }),
-              let file = records[id] else { return }
-        let record = record(for: id, faces: detected)
-        // Finish the small, per-photo edit before the window or app can close.
-        do {
-            try record.write(to: file)
-            if let source = sources[id], let indexURL {
-                index[source] = record.confirmed.isEmpty ? nil : file.lastPathComponent
-                try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
+        let targetIDs = Set(targetFaces.map(\.id))
+        var affectedPhotos: [UUID: [ReviewFace]] = [:]
+        for (photoID, detected) in faces {
+            if detected.contains(where: { targetIDs.contains($0.id) }) {
+                affectedPhotos[photoID] = detected
             }
         }
-        catch { message = "Couldn’t save face review. " + error.localizedDescription }
+        guard !affectedPhotos.isEmpty else { return }
+        var indexDirty = false
+        var lastError: Error?
+        for (photoID, detected) in affectedPhotos {
+            guard let file = records[photoID] else { continue }
+            let updatedRecord = record(for: photoID, faces: detected)
+            do {
+                try updatedRecord.write(to: file)
+                if let source = sources[photoID] {
+                    let expected = updatedRecord.confirmed.isEmpty ? nil : file.lastPathComponent
+                    if index[source] != expected {
+                        index[source] = expected
+                        indexDirty = true
+                    }
+                }
+            } catch {
+                lastError = error
+            }
+        }
+        if indexDirty, let indexURL {
+            do {
+                try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
+            } catch {
+                lastError = error
+            }
+        }
+        if let lastError {
+            message = "Couldn’t save face review. " + lastError.localizedDescription
+        }
     }
 
     func suggestion(for face: ReviewFace) -> (name: String, score: Float)? {

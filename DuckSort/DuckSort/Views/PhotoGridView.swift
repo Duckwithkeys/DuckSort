@@ -27,6 +27,7 @@ struct PhotoGridView: View {
         var viewportHeight: CGFloat = 800
         var lastPrefetchRow: Int = -1
         var prefetchTask: Task<Void, Never>?
+        var retinaPrefetchTask: Task<Void, Never>?
     }
     private struct ScrollGeo: Equatable {
         let offsetY: CGFloat
@@ -193,6 +194,7 @@ struct PhotoGridView: View {
                 }
                 .onDisappear {
                     scrollOffsetBox.prefetchTask?.cancel()
+                    scrollOffsetBox.retinaPrefetchTask?.cancel()
                 }
                 .onChange(of: viewModel.filteredPhotoSets.count) { _, _ in
                     scrollOffsetBox.lastPrefetchRow = -1
@@ -367,11 +369,37 @@ struct PhotoGridView: View {
             }
         }
 
-        scrollOffsetBox.prefetchTask?.cancel()
-        guard !previewURLs.isEmpty else { return }
         // Prefetch ultra-fast Stage 1 embedded EXIF/header previews (~0.3–1 ms each)
         // on the dedicated fast lane so scrolling never blocks on full 26 MP decodes.
-        scrollOffsetBox.prefetchTask = ThumbnailService.prefetchPreviews(urls: previewURLs)
+        scrollOffsetBox.prefetchTask?.cancel()
+        if !previewURLs.isEmpty {
+            scrollOffsetBox.prefetchTask = ThumbnailService.prefetchPreviews(urls: previewURLs)
+        }
+
+        // Once scrolling settles, warm Stage 2 crisp Retina thumbnails for the visible
+        // rows plus 2 rows ahead so they upgrade immediately without per-cell latency.
+        scrollOffsetBox.retinaPrefetchTask?.cancel()
+        let retinaStartRow = firstVisibleRow
+        let retinaEndRow = min(totalRows - 1, lastVisibleRow + 2)
+        guard retinaStartRow <= retinaEndRow else { return }
+        let retinaStartIdx = retinaStartRow * cols
+        let retinaEndIdx = min(sets.count - 1, (retinaEndRow + 1) * cols - 1)
+        guard retinaStartIdx <= retinaEndIdx else { return }
+        var retinaURLs: [URL] = []
+        retinaURLs.reserveCapacity(retinaEndIdx - retinaStartIdx + 1)
+        for idx in retinaStartIdx...retinaEndIdx {
+            if let url = sets[idx].preferredPreviewURL,
+               ThumbnailCache.global.image(for: url, size: bucket) == nil {
+                retinaURLs.append(url)
+            }
+        }
+        guard !retinaURLs.isEmpty else { return }
+        let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        scrollOffsetBox.retinaPrefetchTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            _ = await ThumbnailService.prefetch(urls: retinaURLs, size: bucket, scale: scale).value
+        }
     }
 
     @ViewBuilder
