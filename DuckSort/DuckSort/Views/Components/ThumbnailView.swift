@@ -37,8 +37,7 @@ struct ThumbnailView: View {
     var body: some View {
         let bucketed = ThumbnailService.bucketSize(for: size)
         let displayedImage = loader.url == url ? loader.image : nil
-        let displayedCGImage = loader.url == url ? loader.cgImage : nil
-        let showSpinner = displayedCGImage == nil && displayedImage == nil && url != nil && (loader.url != url || loader.isLoading)
+        let showSpinner = displayedImage == nil && url != nil && (loader.url != url || loader.isLoading)
 
         Color.clear
             .overlay {
@@ -56,11 +55,7 @@ struct ThumbnailView: View {
                             )
                         )
 
-                    if let cgImage = displayedCGImage {
-                        Image(decorative: cgImage, scale: 1.0)
-                            .resizable()
-                            .aspectRatio(contentMode: contentMode)
-                    } else if let image = displayedImage {
+                    if let image = displayedImage {
                         Image(nsImage: image)
                             .resizable()
                             .aspectRatio(contentMode: contentMode)
@@ -74,7 +69,6 @@ struct ThumbnailView: View {
             }
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
             loader.image = nil
-            loader.cgImage = nil
             loader.url = url
             guard let url else {
                 loader.isLoading = false
@@ -86,45 +80,28 @@ struct ThumbnailView: View {
                     loader.isLoading = false
                 }
             }
-            let resolvedSource: ThumbnailSource?
-            if let peeked = ThumbnailSource.peek(for: url) {
-                resolvedSource = peeked
-            } else {
-                resolvedSource = await ThumbnailService.shared.source(for: url)
-            }
-            guard let source = resolvedSource, !Task.isCancelled else { return }
-            if let hitCG = ThumbnailCache.global.cgImage(for: source, size: bucketed) {
-                loader.cgImage = hitCG
-                return
-            }
+            guard let source = await ThumbnailService.shared.source(for: url),
+                  !Task.isCancelled else { return }
             if let hit = ThumbnailCache.global.image(for: source, size: bucketed) {
                 loader.image = hit
                 return
             }
-            if let anyCG = ThumbnailCache.global.anyCachedCGImage(for: source) {
-                loader.cgImage = anyCG
-            } else {
-                loader.image = ThumbnailCache.global.anyCachedImage(for: source)
-            }
+            loader.image = ThumbnailCache.global.anyCachedImage(for: source)
             let scale = NSScreen.main?.backingScaleFactor ?? 2
 
             // Stage 1 (Instant, ~0.3–1 ms for ALL photo types: JPEG, HEIF, RAW):
             // Grab the embedded EXIF/header thumbnail first (~15 KB read instead of
             // decoding a full 15 MB 26 MP image) on its own high-speed fast lane so
             // scrolling at 120 FPS populates every tile instantaneously.
-            if loader.cgImage == nil && loader.image == nil,
+            if loader.image == nil,
                let preview = await ThumbnailService.shared.embeddedPreview(for: source, maxPixels: 320) {
                 guard !Task.isCancelled else { return }
-                if let previewCG = preview.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                    loader.cgImage = previewCG
-                } else {
-                    loader.image = preview
-                }
+                loader.image = preview
             }
 
             // While actively scrolling, hold off on full-resolution Retina upgrades
             // until scroll settles if we already have an embedded preview on screen.
-            if (loader.cgImage != nil || loader.image != nil) && ScrollStateObserver.shared.isScrolling {
+            if loader.image != nil && ScrollStateObserver.shared.isScrolling {
                 for await isScrolling in ScrollStateObserver.shared.$isScrolling.values {
                     if !isScrolling { break }
                 }
@@ -135,12 +112,7 @@ struct ThumbnailView: View {
             // Stage 2 (Crisp Retina Upgrade): decode full bucketed resolution.
             if let result = await ThumbnailService.shared.thumbnail(for: source, size: bucketed, scale: scale) {
                 guard !Task.isCancelled else { return }
-                if let resultCG = result.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                    loader.cgImage = resultCG
-                    loader.image = nil
-                } else {
-                    loader.image = result
-                }
+                loader.image = result
             }
         }
     }
@@ -156,7 +128,6 @@ private struct ThumbnailTaskKey: Equatable {
 @MainActor
 final class ThumbnailLoader: ObservableObject {
     var url: URL?
-    @Published var cgImage: CGImage?
     @Published var image: NSImage?
     @Published var isLoading: Bool = false
 }
@@ -680,18 +651,10 @@ final class ThumbnailCache {
         cache.object(forKey: source.key(size: size) as NSString)
     }
 
-    func cgImage(for source: ThumbnailSource, size: CGSize) -> CGImage? {
-        image(for: source, size: size)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-    }
-
     /// Returns the highest-resolution cached thumbnail available for `url` across
     /// all bucket tiers so LargeImagePane can render instantaneously on frame 0.
     func anyCachedImage(for url: URL) -> NSImage? {
         ThumbnailSource(url).flatMap { anyCachedImage(for: $0) }
-    }
-
-    func anyCachedCGImage(for source: ThumbnailSource) -> CGImage? {
-        anyCachedImage(for: source)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
     func anyCachedImage(for source: ThumbnailSource) -> NSImage? {
@@ -729,7 +692,6 @@ final class ThumbnailCache {
     /// Evicts the entire in-memory cache. Called on memory pressure events.
     func evictAll() {
         cache.removeAllObjects()
-        ThumbnailSource.invalidateAll()
         AppLogger.thumbnails.info("Memory cache evicted (all objects removed)")
     }
 }

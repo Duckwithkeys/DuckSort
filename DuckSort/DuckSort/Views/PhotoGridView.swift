@@ -362,15 +362,10 @@ struct PhotoGridView: View {
         var previewURLs: [URL] = []
         previewURLs.reserveCapacity(indices.count)
         for idx in indices {
-            if let url = sets[idx].preferredPreviewURL {
-                if let source = ThumbnailSource.peek(for: url) {
-                    if ThumbnailCache.global.image(for: source, size: bucket) == nil,
-                       ThumbnailCache.global.image(for: source, size: previewSize) == nil {
-                        previewURLs.append(url)
-                    }
-                } else {
-                    previewURLs.append(url)
-                }
+            if let url = sets[idx].preferredPreviewURL,
+               ThumbnailCache.global.image(for: url, size: bucket) == nil,
+               ThumbnailCache.global.image(for: url, size: previewSize) == nil {
+                previewURLs.append(url)
             }
         }
 
@@ -393,14 +388,9 @@ struct PhotoGridView: View {
         var retinaURLs: [URL] = []
         retinaURLs.reserveCapacity(retinaEndIdx - retinaStartIdx + 1)
         for idx in retinaStartIdx...retinaEndIdx {
-            if let url = sets[idx].preferredPreviewURL {
-                if let source = ThumbnailSource.peek(for: url) {
-                    if ThumbnailCache.global.image(for: source, size: bucket) == nil {
-                        retinaURLs.append(url)
-                    }
-                } else {
-                    retinaURLs.append(url)
-                }
+            if let url = sets[idx].preferredPreviewURL,
+               ThumbnailCache.global.image(for: url, size: bucket) == nil {
+                retinaURLs.append(url)
             }
         }
         guard !retinaURLs.isEmpty else { return }

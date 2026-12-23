@@ -52,12 +52,10 @@ struct LargeImagePane: View {
                 let highResCG = source.flatMap { LargeImageLoader.cachedCGImage(for: $0) }
                 let highResImage = (imageLoader.loadedURL == activeURL ? imageLoader.image : nil)
                     ?? source.flatMap { LargeImageLoader.cachedImage(for: $0) }
-                let lowResCG = source.flatMap {
-                    ThumbnailCache.global.anyCachedCGImage(for: $0)
-                }
                 let lowResImage = source.flatMap {
                     ThumbnailCache.global.anyCachedImage(for: $0)
                 }
+                let lowResCG = lowResImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 
                 if highResCG != nil || highResImage != nil || lowResCG != nil || lowResImage != nil {
                     GeometryReader { geometry in
@@ -292,6 +290,7 @@ final class LargeImageLoader: ObservableObject {
                 let store = { (nsImage: NSImage, cgImage: CGImage) -> NSImage in
                     let cost = cgImage.width * cgImage.height * 4
                     cacheWrapper.cache.setObject(CachedLargeImage(nsImage: nsImage, cgImage: cgImage), forKey: cacheKey, cost: cost)
+                    ThumbnailSource.record(source)
                     return nsImage
                 }
 

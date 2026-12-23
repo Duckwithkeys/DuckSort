@@ -61,6 +61,10 @@ struct ThumbnailSource: Sendable, Equatable {
         sourceCache.object(forKey: url.path as NSString)?.source
     }
 
+    static func record(_ source: ThumbnailSource) {
+        sourceCache.setObject(Box(source), forKey: source.url.path as NSString)
+    }
+
     static func cached(for url: URL) -> ThumbnailSource? {
         let key = url.path as NSString
         if let box = sourceCache.object(forKey: key) {
