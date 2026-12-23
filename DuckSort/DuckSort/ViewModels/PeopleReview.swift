@@ -103,36 +103,124 @@ enum FaceClusters {
 
     static func suggest(_ photos: [[ReviewFace]], cutoff: Float = 0.45,
                         rejected: [UUID: Set<UUID>] = [:]) -> [[UUID]] {
-        var sets: [[ReviewFace]] = []
+        struct BucketKey: Hashable {
+            let selection: FaceModelSelection
+            let dim: Int
+        }
+        // Group by (model selection, embedding dimension) so each bucket has a
+        // uniform contiguous matrix for vectorized `cblas_sgemv` pruning.
+        var bucketOrder: [BucketKey] = []
+        var bucketPhotos: [BucketKey: [[ReviewFace]]] = [:]
         for photo in photos {
             if Task.isCancelled { return [] }
-            var used = Set<Int>()
+            var perKey: [BucketKey: [ReviewFace]] = [:]
             for face in photo {
-                let excluded = rejected[face.id]
-                var best: Int?
-                var minimum = cutoff
-                // Require every example to agree so a single lookalike can't bridge two people.
-                candidates: for i in sets.indices where !used.contains(i) {
-                    var weakest: Float = 1
-                    for member in sets[i] {
-                        if excluded?.contains(member.id) == true { continue candidates }
-                        let a = face.embedding, b = member.embedding
-                        guard a.selection == b.selection, a.values.count == b.values.count else { continue candidates }
-                        weakest = min(weakest, vDSP.dot(a.values, b.values))
-                        if weakest < minimum { continue candidates }
-                    }
-                    if best == nil || weakest > minimum {
-                        best = i
-                        minimum = weakest
-                    }
+                let key = BucketKey(selection: face.embedding.selection, dim: face.embedding.values.count)
+                perKey[key, default: []].append(face)
+            }
+            for (key, group) in perKey {
+                if bucketPhotos[key] == nil {
+                    bucketOrder.append(key)
+                    bucketPhotos[key] = []
                 }
-                let index = best ?? sets.count
-                if best == nil { sets.append([]) }
-                sets[index].append(face)
-                used.insert(index)
+                bucketPhotos[key]?.append(group)
             }
         }
-        return sets.filter { $0.count > 1 }.sorted { $0.count > $1.count }.map { $0.map(\.id) }
+
+        var allSets: [[ReviewFace]] = []
+        let eps: Float = 1e-4
+
+        for key in bucketOrder {
+            let dim = key.dim
+            guard dim > 0, let groupedPhotos = bucketPhotos[key] else { continue }
+            var sets: [[ReviewFace]] = []
+            var sums: [Float] = []
+            var means: [Float] = []
+            var scores: [Float] = []
+            var memberCounts: [Int] = []
+
+            for photo in groupedPhotos {
+                if Task.isCancelled { return [] }
+                var used = Set<Int>()
+                for face in photo {
+                    let excluded = rejected[face.id]
+                    var best: Int?
+                    var minimum = cutoff
+                    let clusterCount = sets.count
+
+                    if clusterCount > 0 {
+                        if scores.count < clusterCount {
+                            scores = [Float](repeating: 0, count: max(clusterCount * 2, 64))
+                        }
+                        // Exact linearity lower-bound prune via AMX/SIMD matrix-vector multiply:
+                        // for unnormalized mean μ_i, dot(x, μ_i) >= min_{m in S_i} dot(x, m).
+                        face.embedding.values.withUnsafeBufferPointer { xBuf in
+                            means.withUnsafeBufferPointer { mBuf in
+                                scores.withUnsafeMutableBufferPointer { sBuf in
+                                    cblas_sgemv(
+                                        CblasRowMajor,
+                                        CblasNoTrans,
+                                        Int32(clusterCount),
+                                        Int32(dim),
+                                        1.0,
+                                        mBuf.baseAddress,
+                                        Int32(dim),
+                                        xBuf.baseAddress,
+                                        1,
+                                        0.0,
+                                        sBuf.baseAddress,
+                                        1
+                                    )
+                                }
+                            }
+                        }
+
+                        // Require every example to agree so a single lookalike can't bridge two people.
+                        candidates: for i in 0..<clusterCount where !used.contains(i) {
+                            if scores[i] < minimum - eps { continue }
+                            var weakest: Float = 1
+                            for member in sets[i] {
+                                if excluded?.contains(member.id) == true { continue candidates }
+                                weakest = min(weakest, vDSP.dot(face.embedding.values, member.embedding.values))
+                                if weakest < minimum { continue candidates }
+                            }
+                            if best == nil || weakest > minimum {
+                                best = i
+                                minimum = weakest
+                            }
+                        }
+                    }
+
+                    let index = best ?? clusterCount
+                    if best == nil {
+                        sets.append([face])
+                        memberCounts.append(1)
+                        sums.append(contentsOf: face.embedding.values)
+                        means.append(contentsOf: face.embedding.values)
+                    } else {
+                        sets[index].append(face)
+                        let newCount = memberCounts[index] + 1
+                        memberCounts[index] = newCount
+                        let offset = index * dim
+                        var invCount = Float(1.0) / Float(newCount)
+                        face.embedding.values.withUnsafeBufferPointer { xBuf in
+                            sums.withUnsafeMutableBufferPointer { sumBuf in
+                                means.withUnsafeMutableBufferPointer { meanBuf in
+                                    let sPtr = sumBuf.baseAddress! + offset
+                                    let mPtr = meanBuf.baseAddress! + offset
+                                    vDSP_vadd(sPtr, 1, xBuf.baseAddress!, 1, sPtr, 1, vDSP_Length(dim))
+                                    vDSP_vsmul(sPtr, 1, &invCount, mPtr, 1, vDSP_Length(dim))
+                                }
+                            }
+                        }
+                    }
+                    used.insert(index)
+                }
+            }
+            allSets.append(contentsOf: sets.filter { $0.count > 1 })
+        }
+
+        return allSets.sorted { $0.count > $1.count }.map { $0.map(\.id) }
     }
 }
 
