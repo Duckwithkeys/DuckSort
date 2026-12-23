@@ -362,10 +362,12 @@ struct PhotoGridView: View {
         var previewURLs: [URL] = []
         previewURLs.reserveCapacity(indices.count)
         for idx in indices {
-            if let url = sets[idx].preferredPreviewURL,
-               ThumbnailCache.global.image(for: url, size: bucket) == nil,
-               ThumbnailCache.global.image(for: url, size: previewSize) == nil {
-                previewURLs.append(url)
+            if let url = sets[idx].preferredPreviewURL {
+                if let source = ThumbnailSource.cached(for: url),
+                   ThumbnailCache.global.image(for: source, size: bucket) == nil,
+                   ThumbnailCache.global.image(for: source, size: previewSize) == nil {
+                    previewURLs.append(url)
+                }
             }
         }
 

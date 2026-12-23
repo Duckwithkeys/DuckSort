@@ -48,30 +48,54 @@ struct LargeImagePane: View {
                 Color.clear
                     .ignoresSafeArea()
 
-                let source = activeURL.flatMap { ThumbnailSource($0) }
+                let source = activeURL.flatMap { ThumbnailSource.cached(for: $0) }
+                let highResCG = source.flatMap { LargeImageLoader.cachedCGImage(for: $0) }
                 let highResImage = (imageLoader.loadedURL == activeURL ? imageLoader.image : nil)
                     ?? source.flatMap { LargeImageLoader.cachedImage(for: $0) }
+                let lowResCG = source.flatMap {
+                    ThumbnailCache.global.anyCachedCGImage(for: $0)
+                }
                 let lowResImage = source.flatMap {
                     ThumbnailCache.global.anyCachedImage(for: $0)
                 }
 
-                if highResImage != nil || lowResImage != nil {
+                if highResCG != nil || highResImage != nil || lowResCG != nil || lowResImage != nil {
                     GeometryReader { geometry in
                         ZStack {
                             Color.clear
                             
-                            if let lowRes = lowResImage, highResImage == nil {
-                                Image(nsImage: lowRes)
+                            if highResCG == nil && highResImage == nil {
+                                if let lowCG = lowResCG {
+                                    Image(decorative: lowCG, scale: 1.0)
+                                        .resizable()
+                                        .interpolation(.medium)
+                                        .scaledToFit()
+                                        .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                        .offset(zoomState.panOffset)
+                                        .opacity(0.9)
+                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                } else if let lowRes = lowResImage {
+                                    Image(nsImage: lowRes)
+                                        .resizable()
+                                        .interpolation(.medium)
+                                        .scaledToFit()
+                                        .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                        .offset(zoomState.panOffset)
+                                        .opacity(0.9)
+                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
+                                }
+                            }
+                            
+                            if let highCG = highResCG {
+                                Image(decorative: highCG, scale: 1.0)
                                     .resizable()
-                                    .interpolation(.medium)
+                                    .interpolation(.high)
                                     .scaledToFit()
                                     .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
                                     .offset(zoomState.panOffset)
-                                    .opacity(0.9)
+                                    .transition(.opacity)
                                     .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                            }
-                            
-                            if let highRes = highResImage {
+                            } else if let highRes = highResImage {
                                 Image(nsImage: highRes)
                                     .resizable()
                                     .interpolation(.high)
@@ -235,6 +259,7 @@ final class LargeImageLoader: ObservableObject {
 
     nonisolated static func evictAll() {
         cacheWrapper.cache.removeAllObjects()
+        ThumbnailSource.invalidateAll()
     }
 
     /// Fetches an image at high resolution with deduplication of in-flight decoding tasks.
@@ -496,7 +521,7 @@ final class LargeImageLoader: ObservableObject {
             return
         }
 
-        guard let source = ThumbnailSource(url) else {
+        guard let source = ThumbnailSource.cached(for: url) else {
             loadError = "Failed to load image"
             return
         }
