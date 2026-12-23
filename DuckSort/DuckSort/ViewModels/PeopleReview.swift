@@ -62,6 +62,7 @@ enum FaceClusters {
         let eligible = references.filter { roster.scope != .groupOnly || members.contains($0.key) }
         guard !eligible.isEmpty else { return [:] }
         var groups: [String: [UUID]] = [:]
+        var groupSets: [String: Set<UUID>] = [:]
         for (index, photo) in photos.enumerated() {
             if Task.isCancelled { return [:] }
             var best: [String: (id: UUID, score: Float)] = [:]
@@ -88,11 +89,14 @@ enum FaceClusters {
                       match.value >= 0.60 || votes[match.key, default: 0] >= 2,
                       !roster.rejects(match.key, for: face.id, references: references),
                       !occupied.indices.contains(index) || !occupied[index].contains(match.key),
-                      rejected.isDisjoint(with: groups[match.key] ?? []),
+                      rejected.isEmpty || rejected.isDisjoint(with: groupSets[match.key] ?? []),
                       match.value > (best[match.key]?.score ?? 0) else { continue }
                 best[match.key] = (face.id, match.value)
             }
-            for (name, candidate) in best { groups[name, default: []].append(candidate.id) }
+            for (name, candidate) in best {
+                groups[name, default: []].append(candidate.id)
+                groupSets[name, default: []].insert(candidate.id)
+            }
         }
         return groups.filter { $0.value.count >= 2 }
     }

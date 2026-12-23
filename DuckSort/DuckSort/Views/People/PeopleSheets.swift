@@ -532,6 +532,10 @@ struct SimilarFaces: View {
         .task(id: refresh) {
             isRefreshing = true
             defer { isRefreshing = false }
+            guard !review.faces.isEmpty else {
+                sets = []
+                return
+            }
             if shouldRebuildSources || sources.isEmpty {
                 sources = buildSources()
                 shouldRebuildSources = false
