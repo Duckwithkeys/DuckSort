@@ -48,7 +48,7 @@ struct LargeImagePane: View {
                 Color.clear
                     .ignoresSafeArea()
 
-                let source = activeURL.flatMap { ThumbnailSource.cached(for: $0) }
+                let source = activeURL.flatMap { ThumbnailSource.peek(for: $0) }
                 let highResCG = source.flatMap { LargeImageLoader.cachedCGImage(for: $0) }
                 let highResImage = (imageLoader.loadedURL == activeURL ? imageLoader.image : nil)
                     ?? source.flatMap { LargeImageLoader.cachedImage(for: $0) }
@@ -521,7 +521,7 @@ final class LargeImageLoader: ObservableObject {
             return
         }
 
-        guard let source = ThumbnailSource.cached(for: url) else {
+        guard let source = await ThumbnailService.shared.source(for: url) else {
             loadError = "Failed to load image"
             return
         }

@@ -26,7 +26,6 @@ import AppKit
 import ImageIO
 import CryptoKit
 import Foundation
-import SQLite3
 
 /// Capture before decoding so delayed writes stay associated with the file that was read.
 struct ThumbnailSource: Sendable, Equatable {
@@ -57,8 +56,11 @@ struct ThumbnailSource: Sendable, Equatable {
             + "\(modified.tv_sec):\(modified.tv_nsec):\(changed.tv_sec):\(changed.tv_nsec)"
     }
 
-    /// Returns a cached `ThumbnailSource` for `url`, avoiding repeated `stat()` syscalls
-    /// during scrolling across Grid, Filmstrip, and Large View.
+    /// Pure in-memory lookup: NEVER calls `stat()` so it is safe on the MainActor.
+    static func peek(for url: URL) -> ThumbnailSource? {
+        sourceCache.object(forKey: url.path as NSString)?.source
+    }
+
     static func cached(for url: URL) -> ThumbnailSource? {
         let key = url.path as NSString
         if let box = sourceCache.object(forKey: key) {
@@ -67,12 +69,6 @@ struct ThumbnailSource: Sendable, Equatable {
         guard let fresh = ThumbnailSource(url) else { return nil }
         sourceCache.setObject(Box(fresh), forKey: key)
         return fresh
-    }
-
-    static func prewarm(urls: [URL]) {
-        for url in urls {
-            _ = cached(for: url)
-        }
     }
 
     static func invalidate(url: URL) {
@@ -88,8 +84,6 @@ struct ThumbnailSource: Sendable, Equatable {
     }
 }
 
-private let SQLITE_TRANSIENT_THUMB = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-
 actor DiskThumbnailCache {
 
     // MARK: - Singleton
@@ -98,69 +92,36 @@ actor DiskThumbnailCache {
 
     // MARK: - Configuration
 
-    /// Maximum total disk space consumed by the pack database (default 500 MB).
+    /// Maximum total disk space consumed by the cache (default 500 MB).
     nonisolated let maxDiskBytes: Int = 500 * 1024 * 1024
 
     // MARK: - State
 
     private let cacheDirectory: URL
-    private let databaseURL: URL
-    nonisolated(unsafe) private var db: OpaquePointer?
-    nonisolated private let dbLock = NSLock()
+    nonisolated(unsafe) private let hashCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 4000
+        return cache
+    }()
     private var currentDiskBytes: Int = 0
-    private var didSeedBytes = false
+    private var didScanOnLaunch = false
 
     // MARK: - Init
 
     init(directory: URL? = nil) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         cacheDirectory = directory ?? caches.appendingPathComponent("com.ducksort/thumbnails", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        databaseURL = cacheDirectory.appendingPathComponent("thumbnails_pack_v1.sqlite")
-        openDatabase()
-    }
-
-    deinit {
-        dbLock.lock()
-        if let db { sqlite3_close(db) }
-        db = nil
-        dbLock.unlock()
-    }
-
-    nonisolated private func openDatabase() {
-        var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        guard sqlite3_open_v2(databaseURL.path, &handle, flags, nil) == SQLITE_OK, let handle else {
-            if let handle { sqlite3_close(handle) }
-            return
-        }
-        sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", nil, nil, nil)
-        sqlite3_exec(handle, "PRAGMA synchronous=NORMAL;", nil, nil, nil)
-        sqlite3_exec(handle, "PRAGMA temp_store=MEMORY;", nil, nil, nil)
-        // Enable 256 MB memory-mapped reads straight from the OS page cache.
-        sqlite3_exec(handle, "PRAGMA mmap_size=268435456;", nil, nil, nil)
-        let createSQL = """
-        CREATE TABLE IF NOT EXISTS thumbnails (
-            key TEXT PRIMARY KEY,
-            data BLOB NOT NULL,
-            byte_size INTEGER NOT NULL,
-            last_access REAL NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_thumbnails_last_access ON thumbnails (last_access);
-        """
-        sqlite3_exec(handle, createSQL, nil, nil, nil)
-        dbLock.lock()
-        self.db = handle
-        dbLock.unlock()
+        try? FileManager.default.createDirectory(at: cacheDirectory,
+                                                 withIntermediateDirectories: true)
     }
 
     // MARK: - Public API
 
-    /// Reads and pre-decompresses a cached thumbnail directly from the memory-mapped
-    /// SQLite pack cache as a `CGImage` (zero per-file `open`/`stat`/`close` syscalls).
-    nonisolated func cgImage(for source: ThumbnailSource, size: CGSize) -> CGImage? {
-        guard let data = readBlob(forKey: source.key(size: size)) else { return nil }
-        guard let jpeg = CGImageSourceCreateWithData(data as CFData, [
+    /// Reads and pre-decompresses a cached thumbnail directly from disk off the
+    /// main thread (no actor serialization, no lazy main-thread JPEG decompression).
+    nonisolated func image(for source: ThumbnailSource, size: CGSize) -> NSImage? {
+        let fileURL = cacheFileURL(for: source, size: size)
+        guard let jpeg = CGImageSourceCreateWithURL(fileURL as CFURL, [
             kCGImageSourceTypeIdentifierHint: "public.jpeg" as CFString,
             kCGImageSourceShouldCache: false
         ] as CFDictionary),
@@ -169,213 +130,142 @@ actor DiskThumbnailCache {
               ] as CFDictionary) else {
             return nil
         }
-        return cgImage
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
-    /// Reads and pre-decompresses a cached thumbnail directly from the pack cache.
-    nonisolated func image(for source: ThumbnailSource, size: CGSize) -> NSImage? {
-        guard let cg = cgImage(for: source, size: size) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-    }
-
-    /// Writes a thumbnail JPEG blob into the pack cache.
+    /// Writes an NSImage to disk as JPEG. Evicts LRU entries if the budget
+    /// is exceeded. This is fire-and-forget: callers must not `await` on
+    /// the result for correctness — it's best-effort.
     func insert(_ image: NSImage, for source: ThumbnailSource, size: CGSize) {
+        scanDiskIfNeeded()
+        let fileURL = cacheFileURL(for: source, size: size)
         guard let jpeg = jpegData(from: image) else { return }
-        insertJPEGData(jpeg, for: source, size: size)
-    }
-
-    func insertCGImage(_ cgImage: CGImage, for source: ThumbnailSource, size: CGSize) {
-        guard let jpeg = jpegData(from: cgImage) else { return }
-        insertJPEGData(jpeg, for: source, size: size)
-    }
-
-    private func insertJPEGData(_ jpeg: Data, for source: ThumbnailSource, size: CGSize) {
-        seedBytesIfNeeded()
-        let key = source.key(size: size)
         let byteCount = jpeg.count
-        let now = Date().timeIntervalSinceReferenceDate
-        let sql = """
-        INSERT INTO thumbnails (key, data, byte_size, last_access)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET
-            data = excluded.data,
-            byte_size = excluded.byte_size,
-            last_access = excluded.last_access;
-        """
-        var previousBytes = 0
-        dbLock.lock()
-        guard let db else {
-            dbLock.unlock()
-            return
-        }
-        var sizeStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT byte_size FROM thumbnails WHERE key = ?;", -1, &sizeStmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(sizeStmt, 1, key, -1, SQLITE_TRANSIENT_THUMB)
-            if sqlite3_step(sizeStmt) == SQLITE_ROW {
-                previousBytes = Int(sqlite3_column_int64(sizeStmt, 0))
+        let existingSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
+        do {
+            try jpeg.write(to: fileURL, options: .atomic)
+            currentDiskBytes = max(0, currentDiskBytes - existingSize) + byteCount
+            AppLogger.thumbnails.trace("Disk cache write: \(fileURL.lastPathComponent) (\(byteCount / 1024) KB)")
+            if currentDiskBytes > maxDiskBytes {
+                evictLRU()
             }
-            sqlite3_finalize(sizeStmt)
-        }
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT_THUMB)
-            _ = jpeg.withUnsafeBytes { raw in
-                sqlite3_bind_blob(stmt, 2, raw.baseAddress, Int32(raw.count), SQLITE_TRANSIENT_THUMB)
-            }
-            sqlite3_bind_int64(stmt, 3, Int64(byteCount))
-            sqlite3_bind_double(stmt, 4, now)
-            sqlite3_step(stmt)
-            sqlite3_finalize(stmt)
-        }
-        dbLock.unlock()
-
-        currentDiskBytes = max(0, currentDiskBytes - previousBytes) + byteCount
-        if currentDiskBytes > maxDiskBytes {
-            evictLRU()
+        } catch {
+            AppLogger.thumbnails.warning("Disk cache write failed for \(fileURL.lastPathComponent): \(error.localizedDescription)")
         }
     }
 
-    /// Removes all cached entries from the pack cache.
+    /// Removes all cached files from disk and resets the byte counter.
     func evictAll() {
-        dbLock.lock()
-        if let db {
-            sqlite3_exec(db, "DELETE FROM thumbnails;", nil, nil, nil)
-            sqlite3_exec(db, "VACUUM;", nil, nil, nil)
+        let fm = FileManager.default
+        guard let contents = try? fm.contentsOfDirectory(
+            at: cacheDirectory, includingPropertiesForKeys: nil
+        ) else { return }
+        for file in contents {
+            try? fm.removeItem(at: file)
         }
-        dbLock.unlock()
         currentDiskBytes = 0
-        AppLogger.thumbnails.info("Disk thumbnail pack cache cleared")
+        AppLogger.thumbnails.info("Disk cache cleared (\(contents.count) files removed)")
     }
 
-    /// Removes a specific cached entry.
+    /// Removes the cached entry for a specific URL + size, if present.
     func remove(for source: ThumbnailSource, size: CGSize) {
-        let key = source.key(size: size)
-        var removedBytes = 0
-        dbLock.lock()
-        if let db {
-            var sizeStmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "SELECT byte_size FROM thumbnails WHERE key = ?;", -1, &sizeStmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(sizeStmt, 1, key, -1, SQLITE_TRANSIENT_THUMB)
-                if sqlite3_step(sizeStmt) == SQLITE_ROW {
-                    removedBytes = Int(sqlite3_column_int64(sizeStmt, 0))
-                }
-                sqlite3_finalize(sizeStmt)
-            }
-            var delStmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "DELETE FROM thumbnails WHERE key = ?;", -1, &delStmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(delStmt, 1, key, -1, SQLITE_TRANSIENT_THUMB)
-                sqlite3_step(delStmt)
-                sqlite3_finalize(delStmt)
-            }
+        let fileURL = cacheFileURL(for: source, size: size)
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+           let size = attrs[.size] as? Int {
+            currentDiskBytes = max(0, currentDiskBytes - size)
         }
-        dbLock.unlock()
-        currentDiskBytes = max(0, currentDiskBytes - removedBytes)
+        try? FileManager.default.removeItem(at: fileURL)
     }
 
     // MARK: - Private helpers
 
-    nonisolated private func readBlob(forKey key: String) -> Data? {
-        dbLock.lock()
-        defer { dbLock.unlock() }
-        guard let db else { return nil }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT data FROM thumbnails WHERE key = ?;", -1, &stmt, nil) == SQLITE_OK else {
-            return nil
+    /// Derives a stable filename from the source version + requested size
+    /// using SHA-256 so the name is always safe for the filesystem.
+    nonisolated private func cacheFileURL(for source: ThumbnailSource, size: CGSize) -> URL {
+        let key = source.key(size: size)
+        let nsKey = key as NSString
+        if let cachedHash = hashCache.object(forKey: nsKey) as String? {
+            return cacheDirectory.appendingPathComponent("\(cachedHash).jpg")
         }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT_THUMB)
-        guard sqlite3_step(stmt) == SQLITE_ROW,
-              let bytes = sqlite3_column_blob(stmt, 0) else {
-            return nil
-        }
-        let length = Int(sqlite3_column_bytes(stmt, 0))
-        guard length > 0 else { return nil }
-        return Data(bytes: bytes, count: length)
+        let hash = SHA256.hash(data: Data(key.utf8))
+            .compactMap { String(format: "%02x", $0) }
+            .joined()
+        hashCache.setObject(hash as NSString, forKey: nsKey)
+        return cacheDirectory.appendingPathComponent("\(hash).jpg")
     }
 
-    nonisolated private func jpegData(from cgImage: CGImage) -> Data? {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(
-            data as CFMutableData,
-            "public.jpeg" as CFString,
-            1,
-            nil
-        ) else { return nil }
-        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.85]
-        CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
-        return CGImageDestinationFinalize(destination) ? (data as Data) : nil
-    }
-
-    /// Encode an NSImage to JPEG at quality 0.85 directly via ImageIO.
+    /// Encode an NSImage to JPEG at quality 0.85 directly via ImageIO (avoiding TIFF round-trip).
     nonisolated private func jpegData(from image: NSImage) -> Data? {
         if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            return jpegData(from: cgImage)
+            let data = NSMutableData()
+            if let destination = CGImageDestinationCreateWithData(
+                data as CFMutableData,
+                "public.jpeg" as CFString,
+                1,
+                nil
+            ) {
+                let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.85]
+                CGImageDestinationAddImage(destination, cgImage, options as CFDictionary)
+                if CGImageDestinationFinalize(destination) {
+                    return data as Data
+                }
+            }
         }
         guard let tiffData = image.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiffData) else { return nil }
-        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+        return bitmap.representation(
+            using: .jpeg,
+            properties: [.compressionFactor: 0.85]
+        )
     }
 
-    private func seedBytesIfNeeded() {
-        guard !didSeedBytes else { return }
-        didSeedBytes = true
+    /// Scan the cache directory once on first access to seed `currentDiskBytes`.
+    private func scanDiskIfNeeded() {
+        guard !didScanOnLaunch else { return }
+        didScanOnLaunch = true
+        let fm = FileManager.default
+        guard let contents = try? fm.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: [.fileSizeKey]
+        ) else { return }
         var total = 0
-        dbLock.lock()
-        if let db {
-            var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "SELECT COALESCE(SUM(byte_size), 0) FROM thumbnails;", -1, &stmt, nil) == SQLITE_OK {
-                if sqlite3_step(stmt) == SQLITE_ROW {
-                    total = Int(sqlite3_column_int64(stmt, 0))
-                }
-                sqlite3_finalize(stmt)
-            }
+        for file in contents {
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            total += size
         }
-        dbLock.unlock()
         currentDiskBytes = total
-        AppLogger.thumbnails.info("Disk thumbnail pack cache: \(total / (1024 * 1024)) MB on launch")
+        AppLogger.thumbnails.info("Disk cache: \(contents.count) files, \(total / (1024 * 1024)) MB on launch")
     }
 
+    /// Evict the oldest (by modification date) cache files until we are
+    /// within 80% of the budget, leaving headroom before the next eviction.
     private func evictLRU() {
-        let target = Int(Double(maxDiskBytes) * 0.80)
-        guard currentDiskBytes > target else { return }
-        var bytesToRemove = currentDiskBytes - target
-        var deletedKeys: [String] = []
-        var removedBytes = 0
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let contents = try? fm.contentsOfDirectory(
+            at: cacheDirectory,
+            includingPropertiesForKeys: keys
+        ) else { return }
 
-        dbLock.lock()
-        guard let db else {
-            dbLock.unlock()
-            return
+        // Sort oldest-first by modification date.
+        let sorted = contents.compactMap { url -> (URL, Date, Int)? in
+            guard let attrs = try? url.resourceValues(forKeys: Set(keys)),
+                  let date = attrs.contentModificationDate,
+                  let size = attrs.fileSize else { return nil }
+            return (url, date, size)
+        }.sorted { $0.1 < $1.1 }
+
+        let target = Int(Double(maxDiskBytes) * 0.80)
+        var evicted = 0
+        for (url, _, size) in sorted {
+            guard currentDiskBytes > target else { break }
+            try? fm.removeItem(at: url)
+            currentDiskBytes = max(0, currentDiskBytes - size)
+            evicted += 1
         }
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT key, byte_size FROM thumbnails ORDER BY last_access ASC;", -1, &stmt, nil) == SQLITE_OK {
-            while sqlite3_step(stmt) == SQLITE_ROW && bytesToRemove > 0 {
-                if let cStr = sqlite3_column_text(stmt, 0) {
-                    deletedKeys.append(String(cString: cStr))
-                    let sz = Int(sqlite3_column_int64(stmt, 1))
-                    bytesToRemove -= sz
-                    removedBytes += sz
-                }
-            }
-            sqlite3_finalize(stmt)
-        }
-        if !deletedKeys.isEmpty {
-            sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-            var delStmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "DELETE FROM thumbnails WHERE key = ?;", -1, &delStmt, nil) == SQLITE_OK {
-                for key in deletedKeys {
-                    sqlite3_reset(delStmt)
-                    sqlite3_bind_text(delStmt, 1, key, -1, SQLITE_TRANSIENT_THUMB)
-                    sqlite3_step(delStmt)
-                }
-                sqlite3_finalize(delStmt)
-            }
-            sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-        }
-        dbLock.unlock()
-        currentDiskBytes = max(0, currentDiskBytes - removedBytes)
-        if !deletedKeys.isEmpty {
-            AppLogger.thumbnails.info("Disk thumbnail pack LRU eviction: removed \(deletedKeys.count) entries, now \(self.currentDiskBytes / (1024 * 1024)) MB")
+        if evicted > 0 {
+            let mb = self.currentDiskBytes / (1024 * 1024)
+            AppLogger.thumbnails.info("Disk cache LRU eviction: removed \(evicted) files, now \(mb) MB")
         }
     }
 }

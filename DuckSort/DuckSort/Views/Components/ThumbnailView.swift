@@ -87,8 +87,8 @@ struct ThumbnailView: View {
                 }
             }
             let resolvedSource: ThumbnailSource?
-            if let cached = ThumbnailSource.cached(for: url) {
-                resolvedSource = cached
+            if let peeked = ThumbnailSource.peek(for: url) {
+                resolvedSource = peeked
             } else {
                 resolvedSource = await ThumbnailService.shared.source(for: url)
             }
