@@ -1105,6 +1105,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                     matchedKeys.insert(key)
                     if existing.mediaFiles == scanned.mediaFiles
                         && existing.editPath == scanned.editPath
+                        && existing.fxEditPath == scanned.fxEditPath
                         && existing.sidecarConflicts == scanned.sidecarConflicts {
                         updatedSets.append(existing)
                     } else {
@@ -1113,6 +1114,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                             baseName: scanned.baseName,
                             mediaFiles: scanned.mediaFiles,
                             editPath: scanned.editPath,
+                            fxEditPath: scanned.fxEditPath,
                             totalFileSize: scanned.totalFileSize,
                             modificationDate: scanned.modificationDate
                         )

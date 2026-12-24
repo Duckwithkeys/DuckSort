@@ -32,10 +32,11 @@ enum FileExtension: String, CaseIterable, Sendable {
     case jpeg        = "jpg"
     case jpegExtended = "jpeg"
     
-    case photoEdit   = "photo-edit"
-    case duckDevelop = "duckdevelop"
+    case photoEdit     = "photo-edit"
+    case duckDevelop   = "duckdevelop"
+    case duckDevelopFX = "duckdevelop-fx"
 
-    static let editSidecarExtensions: Set<FileExtension> = [.photoEdit, .duckDevelop]
+    static let editSidecarExtensions: Set<FileExtension> = [.photoEdit, .duckDevelop, .duckDevelopFX]
 
     static let imageExtensions: Set<FileExtension> = [
         .rawFuji, .rawGeneric, .rawSony, .rawCanon2, .rawCanon3, .rawNikon, .rawAdobe, .rawOlympus, .rawPanasonic, .rawPentax,
@@ -134,6 +135,7 @@ struct FileScanner: Sendable {
 
             var mediaURLsByBaseName: [String: [URL]] = [:]
             var sidecars: [String: URL] = [:]
+            var fxSidecars: [String: URL] = [:]
             var fileSizesByGroup: [String: Int64] = [:]
             var modDatesByGroup: [String: Date] = [:]
             var ignoredFileCount = 0
@@ -179,7 +181,11 @@ struct FileScanner: Sendable {
                 } else if FileExtension.editSidecarExtensions.contains(extensionKind),
                           (values.isRegularFile == true || values.isDirectory == true || values.isPackage == true),
                           !baseName.isEmpty {
-                    sidecars[groupingKey] = standardizedURL
+                    if extensionKind == .duckDevelopFX {
+                        fxSidecars[groupingKey] = standardizedURL
+                    } else {
+                        sidecars[groupingKey] = standardizedURL
+                    }
                     if let size = values.fileSize {
                         fileSizesByGroup[groupingKey, default: 0] += Int64(size)
                     }
@@ -195,6 +201,7 @@ struct FileScanner: Sendable {
             let photoSets = Self.assemble(
                 media: mediaURLsByBaseName,
                 sidecars: sidecars,
+                fxSidecars: fxSidecars,
                 xmpPaths: xmpPaths,
                 fileSizes: fileSizesByGroup,
                 modDates: modDatesByGroup
@@ -293,6 +300,7 @@ struct FileScanner: Sendable {
     private static func assemble(
         media: [String: [URL]],
         sidecars: [String: URL],
+        fxSidecars: [String: URL] = [:],
         xmpPaths: Set<String>? = nil,
         fileSizes: [String: Int64] = [:],
         modDates: [String: Date] = [:]
@@ -306,6 +314,7 @@ struct FileScanner: Sendable {
                 baseName: displayBaseName(for: groupingKey),
                 mediaFiles: mediaURLs,
                 editPath: sidecars[groupingKey],
+                fxEditPath: fxSidecars[groupingKey],
                 totalFileSize: fileSizes[groupingKey],
                 modificationDate: modDates[groupingKey]
             )

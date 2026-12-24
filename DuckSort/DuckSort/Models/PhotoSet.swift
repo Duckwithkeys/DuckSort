@@ -28,8 +28,11 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     /// RAW/HEIF/JPEG source files for this photo set.
     var mediaFiles: [URL]
 
-    /// Photomator `.photo-edit` sidecar bundle, if present.
+    /// Photomator `.photo-edit` or DuckDevelop `.duckdevelop` sidecar, if present.
     var editPath: URL?
+
+    /// DuckDevelop `.duckdevelop-fx` companion sidecar (LUT / AI FX), if present.
+    var fxEditPath: URL? = nil
 
     var sidecarConflicts: [URL] = []
 
@@ -49,22 +52,26 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     let preferredPreviewURL: URL?
     let mediaFormats: PhotoSetMediaFormats
     let formatLabel: String
-    /// All files that would be transferred (media + live edit sidecar).
+    /// All files that would be transferred (media + live edit sidecars).
     var allFiles: [URL] {
         var all = mediaFiles
         if let editPath { all.append(editPath) }
+        if let fxEditPath { all.append(fxEditPath) }
         return all
     }
     /// Structured breakdown of every file the set owns, tagged with the
     /// role it plays. Used by the large image viewer's metadata sidebar.
     var fileBreakdown: [FileBreakdownEntry] {
         var entries: [FileBreakdownEntry] = []
-        entries.reserveCapacity(mediaFiles.count + (editPath == nil ? 0 : 1))
+        entries.reserveCapacity(mediaFiles.count + (editPath == nil ? 0 : 1) + (fxEditPath == nil ? 0 : 1))
         for url in mediaFiles {
             entries.append(FileBreakdownEntry(url: url, role: Self.role(for: url)))
         }
         if let editPath {
             entries.append(FileBreakdownEntry(url: editPath, role: .edit))
+        }
+        if let fxEditPath {
+            entries.append(FileBreakdownEntry(url: fxEditPath, role: .edit))
         }
         return entries
     }
@@ -75,8 +82,8 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     // MARK: - Computed properties
 
-    /// Whether Photomator has produced an edit sidecar for this photo.
-    var hasEdit: Bool { editPath != nil }
+    /// Whether Photomator or DuckDevelop has produced an edit sidecar for this photo.
+    var hasEdit: Bool { editPath != nil || fxEditPath != nil }
 
     private static func role(for url: URL) -> FileBreakdownEntry.Role {
         switch url.pathExtension.lowercased() {
@@ -107,6 +114,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         baseName: String,
         mediaFiles: [URL],
         editPath: URL?,
+        fxEditPath: URL? = nil,
         totalFileSize: Int64? = nil,
         modificationDate: Date? = nil
     ) {
@@ -115,6 +123,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         let sortedFiles = mediaFiles.sorted { Self.previewRank(for: $0) < Self.previewRank(for: $1) }
         self.mediaFiles = sortedFiles
         self.editPath = editPath
+        self.fxEditPath = fxEditPath
         self.totalFileSize = totalFileSize
         self.modificationDate = modificationDate
 
@@ -159,6 +168,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     nonisolated static func == (lhs: PhotoSet, rhs: PhotoSet) -> Bool {
         lhs.id == rhs.id &&
         lhs.editPath == rhs.editPath &&
+        lhs.fxEditPath == rhs.fxEditPath &&
         lhs.sidecarConflicts == rhs.sidecarConflicts &&
         lhs.isSelected == rhs.isSelected &&
         lhs.rating == rhs.rating &&
@@ -168,6 +178,7 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
     nonisolated func hash(into hasher: inout Hasher) {
         hasher.combine(id)
         hasher.combine(editPath)
+        hasher.combine(fxEditPath)
         hasher.combine(sidecarConflicts)
         hasher.combine(isSelected)
         hasher.combine(rating)
