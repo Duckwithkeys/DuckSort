@@ -340,6 +340,7 @@ struct ContentView: View {
                     Divider()
                     Menu("Export Flagged via DuckDevelop") {
                         Button("JPEG (92%)") { viewModel.exportFlaggedViaDuckDevelop(format: "JPEG") }
+                        Button("HEIF (.heic, 92%)") { viewModel.exportFlaggedViaDuckDevelop(format: "HEIF (.heic)") }
                         Button("TIFF (16-bit)") { viewModel.exportFlaggedViaDuckDevelop(format: "TIFF (16-bit)") }
                         Button("JPEG XL") { viewModel.exportFlaggedViaDuckDevelop(format: "JPEG XL") }
                     }

@@ -267,11 +267,12 @@ private struct RuleEditorDetail: View {
                         }
                     )) {
                         Text("JPEG (.jpg)").tag("jpg")
+                        Text("HEIF (.heic)").tag("heic")
                         Text("TIFF 16-bit (.tif)").tag("tif")
                         Text("JPEG XL (.jxl)").tag("jxl")
                     }
 
-                    if rule.developedFormat == "jpg" || rule.developedFormat == "jxl" {
+                    if rule.developedFormat == "jpg" || rule.developedFormat == "heic" || rule.developedFormat == "jxl" {
                         HStack {
                             Text("Quality")
                             Slider(value: Binding(

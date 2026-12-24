@@ -43,4 +43,26 @@ struct DevelopedCompanionRuleTests {
         #expect(decoded.developedQuality == 92)
         #expect(decoded.embedXMPInDeveloped == true)
     }
+
+    @Test("HEIC companion format produces .heic filenames and round-trips through JSON")
+    func heicCompanionFormatFilenameAndCodable() throws {
+        let filename = ExportPathRouter.developedFilename(
+            baseName: "DSCF0142",
+            fileSuffix: "_edited",
+            format: "heic"
+        )
+        #expect(filename == "DSCF0142_edited.heic")
+
+        let rule = ExportPathRule(
+            name: "HEIC Export",
+            components: [],
+            exportDevelopedCompanion: true,
+            developedFormat: "heic",
+            developedQuality: 88
+        )
+        let encoded = try JSONEncoder().encode(rule)
+        let decoded = try JSONDecoder().decode(ExportPathRule.self, from: encoded)
+        #expect(decoded.developedFormat == "heic")
+        #expect(decoded.developedQuality == 88)
+    }
 }

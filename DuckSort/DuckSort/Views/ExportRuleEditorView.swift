@@ -252,12 +252,13 @@ struct ExportRuleEditorView: View {
                             }
                         )) {
                             Text("JPEG").tag("jpg")
+                            Text("HEIF (.heic)").tag("heic")
                             Text("TIFF (16-bit)").tag("tif")
                             Text("JPEG XL").tag("jxl")
                         }
                         .frame(width: 160)
 
-                        if rule.developedFormat == "jpg" || rule.developedFormat == "jxl" {
+                        if rule.developedFormat == "jpg" || rule.developedFormat == "heic" || rule.developedFormat == "jxl" {
                             HStack(spacing: 4) {
                                 Text("Quality: \(rule.developedQuality)%")
                                     .font(.caption.monospacedDigit())
