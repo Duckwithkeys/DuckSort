@@ -89,10 +89,13 @@ final class FloatingWindowManager: ObservableObject {
     private var logConsoleController: NSWindowController?
     static let peopleWindowID = NSUserInterfaceItemIdentifier("DuckSort.People")
     static let similarFacesWindowID = NSUserInterfaceItemIdentifier("DuckSort.SimilarFaces")
+    static let personFacesReviewWindowID = NSUserInterfaceItemIdentifier("DuckSort.PersonFacesReview")
     private var peopleWindows: [ObjectIdentifier: NSWindowController] = [:]
     private var peopleWindowOwners: [ObjectIdentifier: WeakLibraryBox] = [:]
     private var similarFacesWindows: [ObjectIdentifier: NSWindowController] = [:]
     private var similarFacesWindowOwners: [ObjectIdentifier: WeakLibraryBox] = [:]
+    private var personFacesReviewWindows: [String: NSWindowController] = [:]
+    private var personFacesReviewOwners: [String: WeakLibraryBox] = [:]
     private var activeViewModelStateCancellable: AnyCancellable?
 
     private init() {
@@ -348,6 +351,41 @@ final class FloatingWindowManager: ObservableObject {
         NSApp.activate()
     }
 
+    func showPersonFacesReview(viewModel: PhotoLibraryViewModel, person: String) {
+        activeViewModel = viewModel
+        let key = "\(ObjectIdentifier(viewModel).hashValue)::\(person)"
+        if let existing = personFacesReviewWindows[key] {
+            if existing.window?.isMiniaturized == true {
+                existing.window?.deminiaturize(nil)
+            }
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            return
+        }
+        let content = PersonFacesReviewWindowRoot(library: viewModel, person: person)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: content))
+        window.identifier = Self.personFacesReviewWindowID
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.titleVisibility = .visible
+        window.title = "Review Faces — \(person)"
+        window.minSize = NSSize(width: 520, height: 380)
+        window.setContentSize(NSSize(width: 920, height: 680))
+        window.backgroundColor = .windowBackgroundColor
+        window.center()
+        let delegate = PanelDelegate { [weak self] in
+            self?.personFacesReviewWindows[key] = nil
+            self?.personFacesReviewOwners[key] = nil
+        }
+        window.delegate = delegate
+        window.setAssociatedDelegate(delegate)
+        let controller = NSWindowController(window: window)
+        personFacesReviewWindows[key] = controller
+        personFacesReviewOwners[key] = WeakLibraryBox(viewModel)
+        controller.showWindow(nil)
+        NSApp.activate()
+    }
+
     func showLogConsole() {
         if let controller = logConsoleController {
             controller.showWindow(nil)
@@ -385,6 +423,7 @@ final class FloatingWindowManager: ObservableObject {
     }
 
     func closeAll() {
+        for controller in Array(personFacesReviewWindows.values) { controller.close() }
         for controller in Array(similarFacesWindows.values) { controller.close() }
         for controller in Array(peopleWindows.values) { controller.close() }
         settingsController?.close()

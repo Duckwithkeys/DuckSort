@@ -65,6 +65,7 @@ struct TransferSummary: Sendable {
     let sidecarFailures: Int
     let cleanupFailures: [URL]
     var firstSidecarFailureReason: String? = nil
+    var undoRecord: TransferUndoRecord? = nil
 }
 
 actor FileTransferService {
@@ -181,20 +182,50 @@ actor FileTransferService {
         // reading them (so RAW+JPEG siblings don't race), and never if any
         // sidecar write failed.
         var cleanupFailures: [URL] = []
+        var undoRecord: TransferUndoRecord? = nil
         if plan.operation == .move {
             let moved = Set(movedSources)
             let failed = Set(jobs.filter { sidecarFailedSources.contains($0.sourceURL.standardizedFileURL) }
                 .compactMap { $0.file.sourceSidecar })
             let orphans = Set(jobs.filter { moved.contains($0.sourceURL) && $0.file.writesSidecar }
                 .compactMap { $0.file.sourceSidecar })
+            var removedOrphans = Set<URL>()
             for orphan in orphans.subtracting(failed) {
                 do {
                     try fm.removeItem(at: orphan)
+                    removedOrphans.insert(orphan.standardizedFileURL)
                 } catch CocoaError.fileNoSuchFile {
                     continue
                 } catch {
                     cleanupFailures.append(orphan)
                 }
+            }
+
+            var movedEntries: [MovedFileEntry] = []
+            var generatedSidecars: [URL] = []
+            for job in jobs {
+                let src = job.sourceURL.standardizedFileURL
+                let dst = job.file.destination.standardizedFileURL
+                if src != dst, fm.fileExists(atPath: dst.path), !fm.fileExists(atPath: src.path) {
+                    movedEntries.append(MovedFileEntry(originalURL: src, destinationURL: dst))
+                }
+                if job.file.writesSidecar, !sidecarFailedSources.contains(src) {
+                    let dstSidecar = XMPTaggingService.exportSidecarURL(for: dst, usesFullFilename: job.file.usesFullFilename).standardizedFileURL
+                    if let srcSidecar = job.file.sourceSidecar?.standardizedFileURL,
+                       removedOrphans.contains(srcSidecar) {
+                        movedEntries.append(MovedFileEntry(originalURL: srcSidecar, destinationURL: dstSidecar))
+                    } else if fm.fileExists(atPath: dstSidecar.path) {
+                        generatedSidecars.append(dstSidecar)
+                    }
+                }
+            }
+            if !movedEntries.isEmpty {
+                undoRecord = TransferUndoRecord(
+                    operationDescription: "Move to \(plan.destinationDirectory.lastPathComponent)",
+                    destinationRoot: plan.destinationDirectory,
+                    movedFiles: movedEntries,
+                    generatedSidecars: generatedSidecars
+                )
             }
         }
 
@@ -204,7 +235,8 @@ actor FileTransferService {
             destinationDirectory: plan.destinationDirectory,
             sidecarFailures: sidecarFailures,
             cleanupFailures: cleanupFailures,
-            firstSidecarFailureReason: firstSidecarFailureReason
+            firstSidecarFailureReason: firstSidecarFailureReason,
+            undoRecord: undoRecord
         )
     }
 

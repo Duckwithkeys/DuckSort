@@ -808,12 +808,136 @@ final class PeopleReview: ObservableObject {
         return "No matching names found."
     }
 
+    func seedFacesForTesting(_ map: [UUID: [ReviewFace]]) {
+        faces = map
+    }
+
     func ignore(_ face: ReviewFace) {
         guard detach(face) else { return }
         confirmed[face.id] = nil
         references[face.id] = nil
         ignored.insert(face.id)
         saveReview(of: face)
+    }
+
+    struct UnassignRecord: Identifiable, Sendable {
+        let id = UUID()
+        let person: String
+        let faces: [ReviewFace]
+        let markedIgnored: Bool
+        let previousRejected: [UUID: Set<UUID>]?
+    }
+
+    /// Returns every confirmed `(photo, face)` pair currently assigned to `person`,
+    /// preserving the order of `photos`.
+    func confirmedFaces(for person: String, in photos: [PhotoSet]) -> [(photo: PhotoSet, face: ReviewFace)] {
+        var result: [(photo: PhotoSet, face: ReviewFace)] = []
+        for photo in photos {
+            guard let detected = faces[photo.id] else { continue }
+            for face in detected where confirmed[face.id] == person {
+                result.append((photo, face))
+            }
+        }
+        return result
+    }
+
+    /// Removes a single misclassified face from its assigned person's confirmed
+    /// faces and embeddings (never touching XMP sidecars), recording pairwise
+    /// rejections against remaining references of that person so it isn't
+    /// immediately re-suggested to them.
+    @discardableResult
+    func unassign(_ face: ReviewFace, rejectingPerson: Bool = true) -> UnassignRecord? {
+        guard let person = confirmed[face.id] else { return nil }
+        return unassignFaces([face.id], from: person, ignoring: false, rejectingPerson: rejectingPerson)
+    }
+
+    /// Batched removal of one or more misclassified faces from `person`'s
+    /// confirmed faces and embeddings (1 disk write, 0 XMP sidecar changes).
+    @discardableResult
+    func unassignFaces(
+        _ ids: Set<UUID>,
+        from person: String,
+        ignoring: Bool = false,
+        rejectingPerson: Bool = true
+    ) -> UnassignRecord? {
+        guard !ids.isEmpty else { return nil }
+        var targetFaces: [ReviewFace] = []
+        targetFaces.reserveCapacity(ids.count)
+        for detected in faces.values {
+            for face in detected where ids.contains(face.id) && confirmed[face.id] == person {
+                targetFaces.append(face)
+            }
+        }
+        guard !targetFaces.isEmpty else { return nil }
+
+        let targetIDs = Set(targetFaces.map(\.id))
+        let previousRejected = roster.rejected
+
+        var nextConfirmed = confirmed
+        var nextReferences = references
+        var nextIgnored = ignored
+        for face in targetFaces {
+            nextConfirmed[face.id] = nil
+            nextReferences[face.id] = nil
+            if ignoring {
+                nextIgnored.insert(face.id)
+            } else {
+                nextIgnored.remove(face.id)
+            }
+        }
+
+        if rejectingPerson {
+            let remainingRefIDs = nextReferences.compactMap { id, ref in
+                ref.name == person ? id : nil
+            }
+            if !remainingRefIDs.isEmpty {
+                var rejected = roster.rejected ?? [:]
+                for faceID in targetIDs {
+                    rejected[faceID, default: []].formUnion(remainingRefIDs)
+                }
+                roster.rejected = rejected
+                _ = saveGroups()
+            }
+        }
+
+        confirmed = nextConfirmed
+        references = nextReferences
+        ignored = nextIgnored
+        saveReviews(of: targetFaces)
+
+        return UnassignRecord(
+            person: person,
+            faces: targetFaces,
+            markedIgnored: ignoring,
+            previousRejected: previousRejected
+        )
+    }
+
+    /// Reverts a previous `unassign` / `unassignFaces` operation in a single
+    /// batched persistence pass, restoring confirmed names and embeddings.
+    func undoUnassign(_ record: UnassignRecord) {
+        guard !record.faces.isEmpty else { return }
+        var nextConfirmed = confirmed
+        var nextReferences = references
+        var nextIgnored = ignored
+
+        for face in record.faces {
+            nextConfirmed[face.id] = record.person
+            nextReferences[face.id] = FaceReference(name: record.person, embedding: face.embedding)
+            if record.markedIgnored {
+                nextIgnored.remove(face.id)
+            }
+        }
+
+        if roster.rejected != record.previousRejected {
+            roster.rejected = record.previousRejected
+            _ = saveGroups()
+        }
+
+        confirmed = nextConfirmed
+        references = nextReferences
+        ignored = nextIgnored
+        saveReviews(of: record.faces)
     }
 
     func confirm(_ name: String, for face: ReviewFace) {

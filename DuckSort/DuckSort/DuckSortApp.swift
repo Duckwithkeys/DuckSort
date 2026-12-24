@@ -84,6 +84,21 @@ struct DuckSortApp: App {
                 .disabled(!windowManager.isReady)
             }
 
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Copy Tags") {
+                    FloatingWindowManager.shared.activeViewModel?.copyTags()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(!windowManager.isReady)
+
+                Button("Paste Tags") {
+                    FloatingWindowManager.shared.activeViewModel?.pasteTags()
+                }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                .disabled(!windowManager.isReady || (FloatingWindowManager.shared.activeViewModel?.copiedTagIDs.isEmpty ?? true))
+            }
+
             CommandGroup(after: .sidebar) {
                 Toggle("Show Advanced EXIF", isOn: Binding(
                     get: { preferences.showAdvancedEXIF },

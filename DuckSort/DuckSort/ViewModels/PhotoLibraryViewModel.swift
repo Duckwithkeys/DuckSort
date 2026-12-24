@@ -74,12 +74,70 @@ final class PhotoLibraryViewModel: ObservableObject {
         photoSetIndex = Dictionary(uniqueKeysWithValues: photoSets.enumerated().map { ($1.id, $0) })
     }
     @Published private(set) var photoMetadata: [UUID: MetadataSnapshot] = [:]
+    @Published private(set) var availableCameraModels: [String] = []
+    @Published private(set) var availableLensModels: [String] = []
+    @Published private(set) var availableFocalLengths: [Int] = []
     @Published private(set) var exifLoadProgress: (completed: Int, total: Int)? = nil
     private var lastFolderIndexKey: (count: Int, sources: [URL], firstID: UUID?, lastID: UUID?) = (-1, [], nil, nil)
+
+    enum FocalLengthFilter: Hashable, Sendable {
+        case all
+        case wide        // < 35mm
+        case standard    // 35–70mm
+        case telephoto   // > 70mm
+        case exact(Int)
+
+        var displayLabel: String {
+            switch self {
+            case .all: return "All Focal Lengths"
+            case .wide: return "Wide (< 35mm)"
+            case .standard: return "Standard (35–70mm)"
+            case .telephoto: return "Telephoto (> 70mm)"
+            case .exact(let mm): return "\(mm)mm"
+            }
+        }
+    }
+
+    nonisolated static func normalizedEXIFLabel(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0")))
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    nonisolated static func effectiveFocalLengthMM(for snapshot: MetadataSnapshot) -> Int? {
+        guard let raw = snapshot.focalLength ?? snapshot.focalLengthIn35mm, raw.isFinite, raw > 0 else {
+            return nil
+        }
+        return Int(raw.rounded())
+    }
+
+    func rebuildEXIFFilterFacets() {
+        var cameras = Set<String>()
+        var lenses = Set<String>()
+        var focals = Set<Int>()
+        for snapshot in photoMetadata.values {
+            if let cam = Self.normalizedEXIFLabel(snapshot.cameraModel) {
+                cameras.insert(cam)
+            }
+            if let lens = Self.normalizedEXIFLabel(snapshot.lensModel) {
+                lenses.insert(lens)
+            }
+            if let mm = Self.effectiveFocalLengthMM(for: snapshot) {
+                focals.insert(mm)
+            }
+        }
+        let sortedCameras = cameras.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let sortedLenses = lenses.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let sortedFocals = focals.sorted()
+        if availableCameraModels != sortedCameras { availableCameraModels = sortedCameras }
+        if availableLensModels != sortedLenses { availableLensModels = sortedLenses }
+        if availableFocalLengths != sortedFocals { availableFocalLengths = sortedFocals }
+    }
 
     func setPhotoMetadata(for id: UUID, metadata: MetadataSnapshot) {
         photoMetadata[id] = metadata
         photoDateCache.removeValue(forKey: id)
+        rebuildEXIFFilterFacets()
         setNeedsDerivedUpdate()
     }
     @Published private(set) var photoCaptions: [UUID: String] = [:]
@@ -309,6 +367,24 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var filterEndDate: Date = Date() {
         didSet { setNeedsDerivedUpdate() }
     }
+    @Published var filterCameraActive: Bool = false {
+        didSet { setNeedsDerivedUpdate() }
+    }
+    @Published var filterCameraModel: String = "" {
+        didSet { setNeedsDerivedUpdate() }
+    }
+    @Published var filterLensActive: Bool = false {
+        didSet { setNeedsDerivedUpdate() }
+    }
+    @Published var filterLensModel: String = "" {
+        didSet { setNeedsDerivedUpdate() }
+    }
+    @Published var filterFocalLengthActive: Bool = false {
+        didSet { setNeedsDerivedUpdate() }
+    }
+    @Published var filterFocalLength: FocalLengthFilter = .all {
+        didSet { setNeedsDerivedUpdate() }
+    }
     @Published private(set) var isScanning = false
     @Published private(set) var isTransferring = false
     @Published private(set) var operationProgress: FileOperationProgress?
@@ -357,6 +433,9 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     // MARK: - Culling Undo/Redo State
     @Published private var undoManager = CullingUndoManager()
+    @Published private(set) var lastUndoableMove: TransferUndoRecord? = nil
+    private var transferUndoJournal = TransferUndoJournal(maxDepth: 5)
+    private let transferUndoService = TransferUndoService()
     private var pendingTagStoreRefresh = false
 
     @Published var cachedSubfolders: [URL: [URL]] = [:]
@@ -432,6 +511,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     // MARK: - Memory pressure
 
     private var memoryPressureSource: DispatchSourceMemoryPressure?
+    private var folderWatcher: FolderWatcher?
+    private var incrementalSyncTask: Task<Void, Never>?
     
     // MARK: - Init
     
@@ -490,6 +571,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                     if self.speedCullingEnabled != UserPreferences.shared.speedCullingEnabled {
                         self.speedCullingEnabled = UserPreferences.shared.speedCullingEnabled
                     }
+                    self.syncFolderWatcherState()
                     self.updateDerivedState()
                 }
             }
@@ -823,10 +905,14 @@ final class PhotoLibraryViewModel: ObservableObject {
         sourceDirectories = urls
         photoSets = []
         photoMetadata = [:]
+        availableCameraModels = []
+        availableLensModels = []
+        availableFocalLengths = []
         photoCaptions = [:]
         failedSources = []
         errorMessage = nil
         isScanning = true
+        syncFolderWatcherState()
         
         let looseFiles = self.looseFiles
 
@@ -884,6 +970,212 @@ final class PhotoLibraryViewModel: ObservableObject {
             
             self.loadMetadataAndTags(for: photoSets)
             self.isScanning = false
+        }
+    }
+
+    // MARK: - Live Folder Watcher
+
+    func syncFolderWatcherState() {
+        let isRunningTests = NSClassFromString("XCTestCase") != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        guard !isRunningTests else { return }
+
+        guard UserPreferences.shared.liveFolderWatchingEnabled, !sourceDirectories.isEmpty else {
+            folderWatcher?.stop()
+            return
+        }
+
+        if folderWatcher == nil {
+            folderWatcher = FolderWatcher { [weak self] batch in
+                Task { @MainActor [weak self] in
+                    self?.applyFolderWatchBatch(batch)
+                }
+            }
+        }
+        folderWatcher?.updateWatchedDirectories(sourceDirectories)
+    }
+
+    /// Incrementally merges filesystem additions, removals, and sidecar updates
+    /// reported by `FolderWatcher` without rescanning untouched folders.
+    func applyFolderWatchBatch(_ batch: FolderWatchBatch) {
+        guard !isScanning, !isTransferring, !sourceDirectories.isEmpty else { return }
+
+        let fm = FileManager.default
+        let validRoots = sourceDirectories.filter { fm.isDirectory(atPath: $0.path) }
+        if validRoots.count != sourceDirectories.count {
+            let removedCount = sourceDirectories.count - validRoots.count
+            sourceDirectories = validRoots
+            persistSources()
+            scanSourceDirectories(validRoots)
+            statusMessage = removedCount == 1
+                ? "A watched source folder was removed or unmounted."
+                : "\(removedCount) watched source folders were removed or unmounted."
+            return
+        }
+
+        if batch.requiresFullRescan {
+            scanSourceDirectories(validRoots)
+            return
+        }
+
+        // Keep only changed directories that fall under one of our watched roots.
+        let relevantDirs: [URL] = batch.changedDirectories.filter { dir in
+            let dirPath = dir.standardizedFileURL.path
+            return validRoots.contains { root in
+                let rootPath = root.standardizedFileURL.path
+                return dirPath == rootPath || dirPath.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
+            }
+        }
+        guard !relevantDirs.isEmpty else { return }
+
+        // Prune redundant child directories if an ancestor is also in the batch
+        // (since FileScanner.scanDirectory walks subdirectories recursively).
+        let sortedDirs = relevantDirs.sorted { $0.path.count < $1.path.count }
+        var minimalDirs: [URL] = []
+        for dir in sortedDirs {
+            let path = dir.standardizedFileURL.path
+            let coveredByAncestor = minimalDirs.contains { ancestor in
+                let aPath = ancestor.standardizedFileURL.path
+                let prefix = aPath.hasSuffix("/") ? aPath : aPath + "/"
+                return path == aPath || path.hasPrefix(prefix)
+            }
+            if !coveredByAncestor {
+                minimalDirs.append(dir.standardizedFileURL)
+            }
+        }
+
+        incrementalSyncTask?.cancel()
+        incrementalSyncTask = Task { @MainActor [weak self, scanner] in
+            guard let self else { return }
+
+            var scannedByKey: [String: PhotoSet] = [:]
+            var deletedDirPrefixes: [String] = []
+            var scannedDirPrefixes: [String] = []
+
+            for dir in minimalDirs {
+                if Task.isCancelled { return }
+                let dirPath = dir.standardizedFileURL.path
+                let prefix = dirPath.hasSuffix("/") ? dirPath : dirPath + "/"
+                if fm.isDirectory(atPath: dirPath) {
+                    scannedDirPrefixes.append(prefix)
+                    if let result = try? await scanner.scanDirectory(dir) {
+                        for set in result.photoSets {
+                            if let parent = set.preferredPreviewURL?.deletingLastPathComponent().standardizedFileURL.path {
+                                scannedByKey["\(parent)/\(set.baseName.lowercased())"] = set
+                            }
+                        }
+                    }
+                } else {
+                    deletedDirPrefixes.append(prefix)
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+
+            let allAffectedPrefixes = scannedDirPrefixes + deletedDirPrefixes
+            func isAffected(_ photoSet: PhotoSet) -> Bool {
+                guard let parent = photoSet.preferredPreviewURL?.deletingLastPathComponent().standardizedFileURL.path else {
+                    return false
+                }
+                let parentWithSlash = parent.hasSuffix("/") ? parent : parent + "/"
+                return allAffectedPrefixes.contains { prefix in
+                    parentWithSlash == prefix || parentWithSlash.hasPrefix(prefix)
+                }
+            }
+
+            var updatedSets: [PhotoSet] = []
+            updatedSets.reserveCapacity(self.photoSets.count + scannedByKey.count)
+            var matchedKeys = Set<String>()
+            var addedCount = 0
+            var removedCount = 0
+            var modifiedCount = 0
+            var newlyAddedSets: [PhotoSet] = []
+
+            for existing in self.photoSets {
+                guard isAffected(existing) else {
+                    updatedSets.append(existing)
+                    continue
+                }
+                guard let parent = existing.preferredPreviewURL?.deletingLastPathComponent().standardizedFileURL.path else {
+                    removedCount += 1
+                    continue
+                }
+                let key = "\(parent)/\(existing.baseName.lowercased())"
+                if let scanned = scannedByKey[key] {
+                    matchedKeys.insert(key)
+                    if existing.mediaFiles == scanned.mediaFiles
+                        && existing.editPath == scanned.editPath
+                        && existing.sidecarConflicts == scanned.sidecarConflicts {
+                        updatedSets.append(existing)
+                    } else {
+                        var merged = PhotoSet(
+                            id: existing.id,
+                            baseName: scanned.baseName,
+                            mediaFiles: scanned.mediaFiles,
+                            editPath: scanned.editPath,
+                            totalFileSize: scanned.totalFileSize,
+                            modificationDate: scanned.modificationDate
+                        )
+                        merged.isSelected = existing.isSelected
+                        merged.rating = existing.rating
+                        merged.pick = existing.pick
+                        merged.sidecarConflicts = scanned.sidecarConflicts
+                        updatedSets.append(merged)
+                        modifiedCount += 1
+                    }
+                } else {
+                    removedCount += 1
+                    self.photoMetadata.removeValue(forKey: existing.id)
+                    self.photoCaptions.removeValue(forKey: existing.id)
+                    self.photoDateCache.removeValue(forKey: existing.id)
+                }
+            }
+
+            for (key, scanned) in scannedByKey where !matchedKeys.contains(key) {
+                updatedSets.append(scanned)
+                newlyAddedSets.append(scanned)
+                addedCount += 1
+            }
+
+            guard addedCount > 0 || removedCount > 0 || modifiedCount > 0 else { return }
+
+            updatedSets.sort {
+                $0.baseName.localizedStandardCompare($1.baseName) == .orderedAscending
+            }
+            self.photoSets = updatedSets
+            self.sidecarWarning = updatedSets.flatMap(\.sidecarConflicts)
+            self.rebuildEXIFFilterFacets()
+
+            if !newlyAddedSets.isEmpty {
+                self.loadIncrementalMetadata(for: newlyAddedSets)
+            }
+
+            var parts: [String] = []
+            if addedCount > 0 { parts.append("+\(addedCount) added") }
+            if removedCount > 0 { parts.append("-\(removedCount) removed") }
+            if modifiedCount > 0 { parts.append("\(modifiedCount) updated") }
+            self.statusMessage = "Folder updated (\(parts.joined(separator: ", ")))."
+        }
+    }
+
+    /// Lightweight metadata/tag load for newly added sets discovered by the live
+    /// folder watcher without cancelling or redoing the whole library.
+    private func loadIncrementalMetadata(for sets: [PhotoSet]) {
+        let allTags = tagStore.tags
+        let nameToID: [String: UUID] = Dictionary(
+            allTags.map { ($0.name.lowercased(), $0.id) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        Task { @MainActor [weak self, metadataReader, xmpTagging] in
+            let infos = await Task.detached(priority: .utility) {
+                await Self.loadBatchMetadataAndTags(
+                    sets,
+                    metadataReader: metadataReader,
+                    xmpTagging: xmpTagging
+                )
+            }.value
+            guard let self else { return }
+            self.applyMetadataAndTagResults(infos.photos, nameToID: nameToID, refreshDerived: true)
         }
     }
     
@@ -1253,6 +1545,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
 
         self.photoMetadata = metadataCache
+        self.rebuildEXIFFilterFacets()
         if !batchTags.isEmpty {
             tagStore.setTagsBatch(batchTags)
         }
@@ -1927,6 +2220,9 @@ final class PhotoLibraryViewModel: ObservableObject {
             if filterFlagActive { count += 1 }
             if filterNameActive && !nameFilterQuery.isEmpty { count += 1 }
             if filterDateActive { count += 1 }
+            if filterCameraActive && !filterCameraModel.isEmpty { count += 1 }
+            if filterLensActive && !filterLensModel.isEmpty { count += 1 }
+            if filterFocalLengthActive && filterFocalLength != .all { count += 1 }
         }
         return count
     }
@@ -1947,6 +2243,12 @@ final class PhotoLibraryViewModel: ObservableObject {
         filterDateActive = false
         filterStartDate = Date()
         filterEndDate = Date()
+        filterCameraActive = false
+        filterCameraModel = ""
+        filterLensActive = false
+        filterLensModel = ""
+        filterFocalLengthActive = false
+        filterFocalLength = .all
     }
 
     func clearAllFilters() {
@@ -2090,6 +2392,79 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
 
         registerUndo(beforeStates: before, actionName: "Apply Tag")
+    }
+
+    @Published private(set) var copiedTagIDs: [UUID] = []
+
+    /// Copy the assigned tags from a specific photo (or the currently focused /
+    /// first selected photo if `photo` is nil).
+    @discardableResult
+    func copyTags(from photo: PhotoSet? = nil) -> Int {
+        guard let source = photo ?? currentFocusedPhotoSet ?? selectedPhotoSets.first else {
+            statusMessage = "Select a photo to copy tags from."
+            return 0
+        }
+        let assigned = tagStore.assignedTags(for: source.id)
+        copiedTagIDs = assigned.map(\.id)
+        if copiedTagIDs.isEmpty {
+            statusMessage = "\(source.baseName) has no tags to copy."
+        } else {
+            let text = "Copied \(copiedTagIDs.count) \(copiedTagIDs.count == 1 ? "tag" : "tags") from \(source.baseName)"
+            statusMessage = text
+            if isLargeImageViewerOpen {
+                showCullingToast(icon: "tag.fill", text: text, isPositive: true)
+            }
+        }
+        return copiedTagIDs.count
+    }
+
+    /// Paste `copiedTagIDs` onto `targets` (or the current selection / focused
+    /// photo if `targets` is nil). Only writes XMP sidecars for photos whose
+    /// tag set actually changes, and records a single grouped undo step.
+    @discardableResult
+    func pasteTags(to targets: [PhotoSet]? = nil) -> Int {
+        let validTagIDs = Set(copiedTagIDs.filter { id in
+            tagStore.tags.contains(where: { $0.id == id })
+        })
+        guard !validTagIDs.isEmpty else {
+            statusMessage = "No copied tags to paste."
+            return 0
+        }
+
+        let photos = (targets ?? batchTargetPhotoSets).filter { canEdit($0.id) }
+        guard !photos.isEmpty else {
+            statusMessage = "Select at least one photo to paste tags."
+            return 0
+        }
+
+        var beforeStates: [CullingState] = []
+        var changedCount = 0
+
+        for photo in photos {
+            let current = tagStore.assignedTagIDs(for: photo.id)
+            let merged = current.union(validTagIDs)
+            guard merged != current else { continue }
+            beforeStates.append(CullingState(
+                photoSetID: photo.id,
+                rating: photo.rating,
+                pick: photo.pick,
+                tagIDs: current
+            ))
+            commitTagChange(merged, for: photo, remove: false)
+            changedCount += 1
+        }
+
+        if !beforeStates.isEmpty {
+            registerUndo(beforeStates: beforeStates, actionName: "Paste Tags")
+            let text = "Pasted \(validTagIDs.count) \(validTagIDs.count == 1 ? "tag" : "tags") to \(changedCount) \(changedCount == 1 ? "photo" : "photos")"
+            statusMessage = text
+            if isLargeImageViewerOpen {
+                showCullingToast(icon: "tag.fill", text: text, isPositive: true)
+            }
+        } else {
+            statusMessage = "Selected photos already have all copied tags."
+        }
+        return changedCount
     }
 
     /// Apply a tag to every photo in the current selection (or focused photo
@@ -2527,7 +2902,9 @@ final class PhotoLibraryViewModel: ObservableObject {
             metadata: Dictionary(uniqueKeysWithValues: selected.map { ($0.id, metadata(for: $0)) })
         )
         let currentSources = sourceDirectories
+        folderWatcher?.beginSuppression()
         transferTask = Task { @MainActor [transferService, currentSources] in
+            defer { self.folderWatcher?.endSuppression() }
             do {
                 await self.waitForPendingEdits()
                 try Task.checkCancellation()
@@ -2540,6 +2917,10 @@ final class PhotoLibraryViewModel: ObservableObject {
                 self.statusMessage = "\(summary.operation.rawValue) complete: \(summary.fileCount) files to \(summary.destinationDirectory.lastPathComponent)."
                 self.clearSelection()
                 if operation == .move {
+                    if let record = summary.undoRecord {
+                        self.transferUndoJournal.push(record)
+                        self.lastUndoableMove = self.transferUndoJournal.latest
+                    }
                     self.scanSourceDirectories(currentSources)
                 }
                 self.reportTransferFailures(
@@ -2577,6 +2958,51 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     // MARK: - Routed transfer
+
+    /// Reverses the most recent Move or Routed Move transfer, restoring moved
+    /// files and sidecars to their original locations and pruning empty folders
+    /// created by the move. Copy operations are never undone.
+    func undoLastMove() {
+        guard !isTransferring, let record = transferUndoJournal.popLatest() else { return }
+        lastUndoableMove = transferUndoJournal.latest
+
+        isTransferring = true
+        errorMessage = nil
+        statusMessage = "Undoing \(record.operationDescription) (\(record.fileCount) files)..."
+
+        let currentSources = sourceDirectories
+        folderWatcher?.beginSuppression()
+        transferTask = Task { @MainActor [transferUndoService, currentSources] in
+            defer {
+                self.folderWatcher?.endSuppression()
+                self.isTransferring = false
+            }
+            let summary = await transferUndoService.undo(record)
+            var msg = "Restored \(summary.restoredCount) file\(summary.restoredCount == 1 ? "" : "s") to original folder."
+            if summary.removedDirectories > 0 {
+                msg += " Removed \(summary.removedDirectories) empty folder\(summary.removedDirectories == 1 ? "" : "s")."
+            }
+            self.statusMessage = msg
+
+            if summary.hadIssues {
+                var notes: [String] = []
+                if !summary.skippedConflicts.isEmpty {
+                    notes.append("Skipped \(summary.skippedConflicts.count) file(s) that already exist at the original path.")
+                }
+                if !summary.missingDestinations.isEmpty {
+                    notes.append("\(summary.missingDestinations.count) moved file(s) were no longer at the destination.")
+                }
+                if !summary.failedRestores.isEmpty {
+                    notes.append("Failed to restore \(summary.failedRestores.count) file(s).")
+                }
+                self.errorMessage = notes.joined(separator: "\n")
+            }
+
+            if summary.restoredCount > 0 {
+                self.scanSourceDirectories(currentSources)
+            }
+        }
+    }
     
     func performRoutedOperation(_ operation: RoutedOperation) {
         guard let destinationDirectory else {
@@ -2649,7 +3075,9 @@ final class PhotoLibraryViewModel: ObservableObject {
         statusMessage = "\(operation.progressTitle) \(selectedCount) photo sets into routed folders..."
         
         let currentSources = sourceDirectories
+        folderWatcher?.beginSuppression()
         transferTask = Task { @MainActor [routedTransfer, currentSources] in
+            defer { self.folderWatcher?.endSuppression() }
             do {
                 await self.waitForPendingEdits()
                 try Task.checkCancellation()
@@ -2666,6 +3094,10 @@ final class PhotoLibraryViewModel: ObservableObject {
                 var finalStatus = "\(operation.displayName) complete: \(summary.fileCount) files across \(foldersText) under \(summary.baseDestination.lastPathComponent)."
                 if summary.filesLeftInPlace > 0 {
                     finalStatus += " (\(summary.filesLeftInPlace) file(s) left in place)"
+                }
+                if operation == .moveOriginals, let record = summary.undoRecord {
+                    self.transferUndoJournal.push(record)
+                    self.lastUndoableMove = self.transferUndoJournal.latest
                 }
 
                 if plan.exportDevelopedCompanion {
@@ -3019,6 +3451,42 @@ final class PhotoLibraryViewModel: ObservableObject {
                 let captureDate = photoDate(for: photoSet)
                 if captureDate < startOfDay || captureDate >= endOfDay {
                     continue
+                }
+            }
+
+            // 8b. Header: Camera Body Filter
+            if isFilterPopoverEnabled && filterCameraActive && !filterCameraModel.isEmpty {
+                let camera = photoMetadata[photoSet.id].flatMap { Self.normalizedEXIFLabel($0.cameraModel) }
+                if camera != filterCameraModel {
+                    continue
+                }
+            }
+
+            // 8c. Header: Lens Filter
+            if isFilterPopoverEnabled && filterLensActive && !filterLensModel.isEmpty {
+                let lens = photoMetadata[photoSet.id].flatMap { Self.normalizedEXIFLabel($0.lensModel) }
+                if lens != filterLensModel {
+                    continue
+                }
+            }
+
+            // 8d. Header: Focal Length Filter
+            if isFilterPopoverEnabled && filterFocalLengthActive && filterFocalLength != .all {
+                guard let snapshot = photoMetadata[photoSet.id],
+                      let mm = Self.effectiveFocalLengthMM(for: snapshot) else {
+                    continue
+                }
+                switch filterFocalLength {
+                case .all:
+                    break
+                case .wide:
+                    if mm >= 35 { continue }
+                case .standard:
+                    if mm < 35 || mm > 70 { continue }
+                case .telephoto:
+                    if mm <= 70 { continue }
+                case .exact(let target):
+                    if mm != target { continue }
                 }
             }
 

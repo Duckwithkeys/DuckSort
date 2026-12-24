@@ -9,6 +9,7 @@ struct TransferFooter: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
     @State private var isDestHovered = false
     @State private var hoveredOp: RoutedOperation? = nil
+    @State private var showUndoMoveConfirm = false
 
     var body: some View {
         VStack(spacing: Theme.Space.s10) {
@@ -80,6 +81,36 @@ struct TransferFooter: View {
                 destinationButton
                 ForEach(RoutedOperation.allCases) { op in
                     actionButton(op)
+                }
+                if let lastMove = viewModel.lastUndoableMove {
+                    Button {
+                        showUndoMoveConfirm = true
+                    } label: {
+                        HStack(spacing: Theme.Space.s4) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(Theme.Font.callout)
+                            Text("Undo Move")
+                                .font(Theme.Font.callout)
+                        }
+                        .foregroundStyle(Theme.Color.textPrimary)
+                        .padding(.horizontal, Theme.Space.s10)
+                        .padding(.vertical, Theme.Space.s6)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.isTransferring)
+                    .help("Restore \(lastMove.fileCount) files from \(lastMove.destinationRoot.lastPathComponent)")
+                    .confirmationDialog(
+                        "Undo Last Move?",
+                        isPresented: $showUndoMoveConfirm,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Move \(lastMove.fileCount) Files Back") {
+                            viewModel.undoLastMove()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This will move \(lastMove.fileCount) file(s) back from “\(lastMove.destinationRoot.lastPathComponent)” to their original folders and remove any empty folders created by the move. Existing files at the original path will never be overwritten.")
+                    }
                 }
                 if viewModel.isTransferring {
                     ProgressView().controlSize(.small)

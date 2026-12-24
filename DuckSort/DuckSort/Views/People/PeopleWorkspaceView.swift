@@ -482,13 +482,27 @@ struct PeopleWorkspace: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: Theme.Space.s8) {
                     Text("\(activeFilterTitle) · \(photos.count)")
                         .font(Theme.Font.caption.weight(.semibold))
                         .foregroundStyle(Theme.Color.textSecondary)
                         .monospacedDigit()
                         .lineLimit(1)
                     Spacer(minLength: 0)
+                    if case .person(let personName) = review.photoFilter {
+                        Button {
+                            FloatingWindowManager.shared.showPersonFacesReview(
+                                viewModel: library,
+                                person: personName
+                            )
+                        } label: {
+                            Label("Review Faces", systemImage: "square.grid.3x3")
+                                .font(Theme.Font.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("Open large face grid to spot and remove misassigned faces for \(personName)")
+                    }
                 }
                 .padding(.horizontal, Theme.Space.s16)
                 .padding(.vertical, Theme.Space.s8)
@@ -525,6 +539,20 @@ struct PeopleWorkspace: View {
                             .padding(.vertical, 3)
                             .tag(photo.id)
                             .id(photo.id)
+                            .contextMenu {
+                                if case .person(let personName) = review.photoFilter {
+                                    let matchingFaceIDs = Set(
+                                        (review.faces[photo.id] ?? [])
+                                            .filter { review.confirmed[$0.id] == personName }
+                                            .map(\.id)
+                                    )
+                                    if !matchingFaceIDs.isEmpty {
+                                        Button("Not \(personName)", role: .destructive) {
+                                            review.unassignFaces(matchingFaceIDs, from: personName)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     .listStyle(.inset)

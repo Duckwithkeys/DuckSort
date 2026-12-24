@@ -1714,4 +1714,297 @@ private struct PeopleSheetScaffold<Header: View, Content: View, Footer: View>: V
     }
 }
 
+// MARK: - Person Faces Review Window (Large Face-Crop Grid)
+
+struct PersonFacesReviewWindowRoot: View {
+    @ObservedObject var library: PhotoLibraryViewModel
+    let person: String
+
+    var body: some View {
+        PersonFacesReviewView(
+            library: library,
+            review: library.peopleReview,
+            person: person
+        )
+    }
+}
+
+struct PersonFacesReviewView: View {
+    @ObservedObject var library: PhotoLibraryViewModel
+    @ObservedObject var review: PeopleReview
+    let person: String
+
+    @State private var markedForRemoval = Set<UUID>()
+    @State private var gridWidth: CGFloat = 0
+    @State private var lastAnchorID: UUID?
+    @State private var lastAnchorMarked = true
+    @State private var dragActive = false
+    @State private var shiftHandled = false
+    @State private var dragMode: FaceSetSelectionHelper.DragMode?
+    @State private var dragVisited = Set<UUID>()
+    @State private var undoStack: [PeopleReview.UnassignRecord] = []
+    @State private var zoomedFaceContext: ZoomedPersonFace?
+    @Environment(\.dismiss) private var dismiss
+
+    private struct ZoomedPersonFace: Identifiable {
+        let id: UUID
+        let url: URL
+        let faces: [ReviewFace]
+        let index: Int
+    }
+
+    private var gridCoordinateSpace: String {
+        "personReviewGrid-\(person)"
+    }
+
+    var body: some View {
+        let entries = review.confirmedFaces(for: person, in: library.photoSets)
+        let displayEntries = entries.filter { $0.photo.preferredPreviewURL != nil }
+        let displayIDs = displayEntries.map { $0.face.id }
+        let validIDs = Set(displayIDs)
+        let activeMarked = markedForRemoval.intersection(validIDs)
+
+        PeopleSheetScaffold(showFooter: false) {
+            HStack(alignment: .center, spacing: Theme.Space.s12) {
+                VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                    Text("Review Faces")
+                        .font(Theme.Font.title)
+                        .foregroundStyle(Theme.Color.textPrimary)
+                    Text("Click or drag to mark misassigned faces. Shift-click for a range. Right-click a face to inspect larger.")
+                        .font(Theme.Font.body)
+                        .foregroundStyle(Theme.Color.textSecondary)
+                }
+
+                Spacer()
+
+                Button("Undo Last") {
+                    performUndo()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(undoStack.isEmpty)
+                .help("Undo last removal (⌘Z)")
+
+                PeopleSheetCloseButton(
+                    helpText: "Close Review Faces",
+                    disabled: false,
+                    handlesCancelShortcut: true
+                ) {
+                    dismiss()
+                }
+            }
+        } content: {
+            if displayEntries.isEmpty {
+                ContentUnavailableView(
+                    "No confirmed faces for \(person)",
+                    systemImage: "person.crop.circle",
+                    description: Text("All faces have been removed from \(person)’s embeddings.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Theme.Space.s12) {
+                        HStack(spacing: Theme.Space.s10) {
+                            Text(person)
+                                .font(Theme.Font.headline)
+                                .foregroundStyle(Theme.Color.textPrimary)
+                                .lineLimit(1)
+
+                            Text("\(displayEntries.count) \(displayEntries.count == 1 ? "face" : "faces")")
+                                .font(Theme.Font.caption2)
+                                .foregroundStyle(Theme.Color.textSecondary)
+                                .monospacedDigit()
+                                .padding(.horizontal, Theme.Space.s8)
+                                .padding(.vertical, 3)
+                                .background(Theme.Color.overlaySoft, in: Capsule())
+
+                            if !activeMarked.isEmpty {
+                                Text("\(activeMarked.count) marked")
+                                    .font(Theme.Font.caption2)
+                                    .foregroundStyle(Theme.Color.danger)
+                                    .monospacedDigit()
+                                    .padding(.horizontal, Theme.Space.s8)
+                                    .padding(.vertical, 3)
+                                    .background(Theme.Color.danger.opacity(0.14), in: Capsule())
+
+                                Button("Clear") {
+                                    markedForRemoval.removeAll()
+                                }
+                                .controlSize(.small)
+                            }
+
+                            Spacer()
+
+                            Button("Remove & Ignore") {
+                                removeFaces(activeMarked, ignoring: true)
+                            }
+                            .disabled(activeMarked.isEmpty)
+                            .help("Remove the marked faces from \(person)’s embeddings and ignore them")
+
+                            Button("Remove from \(person)") {
+                                removeFaces(activeMarked, ignoring: false)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.Color.danger)
+                            .disabled(activeMarked.isEmpty)
+                            .help("Remove the marked faces from \(person)’s embeddings")
+                        }
+
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: FaceSetSelectionHelper.tileSize), spacing: FaceSetSelectionHelper.spacing)],
+                            spacing: FaceSetSelectionHelper.spacing
+                        ) {
+                            ForEach(displayEntries, id: \.face.id) { entry in
+                                if let url = entry.photo.preferredPreviewURL {
+                                    let isMarked = activeMarked.contains(entry.face.id)
+                                    FacePortrait(face: entry.face, url: url)
+                                        .opacity(isMarked ? 0.35 : 1)
+                                        .overlay(alignment: .topTrailing) {
+                                            if isMarked {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .font(.system(size: 20))
+                                                    .symbolRenderingMode(.palette)
+                                                    .foregroundStyle(.white, Theme.Color.danger)
+                                                    .shadow(color: Color.black.opacity(0.35), radius: 2, x: 0, y: 1)
+                                                    .padding(5)
+                                            }
+                                        }
+                                        .help(url.lastPathComponent)
+                                }
+                            }
+                        }
+                        .coordinateSpace(name: gridCoordinateSpace)
+                        .contentShape(Rectangle())
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear
+                                    .onAppear { gridWidth = proxy.size.width }
+                                    .onChange(of: proxy.size.width) { _, newWidth in
+                                        gridWidth = newWidth
+                                    }
+                            }
+                        )
+                        .overlay {
+                            FaceSetSecondaryClickOverlay { point in
+                                guard let idx = FaceSetSelectionHelper.tileIndex(
+                                    at: point,
+                                    containerWidth: gridWidth,
+                                    count: displayEntries.count
+                                ) else { return }
+                                openCloseUp(for: displayEntries[idx])
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .named(gridCoordinateSpace))
+                                .onChanged { value in
+                                    if !dragActive {
+                                        guard let startIdx = FaceSetSelectionHelper.tileIndex(
+                                            at: value.startLocation,
+                                            containerWidth: gridWidth,
+                                            count: displayIDs.count
+                                        ) else {
+                                            dragActive = true
+                                            shiftHandled = true
+                                            return
+                                        }
+                                        let startID = displayIDs[startIdx]
+                                        dragActive = true
+                                        if NSEvent.modifierFlags.contains(.shift), let anchorID = lastAnchorID {
+                                            FaceSetSelectionHelper.applyRange(
+                                                from: anchorID,
+                                                to: startID,
+                                                in: displayIDs,
+                                                excluded: &markedForRemoval,
+                                                exclude: lastAnchorMarked
+                                            )
+                                            shiftHandled = true
+                                            return
+                                        }
+                                        let mode: FaceSetSelectionHelper.DragMode = markedForRemoval.contains(startID) ? .include : .exclude
+                                        dragMode = mode
+                                        FaceSetSelectionHelper.applyDragStep(
+                                            to: startID,
+                                            mode: mode,
+                                            visited: &dragVisited,
+                                            excluded: &markedForRemoval
+                                        )
+                                        lastAnchorID = startID
+                                        lastAnchorMarked = (mode == .exclude)
+                                    } else if !shiftHandled, let mode = dragMode {
+                                        guard let idx = FaceSetSelectionHelper.tileIndex(
+                                            at: value.location,
+                                            containerWidth: gridWidth,
+                                            count: displayIDs.count
+                                        ) else { return }
+                                        let id = displayIDs[idx]
+                                        FaceSetSelectionHelper.applyDragStep(
+                                            to: id,
+                                            mode: mode,
+                                            visited: &dragVisited,
+                                            excluded: &markedForRemoval
+                                        )
+                                    }
+                                }
+                                .onEnded { _ in
+                                    dragActive = false
+                                    shiftHandled = false
+                                    dragMode = nil
+                                    dragVisited.removeAll()
+                                }
+                        )
+                    }
+                    .padding(Theme.Space.s16)
+                    .background(Theme.Color.sidebarBackground, in: RoundedRectangle(cornerRadius: Theme.Radius.xl))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Theme.Radius.xl)
+                            .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
+                    )
+                    .padding(Theme.Space.s24)
+                }
+            }
+        } footer: {
+            EmptyView()
+        }
+        .background(
+            SimilarFacesUndoKeyMonitor(isEnabled: !undoStack.isEmpty) {
+                performUndo()
+            }
+        )
+        .sheet(item: $zoomedFaceContext) { ctx in
+            FaceCloseUp(
+                url: ctx.url,
+                faces: ctx.faces,
+                index: ctx.index,
+                review: review
+            )
+        }
+    }
+
+    private func removeFaces(_ ids: Set<UUID>, ignoring: Bool) {
+        guard !ids.isEmpty else { return }
+        if let record = review.unassignFaces(ids, from: person, ignoring: ignoring) {
+            undoStack.append(record)
+            markedForRemoval.subtract(ids)
+        }
+    }
+
+    private func performUndo() {
+        guard let last = undoStack.popLast() else { return }
+        review.undoUnassign(last)
+    }
+
+    private func openCloseUp(for entry: (photo: PhotoSet, face: ReviewFace)) {
+        guard let url = entry.photo.preferredPreviewURL else { return }
+        let allFaces = review.faces[entry.photo.id] ?? [entry.face]
+        let idx = allFaces.firstIndex(where: { $0.id == entry.face.id }) ?? 0
+        zoomedFaceContext = ZoomedPersonFace(
+            id: entry.face.id,
+            url: url,
+            faces: allFaces,
+            index: idx
+        )
+    }
+}
+
+
 

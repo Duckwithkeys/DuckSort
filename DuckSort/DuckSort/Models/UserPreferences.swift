@@ -73,6 +73,9 @@ final class UserPreferences: ObservableObject {
     @Published var speedCullingEnabled: Bool = false {
         didSet { save() }
     }
+    @Published var liveFolderWatchingEnabled: Bool = true {
+        didSet { save() }
+    }
 
     /// Whether the auto-advance flow should fire a haptic pulse on
     /// every rating / flag / tag change. Defaults to `false` so users
@@ -186,6 +189,7 @@ final class UserPreferences: ObservableObject {
         static let showAdvancedEXIF = "showAdvancedEXIF"
         static let activeTagPackID = "activeTagPackID"
         static let speedCullingEnabled = "speedCullingEnabled"
+        static let liveFolderWatchingEnabled = "liveFolderWatchingEnabled"
         static let autoAdvanceHapticEnabled = "autoAdvanceHapticEnabled"
         static let autoAdvanceSoundEnabled = "autoAdvanceSoundEnabled"
         static let autoAdvanceToggleHotkey = "autoAdvanceToggleHotkey"
@@ -254,6 +258,7 @@ final class UserPreferences: ObservableObject {
         UserDefaults.standard.set(showAdvancedEXIF, forKey: Keys.showAdvancedEXIF)
         UserDefaults.standard.set(activeTagPackID, forKey: Keys.activeTagPackID)
         UserDefaults.standard.set(speedCullingEnabled, forKey: Keys.speedCullingEnabled)
+        UserDefaults.standard.set(liveFolderWatchingEnabled, forKey: Keys.liveFolderWatchingEnabled)
         UserDefaults.standard.set(autoAdvanceHapticEnabled, forKey: Keys.autoAdvanceHapticEnabled)
         UserDefaults.standard.set(autoAdvanceSoundEnabled, forKey: Keys.autoAdvanceSoundEnabled)
         UserDefaults.standard.set(autoAdvanceToggleHotkey, forKey: Keys.autoAdvanceToggleHotkey)
@@ -309,6 +314,11 @@ final class UserPreferences: ObservableObject {
         }
         showAdvancedEXIF = UserDefaults.standard.bool(forKey: Keys.showAdvancedEXIF)
         speedCullingEnabled = UserDefaults.standard.bool(forKey: Keys.speedCullingEnabled)
+        if UserDefaults.standard.object(forKey: Keys.liveFolderWatchingEnabled) != nil {
+            liveFolderWatchingEnabled = UserDefaults.standard.bool(forKey: Keys.liveFolderWatchingEnabled)
+        } else {
+            liveFolderWatchingEnabled = true
+        }
         autoAdvanceHapticEnabled = UserDefaults.standard.bool(forKey: Keys.autoAdvanceHapticEnabled)
         autoAdvanceSoundEnabled = UserDefaults.standard.bool(forKey: Keys.autoAdvanceSoundEnabled)
         autoAdvanceToggleHotkey = UserDefaults.standard.string(forKey: Keys.autoAdvanceToggleHotkey)
@@ -368,6 +378,7 @@ final class UserPreferences: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Keys.showAdvancedEXIF)
         UserDefaults.standard.removeObject(forKey: Keys.activeTagPackID)
         UserDefaults.standard.removeObject(forKey: Keys.speedCullingEnabled)
+        UserDefaults.standard.removeObject(forKey: Keys.liveFolderWatchingEnabled)
         UserDefaults.standard.removeObject(forKey: Keys.autoAdvanceHapticEnabled)
         UserDefaults.standard.removeObject(forKey: Keys.autoAdvanceSoundEnabled)
         UserDefaults.standard.removeObject(forKey: Keys.autoAdvanceToggleHotkey)
@@ -408,6 +419,7 @@ final class UserPreferences: ObservableObject {
         isInspectorOpen = false
         showAdvancedEXIF = false
         speedCullingEnabled = false
+        liveFolderWatchingEnabled = true
         autoAdvanceHapticEnabled = false
         autoAdvanceSoundEnabled = false
         autoAdvanceToggleHotkey = nil

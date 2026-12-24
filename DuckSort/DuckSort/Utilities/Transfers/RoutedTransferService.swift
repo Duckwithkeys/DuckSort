@@ -137,11 +137,25 @@ actor RoutedTransferService {
             throw TransferError.sameSourceAndDestination
         }
 
+        var createdDirectories: [URL] = []
         for result in routingResults {
             for folder in result.folders {
+                // Walk up while directories don't exist yet (guaranteed to stop
+                // at or below `plan.baseDestination`, which already exists).
+                var pendingNew: [URL] = []
+                var cursor = folder.standardizedFileURL
+                while !fm.fileExists(atPath: cursor.path) && cursor.path != "/" {
+                    pendingNew.append(cursor)
+                    cursor = cursor.deletingLastPathComponent().standardizedFileURL
+                }
                 let existed = fm.fileExists(atPath: folder.path)
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                 if !existed { foldersCreated += 1 }
+                // Now that they exist on disk, resolve symlinks uniformly so
+                // `/var` vs `/private/var` matches `plan.baseDestination`.
+                for dir in pendingNew {
+                    createdDirectories.append(dir.resolvingSymlinksInPath().standardizedFileURL)
+                }
             }
         }
 
@@ -216,11 +230,14 @@ actor RoutedTransferService {
         }
 
         var cleanupFailures: [URL] = []
+        var undoRecord: TransferUndoRecord? = nil
         if plan.operation == .moveOriginals {
             var protectedSources = sidecarFailedSources.union(retainedSources)
+            var removedMediaSources = Set<URL>()
             for source in copiedSources.subtracting(retainedSources) {
                 do {
                     try fm.removeItem(at: source)
+                    removedMediaSources.insert(source)
                 } catch {
                     cleanupFailures.append(source)
                     filesLeftInPlace += 1
@@ -231,14 +248,52 @@ actor RoutedTransferService {
             let protectedSidecars = Set(jobs.filter { protectedSources.contains($0.sourceURL.standardizedFileURL) }
                 .compactMap { $0.file.sourceSidecar })
             let orphans = Set(jobs.filter { $0.file.writesSidecar }.compactMap { $0.file.sourceSidecar })
+            var removedOrphans = Set<URL>()
             for orphan in orphans.subtracting(protectedSidecars) {
                 do {
                     try fm.removeItem(at: orphan)
+                    removedOrphans.insert(orphan.standardizedFileURL)
                 } catch CocoaError.fileNoSuchFile {
                     continue
                 } catch {
                     cleanupFailures.append(orphan)
                 }
+            }
+
+            // Build undo record for successfully moved files (moves only).
+            var movedEntries: [MovedFileEntry] = []
+            var generatedSidecars: [URL] = []
+            var recordedOriginals = Set<URL>()
+            for job in jobs {
+                let src = job.sourceURL.standardizedFileURL
+                let dst = job.file.destination.standardizedFileURL
+                if removedMediaSources.contains(src),
+                   !recordedOriginals.contains(src),
+                   fm.fileExists(atPath: dst.path) {
+                    movedEntries.append(MovedFileEntry(originalURL: src, destinationURL: dst))
+                    recordedOriginals.insert(src)
+                }
+                if job.file.writesSidecar, !sidecarFailedSources.contains(src) {
+                    let dstSidecar = XMPTaggingService.exportSidecarURL(for: dst, usesFullFilename: job.file.usesFullFilename).standardizedFileURL
+                    if let srcSidecar = job.file.sourceSidecar?.standardizedFileURL,
+                       removedOrphans.contains(srcSidecar),
+                       !recordedOriginals.contains(srcSidecar),
+                       fm.fileExists(atPath: dstSidecar.path) {
+                        movedEntries.append(MovedFileEntry(originalURL: srcSidecar, destinationURL: dstSidecar))
+                        recordedOriginals.insert(srcSidecar)
+                    } else if fm.fileExists(atPath: dstSidecar.path) {
+                        generatedSidecars.append(dstSidecar)
+                    }
+                }
+            }
+            if !movedEntries.isEmpty {
+                undoRecord = TransferUndoRecord(
+                    operationDescription: "Routed Move to \(plan.baseDestination.lastPathComponent)",
+                    destinationRoot: plan.baseDestination,
+                    movedFiles: movedEntries,
+                    generatedSidecars: generatedSidecars,
+                    createdDirectories: createdDirectories
+                )
             }
         }
 
@@ -251,7 +306,8 @@ actor RoutedTransferService {
             filesLeftInPlace: filesLeftInPlace,
             cleanupFailures: cleanupFailures,
             stampWarnings: stampWarnings,
-            firstSidecarFailureReason: firstSidecarFailureReason
+            firstSidecarFailureReason: firstSidecarFailureReason,
+            undoRecord: undoRecord
         )
     }
 

@@ -169,6 +169,8 @@ struct PhotoSetCell: View, Equatable {
                 }
             }
             Divider()
+            PhotoTagClipboardActions(photoSet: photoSet)
+            Divider()
             PhotoPeopleActions(photoID: photoSet.id)
             Divider()
             Button("Reveal in Finder") {
@@ -369,5 +371,25 @@ private struct RatingBadge: View {
         .overlay(
             Capsule().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
         )
+    }
+}
+
+private struct PhotoTagClipboardActions: View {
+    @EnvironmentObject var library: PhotoLibraryViewModel
+    let photoSet: PhotoSet
+
+    var body: some View {
+        Button("Copy Tags") {
+            library.copyTags(from: photoSet)
+        }
+        .disabled(library.tagStore.assignedTagIDs(for: photoSet.id).isEmpty)
+
+        Button(library.copiedTagIDs.isEmpty ? "Paste Tags" : "Paste Tags (\(library.copiedTagIDs.count))") {
+            let targets = library.selectedPhotoSets.contains(where: { $0.id == photoSet.id })
+                ? library.selectedPhotoSets
+                : [photoSet]
+            library.pasteTags(to: targets)
+        }
+        .disabled(library.copiedTagIDs.isEmpty)
     }
 }

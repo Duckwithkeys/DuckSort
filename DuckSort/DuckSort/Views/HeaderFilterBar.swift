@@ -21,9 +21,17 @@ struct HeaderFilterBar: View {
             Button {
                 showFilterPopover.toggle()
             } label: {
-                let hasActiveFilters = viewModel.activeFilterCount > 0 && viewModel.isFilterPopoverEnabled
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .foregroundStyle(hasActiveFilters ? Theme.Color.accent : .secondary)
+                let activeCount = viewModel.isFilterPopoverEnabled ? viewModel.activeFilterCount : 0
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .foregroundStyle(activeCount > 0 ? Theme.Color.accent : .secondary)
+                    if activeCount > 0 {
+                        Text("\(activeCount)")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.Color.accent)
+                    }
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -288,12 +296,86 @@ struct FilterPopoverContent: View {
                             .padding(.leading, 24)
                         }
                     }
+
+                    Divider()
+
+                    FilterRow(
+                        isActive: $viewModel.filterCameraActive,
+                        icon: "camera",
+                        title: "Camera"
+                    ) {
+                        Picker("", selection: $viewModel.filterCameraModel) {
+                            Text("All Cameras").tag("")
+                            ForEach(viewModel.availableCameraModels, id: \.self) { camera in
+                                Text(camera).tag(camera)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .frame(width: 140)
+                        .controlSize(.small)
+                    }
+                    .disabled(viewModel.availableCameraModels.isEmpty)
+                    .opacity(viewModel.availableCameraModels.isEmpty ? 0.5 : 1.0)
+
+                    Divider()
+
+                    FilterRow(
+                        isActive: $viewModel.filterLensActive,
+                        icon: "camera.aperture",
+                        title: "Lens"
+                    ) {
+                        Picker("", selection: $viewModel.filterLensModel) {
+                            Text("All Lenses").tag("")
+                            ForEach(viewModel.availableLensModels, id: \.self) { lens in
+                                Text(lens).tag(lens)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .frame(width: 140)
+                        .controlSize(.small)
+                    }
+                    .disabled(viewModel.availableLensModels.isEmpty)
+                    .opacity(viewModel.availableLensModels.isEmpty ? 0.5 : 1.0)
+
+                    Divider()
+
+                    FilterRow(
+                        isActive: $viewModel.filterFocalLengthActive,
+                        icon: "viewfinder",
+                        title: "Focal"
+                    ) {
+                        Picker("", selection: $viewModel.filterFocalLength) {
+                            Text(PhotoLibraryViewModel.FocalLengthFilter.all.displayLabel)
+                                .tag(PhotoLibraryViewModel.FocalLengthFilter.all)
+                            Divider()
+                            Text(PhotoLibraryViewModel.FocalLengthFilter.wide.displayLabel)
+                                .tag(PhotoLibraryViewModel.FocalLengthFilter.wide)
+                            Text(PhotoLibraryViewModel.FocalLengthFilter.standard.displayLabel)
+                                .tag(PhotoLibraryViewModel.FocalLengthFilter.standard)
+                            Text(PhotoLibraryViewModel.FocalLengthFilter.telephoto.displayLabel)
+                                .tag(PhotoLibraryViewModel.FocalLengthFilter.telephoto)
+                            if !viewModel.availableFocalLengths.isEmpty {
+                                Divider()
+                                ForEach(viewModel.availableFocalLengths, id: \.self) { mm in
+                                    Text("\(mm)mm").tag(PhotoLibraryViewModel.FocalLengthFilter.exact(mm))
+                                }
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .frame(width: 140)
+                        .controlSize(.small)
+                    }
+                    .disabled(viewModel.availableFocalLengths.isEmpty)
+                    .opacity(viewModel.availableFocalLengths.isEmpty ? 0.5 : 1.0)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
         }
-        .frame(width: 320)
+        .frame(width: 340)
         .padding(.bottom, 8)
     }
 }

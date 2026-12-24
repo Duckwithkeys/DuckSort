@@ -307,6 +307,10 @@ struct XMPTaggingService: Sendable {
         fileURL.deletingPathExtension().appendingPathExtension("xmp")
     }
 
+    nonisolated static func exportSidecarURL(for fileURL: URL, usesFullFilename: Bool) -> URL {
+        usesFullFilename ? fileURL.appendingPathExtension("xmp") : exportSidecarURL(for: fileURL)
+    }
+
     /// Write an export sidecar beside a destination media file, recording both
     /// custom tag keywords and capture metadata. If a source sidecar exists, we
     /// load it and merge the new metadata, preserving all other existing tags (like ratings).
