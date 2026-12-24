@@ -162,6 +162,21 @@ struct FilmstripThumbnailCell: View {
             .frame(width: Self.thumbSize.width, height: Self.thumbSize.height)
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                DuckDevelopLauncher.open(photoSet: photoSet)
+            } label: {
+                Label("Open in DuckDevelop", systemImage: "camera.aperture")
+            }
+            Divider()
+            Button {
+                if let url = photoSet.preferredPreviewURL {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            } label: {
+                Label("Reveal in Finder", systemImage: "folder")
+            }
+        }
         .onHover { hovering in
             withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) { isHovered = hovering }
         }

@@ -153,12 +153,20 @@ struct LargeImagePane: View {
                             }
                         }
                         .contextMenu {
+                            Button {
+                                DuckDevelopLauncher.open(photoSet: photoSet)
+                            } label: {
+                                Label("Open in DuckDevelop", systemImage: "camera.aperture")
+                            }
+                            Divider()
                             PhotoPeopleActions(photoID: photoSet.id)
                             Divider()
-                            Button("Reveal in Finder") {
+                            Button {
                                 if let url = photoSet.preferredPreviewURL {
                                     NSWorkspace.shared.activateFileViewerSelecting([url])
                                 }
+                            } label: {
+                                Label("Reveal in Finder", systemImage: "folder")
                             }
                         }
                     }
