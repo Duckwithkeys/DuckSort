@@ -170,12 +170,11 @@ struct FilmstripThumbnailCell: View {
             }
             Divider()
             Button {
-                if let url = photoSet.preferredPreviewURL {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                }
+                DuckDevelopLauncher.revealInFinder(photoSet)
             } label: {
                 Label("Reveal in Finder", systemImage: "folder")
             }
+            .disabled(photoSet.preferredPreviewURL == nil && photoSet.allFiles.isEmpty)
         }
         .onHover { hovering in
             withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) { isHovered = hovering }

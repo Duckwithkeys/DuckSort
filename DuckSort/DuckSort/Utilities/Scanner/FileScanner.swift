@@ -43,6 +43,10 @@ enum FileExtension: String, CaseIterable, Sendable {
         .hif, .heic, .heif, .heics, .heifs, .avif, .avifs, .jpeg, .jpegExtended
     ]
 
+    static let rawExtensions: Set<String> = [
+        "raf", "raw", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"
+    ]
+
     static let rawLikeExtensions: Set<String> = [
         "heic", "heif", "hif", "heics", "heifs", "avif", "avifs", "raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"
     ]
@@ -231,6 +235,7 @@ struct FileScanner: Sendable {
 
             var mediaURLsByBaseName: [String: [URL]] = [:]
             var sidecars: [String: URL] = [:]
+            var fxSidecars: [String: URL] = [:]
             var fileSizesByGroup: [String: Int64] = [:]
             var modDatesByGroup: [String: Date] = [:]
             var ignoredFileCount = 0
@@ -264,7 +269,11 @@ struct FileScanner: Sendable {
                     } else if FileExtension.editSidecarExtensions.contains(extensionKind),
                               (values.isRegularFile == true || values.isDirectory == true || values.isPackage == true),
                               !baseName.isEmpty {
-                        sidecars[groupingKey] = standardizedURL
+                        if extensionKind == .duckDevelopFX {
+                            fxSidecars[groupingKey] = standardizedURL
+                        } else {
+                            sidecars[groupingKey] = standardizedURL
+                        }
                         if let size = values.fileSize {
                             fileSizesByGroup[groupingKey, default: 0] += Int64(size)
                         }
@@ -280,6 +289,7 @@ struct FileScanner: Sendable {
             let photoSets = Self.assemble(
                 media: mediaURLsByBaseName,
                 sidecars: sidecars,
+                fxSidecars: fxSidecars,
                 fileSizes: fileSizesByGroup,
                 modDates: modDatesByGroup
             )
@@ -333,10 +343,23 @@ struct FileScanner: Sendable {
 
         // Handle sidecar-only entries (rare edge case).
         for (groupingKey, path) in sidecars where !processed.contains(groupingKey) {
+            processed.insert(groupingKey)
             photoSets.append(PhotoSet(
                 baseName: displayBaseName(for: groupingKey),
                 mediaFiles: [],
                 editPath: path,
+                fxEditPath: fxSidecars[groupingKey],
+                totalFileSize: fileSizes[groupingKey],
+                modificationDate: modDates[groupingKey]
+            ))
+        }
+        for (groupingKey, fxPath) in fxSidecars where !processed.contains(groupingKey) {
+            processed.insert(groupingKey)
+            photoSets.append(PhotoSet(
+                baseName: displayBaseName(for: groupingKey),
+                mediaFiles: [],
+                editPath: nil,
+                fxEditPath: fxPath,
                 totalFileSize: fileSizes[groupingKey],
                 modificationDate: modDates[groupingKey]
             ))

@@ -1604,7 +1604,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var selectionAnchorID: PhotoSet.ID? = nil
 
     private func fileCount(for photoSet: PhotoSet) -> Int {
-        photoSet.mediaFiles.count + (photoSet.editPath != nil ? 1 : 0)
+        photoSet.allFiles.count
     }
 
     private func setSingleSelectionState(_ newValue: Bool, at index: Int, id: PhotoSet.ID) {
@@ -3599,7 +3599,7 @@ final class PhotoLibraryViewModel: ObservableObject {
 
             if photoSet.isSelected {
                 cachedSelectedCount += 1
-                cachedSelectedFileCount += photoSet.mediaFiles.count + (photoSet.editPath != nil ? 1 : 0)
+                cachedSelectedFileCount += photoSet.allFiles.count
             }
             
             let pick = photoSet.pick ?? 0
@@ -3758,97 +3758,20 @@ final class PhotoLibraryViewModel: ObservableObject {
     // MARK: - DuckDevelop Companion Handoff & Batch Export
 
     private func preferredDevelopURL(for photo: PhotoSet) -> URL? {
-        let rawExtensions: Set<String> = ["raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"]
-        return photo.mediaFiles.first(where: { rawExtensions.contains($0.pathExtension.lowercased()) })
-            ?? photo.preferredPreviewURL
+        DuckDevelopLauncher.preferredDevelopURL(for: photo)
     }
 
     private func duckDevelopExecutableURL() -> URL? {
-        let candidates = [
-            "/Applications/DuckDevelop.app/Contents/MacOS/DuckDevelop",
-            "/Users/oliver/Documents/Projects/DuckDevelop/.build/release/DuckDevelop",
-            "/Users/oliver/Documents/Projects/DuckDevelop/.build/debug/DuckDevelop",
-        ]
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            return URL(fileURLWithPath: path)
-        }
-        return nil
-    }
-
-    private func isDuckDevelopRunning() -> Bool {
-        NSWorkspace.shared.runningApplications.contains {
-            $0.localizedName == "DuckDevelop" || $0.executableURL?.lastPathComponent == "DuckDevelop"
-        }
+        DuckDevelopLauncher.executableURL()
     }
 
     private func sendToDuckDevelop(action: String, urls: [URL], format: String = "JPEG", quality: Int = 92, outDir: URL? = nil) {
-        guard !urls.isEmpty else {
-            setStatusMessage("No photos to send to DuckDevelop")
-            return
+        switch DuckDevelopLauncher.send(action: action, urls: urls, format: format, quality: quality, outDir: outDir) {
+        case .success(let message):
+            setStatusMessage(message)
+        case .failure(let error):
+            setStatusMessage(error.localizedDescription)
         }
-        let paths = urls.map(\.path)
-        if isDuckDevelopRunning() {
-            var payload: [String: Any] = [
-                "action": action,
-                "paths": paths,
-                "format": format,
-                "quality": quality,
-            ]
-            if let outDir { payload["outDir"] = outDir.path }
-            DistributedNotificationCenter.default().postNotificationName(
-                Notification.Name("com.ducksort.duckdevelop.command"),
-                object: nil,
-                userInfo: payload,
-                deliverImmediately: true
-            )
-            if let running = NSWorkspace.shared.runningApplications.first(where: {
-                $0.localizedName == "DuckDevelop" || $0.executableURL?.lastPathComponent == "DuckDevelop"
-            }) {
-                running.unhide()
-                if let appURL = running.bundleURL, appURL.pathExtension == "app" {
-                    let config = NSWorkspace.OpenConfiguration()
-                    config.activates = true
-                    NSWorkspace.shared.openApplication(at: appURL, configuration: config)
-                } else {
-                    running.activate()
-                }
-            }
-            setStatusMessage(action == "export"
-                ? "Sent \(urls.count) photo(s) to DuckDevelop for \(format) export"
-                : "Opened \(urls.count) photo(s) in DuckDevelop")
-            return
-        }
-
-        guard let execURL = duckDevelopExecutableURL() else {
-            setStatusMessage("DuckDevelop app not found — build DuckDevelop first")
-            return
-        }
-        let listURL = FileManager.default.temporaryDirectory.appendingPathComponent("duckdevelop_handoff.txt")
-        try? paths.joined(separator: "\n").write(to: listURL, atomically: true, encoding: .utf8)
-
-        let proc = Process()
-        proc.executableURL = execURL
-        proc.arguments = ["--photos-file=\(listURL.path)"]
-        try? proc.run()
-
-        if action == "export", let outDir {
-            // Give DuckDevelop a moment to start its listener, then send the export command
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                DistributedNotificationCenter.default().postNotificationName(
-                    Notification.Name("com.ducksort.duckdevelop.command"),
-                    object: nil,
-                    userInfo: [
-                        "action": "export",
-                        "paths": paths,
-                        "format": format,
-                        "quality": quality,
-                        "outDir": outDir.path,
-                    ],
-                    deliverImmediately: true
-                )
-            }
-        }
-        setStatusMessage("Launched DuckDevelop with \(urls.count) photo(s)")
     }
 
     func openSelectedInDuckDevelop() {
@@ -3877,12 +3800,21 @@ final class PhotoLibraryViewModel: ObservableObject {
             set.baseName.caseInsensitiveCompare(stem) == .orderedSame &&
             (set.mediaFiles.first?.deletingLastPathComponent().standardizedFileURL.path == dir)
         }) else { return }
+        let isFXSidecar = sidecarURL.pathExtension.lowercased() == FileExtension.duckDevelopFX.rawValue
         if removed {
-            if photoSets[idx].editPath?.path == sidecarURL.path {
+            if isFXSidecar {
+                if photoSets[idx].fxEditPath?.standardizedFileURL.path == sidecarURL.standardizedFileURL.path {
+                    photoSets[idx].fxEditPath = nil
+                }
+            } else if photoSets[idx].editPath?.standardizedFileURL.path == sidecarURL.standardizedFileURL.path {
                 photoSets[idx].editPath = nil
             }
         } else {
-            photoSets[idx].editPath = sidecarURL
+            if isFXSidecar {
+                photoSets[idx].fxEditPath = sidecarURL
+            } else {
+                photoSets[idx].editPath = sidecarURL
+            }
         }
         updateDerivedState()
     }
@@ -3973,7 +3905,6 @@ final class PhotoLibraryViewModel: ObservableObject {
         try? fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stagingRoot) }
 
-        let rawExts: Set<String> = ["raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"]
         var jobs: [ManifestJob] = []
         var stampItems: [StampItem] = []
 
@@ -3988,8 +3919,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             guard let firstOrigFolder = folders.first else { continue }
 
             // Locate the untouched original RAW (or JPEG) & .duckdevelop & .xmp (check routed folder first in case of Move!)
-            let originalMedia = routed.photoSet.mediaFiles.first(where: { rawExts.contains($0.pathExtension.lowercased()) })
-                ?? routed.photoSet.preferredPreviewURL
+            let originalMedia = DuckDevelopLauncher.preferredDevelopURL(for: routed.photoSet)
             guard let origURL = originalMedia else { continue }
             let movedCandidate = firstOrigFolder.appendingPathComponent(origURL.lastPathComponent)
             let sourceURL = fm.fileExists(atPath: movedCandidate.path) ? movedCandidate : origURL

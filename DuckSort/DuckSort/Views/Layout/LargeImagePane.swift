@@ -162,12 +162,11 @@ struct LargeImagePane: View {
                             PhotoPeopleActions(photoID: photoSet.id)
                             Divider()
                             Button {
-                                if let url = photoSet.preferredPreviewURL {
-                                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                                }
+                                DuckDevelopLauncher.revealInFinder(photoSet)
                             } label: {
                                 Label("Reveal in Finder", systemImage: "folder")
                             }
+                            .disabled(photoSet.preferredPreviewURL == nil && photoSet.allFiles.isEmpty)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

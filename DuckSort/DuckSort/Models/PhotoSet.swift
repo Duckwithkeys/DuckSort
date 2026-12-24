@@ -3,7 +3,7 @@
 //  PhotomatorSort
 //
 //  Core data model representing a physical photo grouped with its
-//  matching sidecar files (RAW + HEIF + JPEG variants + .photo-edit).
+//  matching sidecar files (RAW + HEIF + JPEG variants + .duckdevelop / .duckdevelop-fx / .photo-edit).
 //  All files in a set share the same base filename.
 //
 //  Future expansion: add `tags`, `cameraModel`, `lensModel` properties

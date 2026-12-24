@@ -151,12 +151,11 @@ struct PhotoSetCell: View, Equatable {
             PhotoPeopleActions(photoID: photoSet.id)
             Divider()
             Button {
-                if let url = photoSet.preferredPreviewURL {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                }
+                DuckDevelopLauncher.revealInFinder(photoSet)
             } label: {
                 Label("Reveal in Finder", systemImage: "folder")
             }
+            .disabled(photoSet.preferredPreviewURL == nil && photoSet.allFiles.isEmpty)
         }
     }
 
@@ -370,50 +369,5 @@ private struct PhotoTagClipboardActions: View {
             library.pasteTags(to: targets)
         }
         .disabled(library.copiedTagIDs.isEmpty)
-    }
-}
-
-enum DuckDevelopLauncher {
-    private static let rawExts: Set<String> = ["raf", "arw", "cr2", "cr3", "nef", "dng", "orf", "rw2", "pef"]
-
-    static func open(photoSet: PhotoSet) {
-        guard let url = photoSet.mediaFiles.first(where: { rawExts.contains($0.pathExtension.lowercased()) })
-            ?? photoSet.preferredPreviewURL else { return }
-
-        if let running = NSWorkspace.shared.runningApplications.first(where: {
-            $0.localizedName == "DuckDevelop" ||
-            $0.bundleIdentifier == "com.oliver.DuckDevelop" ||
-            $0.executableURL?.lastPathComponent == "DuckDevelop"
-        }) {
-            DistributedNotificationCenter.default().postNotificationName(
-                Notification.Name("com.ducksort.duckdevelop.command"),
-                object: nil,
-                userInfo: ["action": "open", "paths": [url.path]],
-                deliverImmediately: true
-            )
-            running.unhide()
-            if let appURL = running.bundleURL, appURL.pathExtension == "app" {
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                NSWorkspace.shared.openApplication(at: appURL, configuration: config)
-            } else {
-                running.activate()
-            }
-            return
-        }
-
-        let candidates = [
-            "/Applications/DuckDevelop.app/Contents/MacOS/DuckDevelop",
-            "/Users/oliver/Documents/Projects/DuckDevelop/.build/out/Products/Release/DuckDevelop",
-            "/Users/oliver/Documents/Projects/DuckDevelop/.build/arm64-apple-macosx/release/DuckDevelop",
-            "/Users/oliver/Documents/Projects/DuckDevelop/.build/release/DuckDevelop",
-            "/Users/oliver/Documents/Projects/DuckDevelop/.build/debug/DuckDevelop",
-        ]
-        if let exec = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: exec)
-            p.arguments = ["--photo=\(url.path)"]
-            try? p.run()
-        }
     }
 }

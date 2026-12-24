@@ -16,11 +16,10 @@ struct FileGroupingResult: Sendable {
 
     /// Total number of physical files across all groups (media + sidecars).
     var totalFileCount: Int {
-        photoSets.reduce(0) { $0 + $1.mediaFiles.count }
-                  + photoSets.filter(\.hasEdit).count
+        photoSets.reduce(0) { $0 + $1.allFiles.count }
     }
 
-    /// How many sets have a Photomator edit sidecar.
+    /// How many sets have an edit sidecar.
     var editedCount: Int {
         photoSets.filter(\.hasEdit).count
     }
