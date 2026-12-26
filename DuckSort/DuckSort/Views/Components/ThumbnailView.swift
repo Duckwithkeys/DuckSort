@@ -36,7 +36,12 @@ struct ThumbnailView: View {
 
     var body: some View {
         let bucketed = ThumbnailService.bucketSize(for: size)
-        let displayedImage = loader.url == url ? loader.image : nil
+        let peekedImage: NSImage? = {
+            guard let url else { return nil }
+            return ThumbnailCache.global.peekImage(for: url, size: bucketed)
+                ?? ThumbnailCache.global.peekAnyCachedImage(for: url)
+        }()
+        let displayedImage = (loader.url == url ? loader.image : nil) ?? peekedImage
         let showSpinner = displayedImage == nil && url != nil && (loader.url != url || loader.isLoading)
 
         Color.clear
@@ -68,13 +73,17 @@ struct ThumbnailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
-            loader.image = nil
+            let initialPeek = url.flatMap {
+                ThumbnailCache.global.peekImage(for: $0, size: bucketed)
+                    ?? ThumbnailCache.global.peekAnyCachedImage(for: $0)
+            }
+            loader.image = initialPeek
             loader.url = url
             guard let url else {
                 loader.isLoading = false
                 return
             }
-            loader.isLoading = true
+            loader.isLoading = (initialPeek == nil)
             defer {
                 if loader.url == url {
                     loader.isLoading = false
@@ -83,10 +92,15 @@ struct ThumbnailView: View {
             guard let source = await ThumbnailService.shared.source(for: url),
                   !Task.isCancelled else { return }
             if let hit = ThumbnailCache.global.image(for: source, size: bucketed) {
-                loader.image = hit
+                if loader.image !== hit {
+                    loader.image = hit
+                }
                 return
             }
-            loader.image = ThumbnailCache.global.anyCachedImage(for: source)
+            let fallback = ThumbnailCache.global.anyCachedImage(for: source)
+            if loader.image !== fallback {
+                loader.image = fallback
+            }
             let scale = NSScreen.main?.backingScaleFactor ?? 2
 
             // Stage 1 (Instant, ~0.3–1 ms for ALL photo types: JPEG, HEIF, RAW):
@@ -643,6 +657,16 @@ final class ThumbnailCache {
         }
     }
 
+    /// Pure in-memory lookup with zero `stat()` syscalls (safe for MainActor scroll/render).
+    func peekImage(for url: URL, size: CGSize) -> NSImage? {
+        ThumbnailSource.peek(for: url).flatMap { image(for: $0, size: size) }
+    }
+
+    /// Pure in-memory multi-tier lookup with zero `stat()` syscalls.
+    func peekAnyCachedImage(for url: URL) -> NSImage? {
+        ThumbnailSource.peek(for: url).flatMap { anyCachedImage(for: $0) }
+    }
+
     func image(for url: URL, size: CGSize) -> NSImage? {
         ThumbnailSource(url).flatMap { image(for: $0, size: size) }
     }
@@ -682,6 +706,7 @@ final class ThumbnailCache {
         let ph = rep?.pixelsHigh ?? Int(image.size.height)
         let cost = Int(max(pw * ph * 4, 1))
         cache.setObject(image, forKey: source.key(size: size) as NSString, cost: cost)
+        ThumbnailSource.record(source)
     }
 
     /// Removes a single entry by URL + size.

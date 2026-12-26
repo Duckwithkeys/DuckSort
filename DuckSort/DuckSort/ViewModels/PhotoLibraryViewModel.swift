@@ -49,6 +49,9 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// array. Every method that previously did `photoSets.firstIndex(where:)`
     /// should go through this index instead.
     private var photoSetIndex: [UUID: Int] = [:]
+    /// O(1) lookup of a photo set's index in `filteredPhotoSets` by its ID.
+    private var filteredPhotoSetIndex: [UUID: Int] = [:]
+    private var isMutatingFilteredInPlace = false
     private var suppressDerivedUpdates = false
     private var derivedStateDirty = false
 
@@ -111,33 +114,69 @@ final class PhotoLibraryViewModel: ObservableObject {
         return Int(raw.rounded())
     }
 
+    private var knownCameraModels = Set<String>()
+    private var knownLensModels = Set<String>()
+    private var knownFocalLengths = Set<Int>()
+
     func rebuildEXIFFilterFacets() {
-        var cameras = Set<String>()
-        var lenses = Set<String>()
-        var focals = Set<Int>()
+        knownCameraModels.removeAll(keepingCapacity: true)
+        knownLensModels.removeAll(keepingCapacity: true)
+        knownFocalLengths.removeAll(keepingCapacity: true)
         for snapshot in photoMetadata.values {
             if let cam = Self.normalizedEXIFLabel(snapshot.cameraModel) {
-                cameras.insert(cam)
+                knownCameraModels.insert(cam)
             }
             if let lens = Self.normalizedEXIFLabel(snapshot.lensModel) {
-                lenses.insert(lens)
+                knownLensModels.insert(lens)
             }
             if let mm = Self.effectiveFocalLengthMM(for: snapshot) {
-                focals.insert(mm)
+                knownFocalLengths.insert(mm)
             }
         }
-        let sortedCameras = cameras.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let sortedLenses = lenses.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let sortedFocals = focals.sorted()
+        publishEXIFFilterFacets()
+    }
+
+    /// O(batchSize) incremental facet insertion used during background EXIF loading
+    /// so we avoid rescanning all `photoMetadata.values` (`O(N²)`) on every batch.
+    private func recordEXIFFacets<S: Sequence>(from snapshots: S) where S.Element == MetadataSnapshot {
+        var changed = false
+        for snapshot in snapshots {
+            if let cam = Self.normalizedEXIFLabel(snapshot.cameraModel),
+               knownCameraModels.insert(cam).inserted {
+                changed = true
+            }
+            if let lens = Self.normalizedEXIFLabel(snapshot.lensModel),
+               knownLensModels.insert(lens).inserted {
+                changed = true
+            }
+            if let mm = Self.effectiveFocalLengthMM(for: snapshot),
+               knownFocalLengths.insert(mm).inserted {
+                changed = true
+            }
+        }
+        if changed {
+            publishEXIFFilterFacets()
+        }
+    }
+
+    private func publishEXIFFilterFacets() {
+        let sortedCameras = knownCameraModels.sorted { PhotoSet.compareNaturalStrings($0, $1) == .orderedAscending }
+        let sortedLenses = knownLensModels.sorted { PhotoSet.compareNaturalStrings($0, $1) == .orderedAscending }
+        let sortedFocals = knownFocalLengths.sorted()
         if availableCameraModels != sortedCameras { availableCameraModels = sortedCameras }
         if availableLensModels != sortedLenses { availableLensModels = sortedLenses }
         if availableFocalLengths != sortedFocals { availableFocalLengths = sortedFocals }
     }
 
     func setPhotoMetadata(for id: UUID, metadata: MetadataSnapshot) {
+        let hadExisting = (photoMetadata[id] != nil)
         photoMetadata[id] = metadata
         photoDateCache.removeValue(forKey: id)
-        rebuildEXIFFilterFacets()
+        if hadExisting {
+            rebuildEXIFFilterFacets()
+        } else {
+            recordEXIFFacets(from: CollectionOfOne(metadata))
+        }
         setNeedsDerivedUpdate()
     }
     @Published private(set) var photoCaptions: [UUID: String] = [:]
@@ -405,13 +444,29 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Ephemeral — cleared when the photo changes.
     @Published private var dismissedSuggestions: Set<DismissedSuggestionKey> = []
     
+    private var settlePreloadTask: Task<Void, Never>?
+
     /// Large image viewer state
     @Published var focusedPhotoIndex: Int = 0 {
         didSet {
             // Clear dismissed suggestions when the photo changes
-            // (ephemeral per-session, per-photo).
-            dismissedSuggestions.removeAll()
-            preloadNeighbors(around: focusedPhotoIndex)
+            // (ephemeral per-session, per-photo) — only publish if non-empty.
+            if !dismissedSuggestions.isEmpty {
+                dismissedSuggestions.removeAll()
+            }
+            LargeImageLoader.noteNavigation()
+            scheduleSettledPreload(around: focusedPhotoIndex)
+        }
+    }
+
+    private func scheduleSettledPreload(around index: Int) {
+        settlePreloadTask?.cancel()
+        settlePreloadTask = Task { @MainActor [weak self] in
+            // Wait until rapid arrow-key scrubbing settles AND the active photo's
+            // own full-res decode has already claimed CPU/SSD bandwidth first.
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let self else { return }
+            self.preloadNeighbors(around: self.focusedPhotoIndex)
         }
     }
     @Published var isLargeImageViewerOpen: Bool = false
@@ -587,7 +642,10 @@ final class PhotoLibraryViewModel: ObservableObject {
                     guard let self else { return }
                     self.pendingTagStoreRefresh = false
                     self.updateGlobalCounts()
-                    self.updateDerivedState()
+                    if !self.selectedTagFilters.isEmpty {
+                        self.updateDerivedState()
+                    }
+                    self.tagRevision &+= 1
                     self.objectWillChange.send()
                 }
             }
@@ -695,7 +753,18 @@ final class PhotoLibraryViewModel: ObservableObject {
     
     // MARK: - Derived state
     
-    @Published private(set) var filteredPhotoSets: [PhotoSet] = []
+    /// Monotonic counter bumped whenever tag definitions or assignments change,
+    /// allowing `Equatable` grid wrappers to skip body evaluation on unrelated publishes.
+    private(set) var tagRevision: UInt64 = 0
+
+    @Published private(set) var filteredPhotoSets: [PhotoSet] = [] {
+        didSet {
+            guard !isMutatingFilteredInPlace else { return }
+            filteredPhotoSetIndex = Dictionary(
+                uniqueKeysWithValues: filteredPhotoSets.enumerated().map { ($1.id, $0) }
+            )
+        }
+    }
     
     var selectedPhotoSets: [PhotoSet] {
         photoSets.filter(\.isSelected)
@@ -875,6 +944,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         looseFiles = []
         photoSets = []
         photoMetadata = [:]
+        rebuildEXIFFilterFacets()
         photoCaptions = [:]
         visionSuggestionsCache = [:]
         photoDateCache = [:]
@@ -905,9 +975,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         sourceDirectories = urls
         photoSets = []
         photoMetadata = [:]
-        availableCameraModels = []
-        availableLensModels = []
-        availableFocalLengths = []
+        rebuildEXIFFilterFacets()
         photoCaptions = [:]
         failedSources = []
         errorMessage = nil
@@ -1547,7 +1615,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
 
         self.photoMetadata = metadataCache
-        self.rebuildEXIFFilterFacets()
+        self.recordEXIFFacets(from: results.lazy.map(\.metadata))
         if !batchTags.isEmpty {
             tagStore.setTagsBatch(batchTags)
         }
@@ -1623,8 +1691,16 @@ final class PhotoLibraryViewModel: ObservableObject {
             cachedSelectedFileCount = max(0, cachedSelectedFileCount - deltaFiles)
         }
 
-        if let filteredIndex = filteredPhotoSets.firstIndex(where: { $0.id == id }) {
+        if let filteredIndex = filteredPhotoSetIndex[id],
+           filteredIndex < filteredPhotoSets.count,
+           filteredPhotoSets[filteredIndex].id == id {
+            isMutatingFilteredInPlace = true
             filteredPhotoSets[filteredIndex].isSelected = newValue
+            isMutatingFilteredInPlace = false
+        } else if let filteredIndex = filteredPhotoSets.firstIndex(where: { $0.id == id }) {
+            isMutatingFilteredInPlace = true
+            filteredPhotoSets[filteredIndex].isSelected = newValue
+            isMutatingFilteredInPlace = false
         }
     }
 
@@ -1652,7 +1728,49 @@ final class PhotoLibraryViewModel: ObservableObject {
         for i in updatedFiltered.indices {
             updatedFiltered[i].isSelected = selectedIDs.contains(updatedFiltered[i].id)
         }
+        isMutatingFilteredInPlace = true
         filteredPhotoSets = updatedFiltered
+        isMutatingFilteredInPlace = false
+    }
+
+    func focusPhoto(id: PhotoSet.ID) {
+        if let idx = filteredPhotoSetIndex[id],
+           idx < filteredPhotoSets.count,
+           filteredPhotoSets[idx].id == id {
+            focusedPhotoIndex = idx
+        } else if let idx = filteredPhotoSets.firstIndex(where: { $0.id == id }) {
+            focusedPhotoIndex = idx
+        }
+    }
+
+    func focusAndSelectFromGrid(photoID: PhotoSet.ID, click: PhotoSetCell.MouseClick) {
+        if let idx = filteredPhotoSetIndex[photoID],
+           idx < filteredPhotoSets.count,
+           filteredPhotoSets[idx].id == photoID {
+            focusedPhotoIndex = idx
+        } else if let idx = filteredPhotoSets.firstIndex(where: { $0.id == photoID }) {
+            focusedPhotoIndex = idx
+        }
+        switch click {
+        case .plain:
+            replaceSelection(with: [photoID])
+            selectionAnchorID = photoID
+        case .shiftClick:
+            selectRange(to: photoID, additive: false)
+        case .commandClick:
+            toggleSelection(for: photoID)
+        }
+    }
+
+    func focusAndOpenInViewer(photoID: PhotoSet.ID) {
+        if let idx = filteredPhotoSetIndex[photoID],
+           idx < filteredPhotoSets.count,
+           filteredPhotoSets[idx].id == photoID {
+            focusedPhotoIndex = idx
+        } else if let idx = filteredPhotoSets.firstIndex(where: { $0.id == photoID }) {
+            focusedPhotoIndex = idx
+        }
+        openLargeImageViewer()
     }
 
     func toggleSelection(for id: PhotoSet.ID) {
@@ -1734,17 +1852,53 @@ final class PhotoLibraryViewModel: ObservableObject {
         let ids = ids.filter { canEdit($0) }
         guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
-        var updated = photoSets
+
+        let ratingFilterActive = (isFilterPopoverEnabled && filterRatingActive) || !selectedRatings.isEmpty
         var targetItems: [(photo: PhotoSet, tags: Set<String>, metadata: MetadataSnapshot?)] = []
-        for id in ids {
-            if let index = photoSetIndex[id] {
-                updated[index].rating = rating
-                let photo = updated[index]
-                let tags = Set(tagStore.assignedTags(for: id).map(\.name))
-                targetItems.append((photo, tags, photoMetadata[id]))
+        targetItems.reserveCapacity(ids.count)
+
+        if !ratingFilterActive {
+            // Fast O(|ids|) in-place path: neither membership nor sort order of
+            // `filteredPhotoSets` can change when no rating filter is active.
+            isMutatingSelectionOnly = true
+            isMutatingFilteredInPlace = true
+            for id in ids {
+                if let index = photoSetIndex[id] {
+                    let oldBucket = photoSets[index].rating ?? 0
+                    let newBucket = rating ?? 0
+                    if oldBucket != newBucket {
+                        if oldBucket >= 0 && oldBucket <= 5 {
+                            cachedRatingCounts[oldBucket] = max(0, (cachedRatingCounts[oldBucket] ?? 0) - 1)
+                        }
+                        if newBucket >= 0 && newBucket <= 5 {
+                            cachedRatingCounts[newBucket, default: 0] += 1
+                        }
+                    }
+                    photoSets[index].rating = rating
+                    if let fIdx = filteredPhotoSetIndex[id],
+                       fIdx < filteredPhotoSets.count,
+                       filteredPhotoSets[fIdx].id == id {
+                        filteredPhotoSets[fIdx].rating = rating
+                    }
+                    let photo = photoSets[index]
+                    let tags = Set(tagStore.assignedTags(for: id).map(\.name))
+                    targetItems.append((photo, tags, photoMetadata[id]))
+                }
             }
+            isMutatingFilteredInPlace = false
+            isMutatingSelectionOnly = false
+        } else {
+            var updated = photoSets
+            for id in ids {
+                if let index = photoSetIndex[id] {
+                    updated[index].rating = rating
+                    let photo = updated[index]
+                    let tags = Set(tagStore.assignedTags(for: id).map(\.name))
+                    targetItems.append((photo, tags, photoMetadata[id]))
+                }
+            }
+            photoSets = updated
         }
-        photoSets = updated
 
         if let rating {
             statusMessage = "Rated \(ids.count) photo set\(ids.count == 1 ? "" : "s") ★\(rating)."
@@ -1755,12 +1909,15 @@ final class PhotoLibraryViewModel: ObservableObject {
         registerUndo(beforeStates: before, actionName: "Rating")
 
         let itemsToWrite = targetItems
+        let captionsSnapshot: [UUID: String] = Dictionary(
+            uniqueKeysWithValues: ids.compactMap { id in photoCaptions[id].map { (id, $0) } }
+        )
         let reader = metadataReader
         let previousTask = tagTask
         tagTask = Task { @MainActor [weak self, xmpTagging] in
             _ = await previousTask?.result
             let errorText: String? = await Task.detached(priority: .utility) {
-                for item in itemsToWrite {
+                let err = await Self.runParallelXMPWrites(items: itemsToWrite) { item in
                     let snapshot = item.metadata ?? (item.photo.preferredPreviewURL.map { reader.metadata(for: $0) } ?? MetadataSnapshot())
                     do {
                         try xmpTagging.updatePermanentTags(
@@ -1770,11 +1927,27 @@ final class PhotoLibraryViewModel: ObservableObject {
                             tagNames: item.tags,
                             metadata: snapshot
                         )
+                        return nil
                     } catch {
                         return "Failed to write rating: \(error.localizedDescription)"
                     }
                 }
-                return nil
+                if err == nil {
+                    Self.refreshSQLiteCacheAfterXMPWrite(items: itemsToWrite.compactMap { item in
+                        guard let meta = item.metadata else { return nil }
+                        return (
+                            photo: item.photo,
+                            entry: CachedPhotoMetadataEntry(
+                                metadata: meta,
+                                sidecarTags: Array(item.tags),
+                                sidecarRating: rating,
+                                sidecarPick: item.photo.pick,
+                                sidecarDescription: captionsSnapshot[item.photo.id]
+                            )
+                        )
+                    })
+                }
+                return err
             }.value
             if let errorText {
                 self?.errorMessage = errorText
@@ -1791,17 +1964,53 @@ final class PhotoLibraryViewModel: ObservableObject {
         let ids = ids.filter { canEdit($0) }
         guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
-        var updated = photoSets
-        var targetItems: [(photo: PhotoSet, tags: Set<String>, metadata: MetadataSnapshot?)] = []
-        for id in ids {
-            if let index = photoSetIndex[id] {
-                updated[index].pick = pick
-                let photo = updated[index]
-                let tags = Set(tagStore.assignedTags(for: id).map(\.name))
-                targetItems.append((photo, tags, photoMetadata[id]))
-            }
+
+        let flagFilterActive = (isFilterPopoverEnabled && filterFlagActive) || !selectedFlags.isEmpty
+        let crossesRejectVisibility = (pick == -1) || ids.contains { id in
+            guard let index = photoSetIndex[id] else { return false }
+            return photoSets[index].pick == -1
         }
-        photoSets = updated
+
+        var targetItems: [(photo: PhotoSet, tags: Set<String>, metadata: MetadataSnapshot?)] = []
+        targetItems.reserveCapacity(ids.count)
+
+        if !flagFilterActive && !crossesRejectVisibility {
+            // Fast O(|ids|) in-place path for flagging / unflagging non-rejected photos.
+            isMutatingSelectionOnly = true
+            isMutatingFilteredInPlace = true
+            for id in ids {
+                if let index = photoSetIndex[id] {
+                    let oldPick = photoSets[index].pick ?? 0
+                    let newPick = pick ?? 0
+                    if oldPick != newPick {
+                        cachedFlagCounts[oldPick] = max(0, (cachedFlagCounts[oldPick] ?? 0) - 1)
+                        cachedFlagCounts[newPick, default: 0] += 1
+                    }
+                    photoSets[index].pick = pick
+                    if let fIdx = filteredPhotoSetIndex[id],
+                       fIdx < filteredPhotoSets.count,
+                       filteredPhotoSets[fIdx].id == id {
+                        filteredPhotoSets[fIdx].pick = pick
+                    }
+                    let photo = photoSets[index]
+                    let tags = Set(tagStore.assignedTags(for: id).map(\.name))
+                    targetItems.append((photo, tags, photoMetadata[id]))
+                }
+            }
+            isMutatingFilteredInPlace = false
+            isMutatingSelectionOnly = false
+        } else {
+            var updated = photoSets
+            for id in ids {
+                if let index = photoSetIndex[id] {
+                    updated[index].pick = pick
+                    let photo = updated[index]
+                    let tags = Set(tagStore.assignedTags(for: id).map(\.name))
+                    targetItems.append((photo, tags, photoMetadata[id]))
+                }
+            }
+            photoSets = updated
+        }
 
         if let pick {
             statusMessage = "Set pick flag (\(pick)) on \(ids.count) photo set\(ids.count == 1 ? "" : "s")."
@@ -1812,12 +2021,15 @@ final class PhotoLibraryViewModel: ObservableObject {
         registerUndo(beforeStates: before, actionName: "Pick Flag")
 
         let itemsToWrite = targetItems
+        let captionsSnapshot: [UUID: String] = Dictionary(
+            uniqueKeysWithValues: ids.compactMap { id in photoCaptions[id].map { (id, $0) } }
+        )
         let reader = metadataReader
         let previousTask = tagTask
         tagTask = Task { @MainActor [weak self, xmpTagging] in
             _ = await previousTask?.result
             let errorText: String? = await Task.detached(priority: .utility) {
-                for item in itemsToWrite {
+                let err = await Self.runParallelXMPWrites(items: itemsToWrite) { item in
                     let snapshot = item.metadata ?? (item.photo.preferredPreviewURL.map { reader.metadata(for: $0) } ?? MetadataSnapshot())
                     do {
                         try xmpTagging.updatePermanentTags(
@@ -1827,15 +2039,76 @@ final class PhotoLibraryViewModel: ObservableObject {
                             tagNames: item.tags,
                             metadata: snapshot
                         )
+                        return nil
                     } catch {
                         return "Failed to write pick flag: \(error.localizedDescription)"
                     }
                 }
-                return nil
+                if err == nil {
+                    Self.refreshSQLiteCacheAfterXMPWrite(items: itemsToWrite.compactMap { item in
+                        guard let meta = item.metadata else { return nil }
+                        return (
+                            photo: item.photo,
+                            entry: CachedPhotoMetadataEntry(
+                                metadata: meta,
+                                sidecarTags: Array(item.tags),
+                                sidecarRating: item.photo.rating,
+                                sidecarPick: pick,
+                                sidecarDescription: captionsSnapshot[item.photo.id]
+                            )
+                        )
+                    })
+                }
+                return err
             }.value
             if let errorText {
                 self?.errorMessage = errorText
             }
+        }
+    }
+
+    nonisolated private static func refreshSQLiteCacheAfterXMPWrite(
+        items: [(photo: PhotoSet, entry: CachedPhotoMetadataEntry)]
+    ) {
+        guard !items.isEmpty else { return }
+        let rows: [(mediaURL: URL, xmpURL: URL?, entry: CachedPhotoMetadataEntry)] = items.compactMap { photo, entry in
+            guard let mediaURL = photo.preferredPreviewURL else { return nil }
+            return (mediaURL, XMPTaggingService.xmpSidecarURLs(for: photo).first, entry)
+        }
+        guard !rows.isEmpty else { return }
+        SQLiteMetadataCache.shared.batchStore(rows)
+    }
+
+    nonisolated private static func runParallelXMPWrites<T: Sendable>(
+        items: [T],
+        maxConcurrency: Int = 12,
+        body: @Sendable @escaping (T) -> String?
+    ) async -> String? {
+        guard !items.isEmpty else { return nil }
+        if items.count == 1 {
+            return body(items[0])
+        }
+        return await withTaskGroup(of: String?.self) { group in
+            var inFlight = 0
+            var firstError: String? = nil
+            for item in items {
+                if inFlight >= maxConcurrency {
+                    if let maybeErr = await group.next(), let err = maybeErr, firstError == nil {
+                        firstError = err
+                    }
+                    inFlight -= 1
+                }
+                inFlight += 1
+                group.addTask {
+                    body(item)
+                }
+            }
+            for await maybeErr in group {
+                if let err = maybeErr, firstError == nil {
+                    firstError = err
+                }
+            }
+            return firstError
         }
     }
 
@@ -1866,43 +2139,67 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     private func restoreState(_ states: [CullingState]) {
         var updated = photoSets
+        var batchTags: [UUID: Set<UUID>] = [:]
+        batchTags.reserveCapacity(states.count)
         for state in states {
             if let index = photoSetIndex[state.photoSetID] {
                 updated[index].rating = state.rating
                 updated[index].pick = state.pick
-                tagStore.setTags(state.tagIDs, for: state.photoSetID)
+                batchTags[state.photoSetID] = state.tagIDs
             }
         }
+        if !batchTags.isEmpty {
+            tagStore.setTagsBatch(batchTags)
+        }
         photoSets = updated
+        updateDerivedState()
 
-        let targets = states.compactMap { state -> (photo: PhotoSet, tagIDs: Set<UUID>, metadata: MetadataSnapshot)? in
+        struct RestoreWriteItem: Sendable {
+            let photo: PhotoSet
+            let tagNames: Set<String>
+            let hasTags: Bool
+            let metadata: MetadataSnapshot?
+        }
+        let targets = states.compactMap { state -> RestoreWriteItem? in
             guard let index = photoSetIndex[state.photoSetID] else { return nil }
             let photo = photoSets[index]
-            let snapshot = photoMetadata[photo.id] ?? (photo.preferredPreviewURL != nil ? metadataReader.metadata(for: photo.preferredPreviewURL!) : MetadataSnapshot())
-            return (photo, state.tagIDs, snapshot)
+            let names = Set(state.tagIDs.compactMap { tagStore.tag(id: $0)?.name })
+            return RestoreWriteItem(
+                photo: photo,
+                tagNames: names,
+                hasTags: !state.tagIDs.isEmpty,
+                metadata: photoMetadata[photo.id]
+            )
         }
 
+        let reader = metadataReader
         let previousTask = tagTask
-        tagTask = Task { @MainActor [xmpTagging, tagStore] in
+        tagTask = Task { @MainActor [weak self, xmpTagging] in
             _ = await previousTask?.result
-            for target in targets {
-                do {
-                    let names = Set(target.tagIDs.compactMap { tagStore.tag(id: $0)?.name })
-                    try xmpTagging.updatePermanentTags(
-                        rating: target.photo.rating,
-                        pick: target.photo.pick,
-                        for: target.photo,
-                        tagNames: names,
-                        metadata: target.metadata
-                    )
-                    if target.tagIDs.isEmpty {
-                        try xmpTagging.clear(for: target.photo)
-                    } else {
-                        try xmpTagging.applyTagNames(names, to: target.photo, metadata: target.metadata)
+            let errorText: String? = await Task.detached(priority: .utility) {
+                await Self.runParallelXMPWrites(items: targets) { target in
+                    let snapshot = target.metadata ?? (target.photo.preferredPreviewURL.map { reader.metadata(for: $0) } ?? MetadataSnapshot())
+                    do {
+                        try xmpTagging.updatePermanentTags(
+                            rating: target.photo.rating,
+                            pick: target.photo.pick,
+                            for: target.photo,
+                            tagNames: target.tagNames,
+                            metadata: snapshot
+                        )
+                        if !target.hasTags {
+                            try xmpTagging.clear(for: target.photo)
+                        } else {
+                            try xmpTagging.applyTagNames(target.tagNames, to: target.photo, metadata: snapshot)
+                        }
+                        return nil
+                    } catch {
+                        return "Failed to sync XMP on undo/redo: \(error.localizedDescription)"
                     }
-                } catch {
-                    self.errorMessage = "Failed to sync XMP on undo/redo: \(error.localizedDescription)"
                 }
+            }.value
+            if let errorText {
+                self?.errorMessage = errorText
             }
         }
     }
@@ -2372,20 +2669,22 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
 
         if anyMissing {
+            var batch: [(photo: PhotoSet, tagIDs: Set<UUID>, remove: Bool)] = []
+            batch.reserveCapacity(targets.count)
             for entry in targets where !entry.hasTag {
                 let current = tagStore.assignedTagIDs(for: entry.photo.id)
-                commitTagChange(current.union([tagID]),
-                                for: entry.photo,
-                                remove: false)
+                batch.append((entry.photo, current.union([tagID]), false))
             }
+            commitTagChanges(batch)
             statusMessage = "Applied \(tag.name) to \(photos.count) photo set\(photos.count == 1 ? "" : "s")."
         } else {
+            var batch: [(photo: PhotoSet, tagIDs: Set<UUID>, remove: Bool)] = []
+            batch.reserveCapacity(targets.count)
             for entry in targets {
                 let current = tagStore.assignedTagIDs(for: entry.photo.id).subtracting([tagID])
-                commitTagChange(current,
-                                for: entry.photo,
-                                remove: current.isEmpty)
+                batch.append((entry.photo, current, current.isEmpty))
             }
+            commitTagChanges(batch)
             if photos.count == 1 {
                 statusMessage = "Removed \(tag.name) from \(photos[0].baseName)."
             } else {
@@ -2440,7 +2739,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
 
         var beforeStates: [CullingState] = []
-        var changedCount = 0
+        var batch: [(photo: PhotoSet, tagIDs: Set<UUID>, remove: Bool)] = []
 
         for photo in photos {
             let current = tagStore.assignedTagIDs(for: photo.id)
@@ -2452,8 +2751,11 @@ final class PhotoLibraryViewModel: ObservableObject {
                 pick: photo.pick,
                 tagIDs: current
             ))
-            commitTagChange(merged, for: photo, remove: false)
-            changedCount += 1
+            batch.append((photo, merged, false))
+        }
+        let changedCount = batch.count
+        if !batch.isEmpty {
+            commitTagChanges(batch)
         }
 
         if !beforeStates.isEmpty {
@@ -2802,25 +3104,76 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
     
     private func commitTagChange(_ tagIDs: Set<UUID>, for photo: PhotoSet, remove: Bool) {
-        tagStore.setTags(tagIDs, for: photo.id)
-        
-        let names = tagIDs.compactMap { tagStore.tag(id: $0)?.name }
-        let nameSet = Set(names)
-        let existingSnapshot = photoMetadata[photo.id]
+        commitTagChanges([(photo: photo, tagIDs: tagIDs, remove: remove)])
+    }
+
+    private func commitTagChanges(_ changes: [(photo: PhotoSet, tagIDs: Set<UUID>, remove: Bool)]) {
+        guard !changes.isEmpty else { return }
+        if changes.count == 1 {
+            tagStore.setTags(changes[0].tagIDs, for: changes[0].photo.id)
+        } else {
+            var batchMap: [UUID: Set<UUID>] = [:]
+            batchMap.reserveCapacity(changes.count)
+            for item in changes {
+                batchMap[item.photo.id] = item.tagIDs
+            }
+            tagStore.setTagsBatch(batchMap)
+        }
+
+        struct TagWriteJob: Sendable {
+            let photo: PhotoSet
+            let nameSet: Set<String>
+            let remove: Bool
+            let existingSnapshot: MetadataSnapshot?
+            let caption: String?
+        }
+        let jobs = changes.map { item -> TagWriteJob in
+            let names = Set(item.tagIDs.compactMap { tagStore.tag(id: $0)?.name })
+            return TagWriteJob(
+                photo: item.photo,
+                nameSet: names,
+                remove: item.remove,
+                existingSnapshot: photoMetadata[item.photo.id],
+                caption: photoCaptions[item.photo.id]
+            )
+        }
         let reader = metadataReader
         let previousTask = tagTask
         tagTask = Task { @MainActor [weak self, xmpTagging] in
             _ = await previousTask?.result
-            let result: Result<Void, Error> = await Task.detached(priority: .utility) {
-                if remove {
-                    return Result { try xmpTagging.clear(for: photo) }
-                } else {
-                    let snapshot = existingSnapshot ?? (photo.preferredPreviewURL.map { reader.metadata(for: $0) } ?? MetadataSnapshot())
-                    return Result { try xmpTagging.applyTagNames(nameSet, to: photo, metadata: snapshot) }
+            let errorText: String? = await Task.detached(priority: .utility) {
+                let err = await Self.runParallelXMPWrites(items: jobs) { job in
+                    do {
+                        if job.remove {
+                            try xmpTagging.clear(for: job.photo)
+                        } else {
+                            let snapshot = job.existingSnapshot ?? (job.photo.preferredPreviewURL.map { reader.metadata(for: $0) } ?? MetadataSnapshot())
+                            try xmpTagging.applyTagNames(job.nameSet, to: job.photo, metadata: snapshot)
+                        }
+                        return nil
+                    } catch {
+                        return error.localizedDescription
+                    }
                 }
+                if err == nil {
+                    Self.refreshSQLiteCacheAfterXMPWrite(items: jobs.compactMap { job in
+                        guard let meta = job.existingSnapshot else { return nil }
+                        return (
+                            photo: job.photo,
+                            entry: CachedPhotoMetadataEntry(
+                                metadata: meta,
+                                sidecarTags: job.remove ? [] : Array(job.nameSet),
+                                sidecarRating: job.photo.rating,
+                                sidecarPick: job.photo.pick,
+                                sidecarDescription: job.caption
+                            )
+                        )
+                    })
+                }
+                return err
             }.value
-            if case .failure(let error) = result {
-                self?.errorMessage = error.localizedDescription
+            if let errorText {
+                self?.errorMessage = errorText
             }
         }
     }
@@ -2834,18 +3187,28 @@ final class PhotoLibraryViewModel: ObservableObject {
         let ids = selected.map(\.id)
         let before = captureState(for: ids)
         let previousTask = tagTask
-        // Update in-memory tagStore + undo immediately so rapid edits remain ordered.
+        // Update in-memory tagStore + undo in a single batch so rapid edits remain ordered.
+        var emptyBatch: [UUID: Set<UUID>] = [:]
+        emptyBatch.reserveCapacity(selected.count)
         for photo in selected {
-            tagStore.clearTags(for: photo.id)
+            emptyBatch[photo.id] = []
         }
+        tagStore.setTagsBatch(emptyBatch)
         registerUndo(beforeStates: before, actionName: "Clear Tags")
         statusMessage = "Clearing tags for \(selected.count) selected photo sets..."
         tagTask = Task { @MainActor [weak self, xmpTagging] in
             _ = await previousTask?.result
             let result: Result<Void, Error> = await Task.detached(priority: .utility) {
-                for photo in selected {
-                    try Task.checkCancellation()
-                    try xmpTagging.clear(for: photo)
+                try Task.checkCancellation()
+                if let err = await Self.runParallelXMPWrites(items: selected, body: { photo in
+                    do {
+                        try xmpTagging.clear(for: photo)
+                        return nil
+                    } catch {
+                        return error.localizedDescription
+                    }
+                }) {
+                    throw NSError(domain: "DuckSort.XMP", code: 1, userInfo: [NSLocalizedDescriptionKey: err])
                 }
             }.result
             guard let self else { return }
@@ -3369,11 +3732,16 @@ final class PhotoLibraryViewModel: ObservableObject {
             if let subfolderPath {
                 let subfolderPrefix = subfolderPath.hasSuffix("/") ? subfolderPath : subfolderPath + "/"
                 var matches = false
-                for fileURL in photoSet.mediaFiles {
-                    let filePath = fileURL.standardizedFileURL.path
-                    if filePath == subfolderPath || filePath.hasPrefix(subfolderPrefix) {
-                        matches = true
-                        break
+                if let parentPath = photoSet.parentDirectoryPath,
+                   (parentPath == subfolderPath || parentPath.hasPrefix(subfolderPrefix)) {
+                    matches = true
+                } else if photoSet.mediaFiles.count > 1 {
+                    for fileURL in photoSet.mediaFiles.dropFirst() {
+                        let filePath = fileURL.path
+                        if filePath == subfolderPath || filePath.hasPrefix(subfolderPrefix) {
+                            matches = true
+                            break
+                        }
                     }
                 }
                 if !matches { continue }
@@ -3435,7 +3803,7 @@ final class PhotoLibraryViewModel: ObservableObject {
 
             // 7. Header: File Name search with conditions
             if isFilterPopoverEnabled && filterNameActive && hasNameFilter {
-                let baseName = photoSet.baseName.lowercased()
+                let baseName = photoSet.lowercasedBaseName
                 switch nameFilterCondition {
                 case .contains:
                     if !baseName.contains(nameQuery) { continue }
@@ -3494,7 +3862,7 @@ final class PhotoLibraryViewModel: ObservableObject {
 
             // 9. Standard search bar filter (caption / baseName)
             if hasSearchQuery {
-                if !photoSet.baseName.lowercased().contains(textQuery),
+                if !photoSet.lowercasedBaseName.contains(textQuery),
                    !(photoCaptions[photoSet.id]?.lowercased().contains(textQuery) ?? false) {
                     continue
                 }
@@ -3504,24 +3872,32 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
 
         // Apply Sorting dynamically based on Top Header rules
-        list.sort { lhs, rhs in
-            let ascending = (sortDirection == .ascending)
-            switch sortOrder {
-            case .name:
-                let result = lhs.baseName.localizedStandardCompare(rhs.baseName)
+        let ascending = (sortDirection == .ascending)
+        switch sortOrder {
+        case .name:
+            list.sort { lhs, rhs in
+                let result = PhotoSet.compareBaseNames(lhs, rhs)
                 return ascending ? (result == .orderedAscending) : (result == .orderedDescending)
-            case .date:
-                let d1 = photoDate(for: lhs)
-                let d2 = photoDate(for: rhs)
+            }
+        case .date:
+            var dates = [UUID: Date](minimumCapacity: list.count)
+            for item in list { dates[item.id] = photoDate(for: item) }
+            list.sort { lhs, rhs in
+                let d1 = dates[lhs.id] ?? .distantPast
+                let d2 = dates[rhs.id] ?? .distantPast
                 if d1 == d2 {
-                    return lhs.baseName.localizedStandardCompare(rhs.baseName) == .orderedAscending
+                    return PhotoSet.compareBaseNames(lhs, rhs) == .orderedAscending
                 }
                 return ascending ? (d1 < d2) : (d1 > d2)
-            case .size:
-                let s1 = photoFileSize(for: lhs)
-                let s2 = photoFileSize(for: rhs)
+            }
+        case .size:
+            var sizes = [UUID: Int64](minimumCapacity: list.count)
+            for item in list { sizes[item.id] = photoFileSize(for: item) }
+            list.sort { lhs, rhs in
+                let s1 = sizes[lhs.id] ?? 0
+                let s2 = sizes[rhs.id] ?? 0
                 if s1 == s2 {
-                    return lhs.baseName.localizedStandardCompare(rhs.baseName) == .orderedAscending
+                    return PhotoSet.compareBaseNames(lhs, rhs) == .orderedAscending
                 }
                 return ascending ? (s1 < s2) : (s1 > s2)
             }

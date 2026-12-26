@@ -49,6 +49,8 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
     // MARK: - Cached stored properties
     let displayName: String
+    let lowercasedBaseName: String
+    let parentDirectoryPath: String?
     let preferredPreviewURL: URL?
     let mediaFormats: PhotoSetMediaFormats
     let formatLabel: String
@@ -129,6 +131,8 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
 
         self.displayName = baseName.replacingOccurrences(of: "_", with: " ")
                                    .replacingOccurrences(of: "-", with: " ")
+        self.lowercasedBaseName = baseName.lowercased()
+        self.parentDirectoryPath = sortedFiles.first?.deletingLastPathComponent().standardizedFileURL.path
 
         self.preferredPreviewURL = sortedFiles.first
 
@@ -161,6 +165,97 @@ struct PhotoSet: Identifiable, Hashable, Sendable {
         if hasHeif { parts.append("HEIF") }
         if hasJpeg { parts.append("JPEG") }
         self.formatLabel = parts.isEmpty ? "MEDIA" : parts.joined(separator: " + ")
+    }
+
+    // MARK: - Fast Natural Filename Comparator
+
+    /// Zero-allocation ASCII natural comparator matching Finder / `localizedStandardCompare`
+    /// for typical camera filenames (`DSCF0142`, `IMG_1024`, `Photo2` < `Photo10`),
+    /// delegating to `localizedStandardCompare` only on non-ASCII bytes or exact primary ties.
+    nonisolated static func compareBaseNames(_ lhs: PhotoSet, _ rhs: PhotoSet) -> ComparisonResult {
+        compareNaturalStrings(lhs.baseName, rhs.baseName)
+    }
+
+    nonisolated static func compareNaturalStrings(_ a: String, _ b: String) -> ComparisonResult {
+        if a == b { return .orderedSame }
+        let ua = Array(a.utf8)
+        let ub = Array(b.utf8)
+        var i = 0
+        var j = 0
+        let na = ua.count
+        let nb = ub.count
+        var hadSubtleTie = false
+
+        @inline(__always) func isDigit(_ c: UInt8) -> Bool { c >= 0x30 && c <= 0x39 }
+        @inline(__always) func isAlpha(_ c: UInt8) -> Bool { (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) }
+        @inline(__always) func toLower(_ c: UInt8) -> UInt8 { (c >= 0x41 && c <= 0x5A) ? (c &+ 32) : c }
+
+        while i < na && j < nb {
+            let ca = ua[i]
+            let cb = ub[j]
+            if ca >= 0x80 || cb >= 0x80 {
+                return a.localizedStandardCompare(b)
+            }
+            if isDigit(ca) && isDigit(cb) {
+                let startA = i
+                while i < na && ua[i] == 0x30 { i &+= 1 }
+                let sigStartA = i
+                while i < na && isDigit(ua[i]) { i &+= 1 }
+                let sigLenA = i &- sigStartA
+
+                let startB = j
+                while j < nb && ub[j] == 0x30 { j &+= 1 }
+                let sigStartB = j
+                while j < nb && isDigit(ub[j]) { j &+= 1 }
+                let sigLenB = j &- sigStartB
+
+                if sigLenA != sigLenB {
+                    return sigLenA < sigLenB ? .orderedAscending : .orderedDescending
+                }
+                for k in 0..<sigLenA {
+                    let da = ua[sigStartA &+ k]
+                    let db = ub[sigStartB &+ k]
+                    if da != db {
+                        return da < db ? .orderedAscending : .orderedDescending
+                    }
+                }
+                if (i &- startA) != (j &- startB) {
+                    hadSubtleTie = true
+                }
+                continue
+            }
+            // Equal ASCII punctuation/space separator ('_' == '_', '-' == '-'): advance directly.
+            if ca == cb && !isAlpha(ca) {
+                i &+= 1
+                j &+= 1
+                continue
+            }
+            // Differing punctuation (e.g. '-' vs '_', where ICU sorts '_' before '-') or
+            // punctuation vs alphanumeric: delegate to ICU so collation matches Finder 100%.
+            if (!isAlpha(ca) && !isDigit(ca)) || (!isAlpha(cb) && !isDigit(cb)) {
+                return a.localizedStandardCompare(b)
+            }
+            if isDigit(ca) || isDigit(cb) {
+                return ca < cb ? .orderedAscending : .orderedDescending
+            }
+            let la = toLower(ca)
+            let lb = toLower(cb)
+            if la != lb {
+                return la < lb ? .orderedAscending : .orderedDescending
+            }
+            if ca != cb {
+                hadSubtleTie = true
+            }
+            i &+= 1
+            j &+= 1
+        }
+        if i == na && j == nb {
+            return hadSubtleTie ? a.localizedStandardCompare(b) : .orderedSame
+        }
+        if hadSubtleTie {
+            return a.localizedStandardCompare(b)
+        }
+        return i == na ? .orderedAscending : .orderedDescending
     }
 
     // MARK: - Hashable / Equatable

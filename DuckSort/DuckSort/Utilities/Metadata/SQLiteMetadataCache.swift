@@ -10,6 +10,7 @@
 //  tags, and captions in ~15–30 ms instead of re-parsing thousands of files.
 //
 
+import Darwin
 import Foundation
 import SQLite3
 
@@ -76,19 +77,29 @@ final class SQLiteMetadataCache: @unchecked Sendable {
         sqlite3_exec(handle, createSQL, nil, nil, nil)
     }
 
-    /// Computes lightweight file fingerprint `(mtime, fileSize, xmpMtime)` using stat().
+    /// Computes lightweight file fingerprint `(mtime, fileSize, xmpMtime)` using
+    /// stack-allocated POSIX `stat()` with zero Objective-C heap allocations.
     nonisolated static func fingerprint(for mediaURL: URL, xmpURL: URL?) -> (mtime: Double, fileSize: Int64, xmpMtime: Double) {
-        let fm = FileManager.default
-        let mediaAttrs = try? fm.attributesOfItem(atPath: mediaURL.path)
-        let mtime = (mediaAttrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let size = (mediaAttrs?[.size] as? Int64) ?? 0
-        let xmpMtime: Double
-        if let xmpURL,
-           let xmpAttrs = try? fm.attributesOfItem(atPath: xmpURL.path),
-           let xmpDate = xmpAttrs[.modificationDate] as? Date {
-            xmpMtime = xmpDate.timeIntervalSince1970
-        } else {
-            xmpMtime = -1
+        var mediaStat = stat()
+        var mtime: Double = 0
+        var size: Int64 = 0
+        if mediaURL.withUnsafeFileSystemRepresentation({ path in
+            guard let path else { return false }
+            return stat(path, &mediaStat) == 0
+        }) {
+            mtime = Double(mediaStat.st_mtimespec.tv_sec) + Double(mediaStat.st_mtimespec.tv_nsec) * 1e-9
+            size = Int64(mediaStat.st_size)
+        }
+
+        var xmpMtime: Double = -1
+        if let xmpURL {
+            var xmpStat = stat()
+            if xmpURL.withUnsafeFileSystemRepresentation({ path in
+                guard let path else { return false }
+                return stat(path, &xmpStat) == 0
+            }) {
+                xmpMtime = Double(xmpStat.st_mtimespec.tv_sec) + Double(xmpStat.st_mtimespec.tv_nsec) * 1e-9
+            }
         }
         return (mtime, size, xmpMtime)
     }

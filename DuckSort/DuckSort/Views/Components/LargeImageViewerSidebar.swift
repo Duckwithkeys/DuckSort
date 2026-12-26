@@ -29,14 +29,15 @@ struct LargeImageViewerSidebar: View {
                             sectionHeader("TAGS")
                             Spacer()
                             if let photo = viewModel.currentFocusedPhotoSet {
+                                let assignedIDs = viewModel.tagStore.assignedTagIDs(for: photo.id)
                                 Menu {
                                     ForEach(viewModel.tagStore.categories) { category in
                                         let catTags = viewModel.tags(in: category.id)
                                         if !catTags.isEmpty {
                                             Section(category.name) {
                                                 ForEach(catTags) { tag in
+                                                    let isAssigned = assignedIDs.contains(tag.id)
                                                     Button {
-                                                        let isAssigned = viewModel.assignedTags(for: photo).contains(where: { $0.id == tag.id })
                                                         if isAssigned {
                                                             viewModel.removeTag(tag, from: photo.id)
                                                         } else {
@@ -44,7 +45,6 @@ struct LargeImageViewerSidebar: View {
                                                         }
                                                         dismissFocus()
                                                     } label: {
-                                                        let isAssigned = viewModel.assignedTags(for: photo).contains(where: { $0.id == tag.id })
                                                         Label(tag.name, systemImage: isAssigned ? "checkmark" : "tag")
                                                     }
                                                 }

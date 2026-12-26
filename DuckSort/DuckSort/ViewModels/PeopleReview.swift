@@ -61,24 +61,92 @@ enum FaceClusters {
         let members = Set(roster.active.flatMap { roster.members[$0] ?? [] })
         let eligible = references.filter { roster.scope != .groupOnly || members.contains($0.key) }
         guard !eligible.isEmpty else { return [:] }
+
+        struct ReferenceBucketKey: Hashable {
+            let selection: FaceModelSelection
+            let dim: Int
+        }
+        struct ReferenceBucket {
+            let count: Int
+            let dim: Int
+            var matrix: [Float] = []
+            var names: [String] = []
+            var isMember: [Bool] = []
+        }
+
+        // Pack confirmed references once per (model, dim) into contiguous row-major
+        // matrices so every candidate face evaluates all references in one AMX/SIMD
+        // `cblas_sgemv` call instead of `O(faces * references)` scalar `vDSP.dot` calls.
+        var rawBuckets: [ReferenceBucketKey: (matrix: [Float], names: [String], isMember: [Bool], count: Int)] = [:]
+        for (id, ref) in eligible {
+            let dim = ref.embedding.values.count
+            guard dim > 0 else { continue }
+            let key = ReferenceBucketKey(selection: ref.embedding.selection, dim: dim)
+            var entry = rawBuckets[key] ?? (matrix: [], names: [], isMember: [], count: 0)
+            entry.matrix.append(contentsOf: ref.embedding.values)
+            entry.names.append(ref.name)
+            entry.isMember.append(members.contains(id))
+            entry.count += 1
+            rawBuckets[key] = entry
+        }
+        let buckets: [ReferenceBucketKey: ReferenceBucket] = rawBuckets.mapValues { keyVal in
+            ReferenceBucket(
+                count: keyVal.count,
+                dim: keyVal.count > 0 ? keyVal.matrix.count / keyVal.count : 0,
+                matrix: keyVal.matrix,
+                names: keyVal.names,
+                isMember: keyVal.isMember
+            )
+        }
+
+        var rawScores: [Float] = []
         var groups: [String: [UUID]] = [:]
         var groupSets: [String: Set<UUID>] = [:]
         for (index, photo) in photos.enumerated() {
             if Task.isCancelled { return [:] }
             var best: [String: (id: UUID, score: Float)] = [:]
             for face in photo {
+                let dim = face.embedding.values.count
+                let key = ReferenceBucketKey(selection: face.embedding.selection, dim: dim)
+                guard let bucket = buckets[key], bucket.count > 0 else { continue }
+
+                if rawScores.count < bucket.count {
+                    rawScores = [Float](repeating: 0, count: max(bucket.count * 2, 64))
+                }
+                face.embedding.values.withUnsafeBufferPointer { xBuf in
+                    bucket.matrix.withUnsafeBufferPointer { mBuf in
+                        rawScores.withUnsafeMutableBufferPointer { sBuf in
+                            cblas_sgemv(
+                                CblasRowMajor,
+                                CblasNoTrans,
+                                Int32(bucket.count),
+                                Int32(bucket.dim),
+                                1.0,
+                                mBuf.baseAddress,
+                                Int32(bucket.dim),
+                                xBuf.baseAddress,
+                                1,
+                                0.0,
+                                sBuf.baseAddress,
+                                1
+                            )
+                        }
+                    }
+                }
+
                 var scores: [String: Float] = [:]
                 var preferred: [String: Float] = [:]
                 var votes: [String: Int] = [:]
                 let rejected = roster.rejected?[face.id] ?? []
-                for (id, ref) in eligible {
-                    guard ref.embedding.selection == face.embedding.selection,
-                          ref.embedding.values.count == face.embedding.values.count else { continue }
-                    let score = vDSP.dot(ref.embedding.values, face.embedding.values)
+                for r in 0..<bucket.count {
+                    let score = rawScores[r]
                     guard score >= 0.45 else { continue }
-                    votes[ref.name, default: 0] += 1
-                    scores[ref.name] = max(scores[ref.name] ?? 0, score)
-                    if members.contains(id) { preferred[ref.name] = max(preferred[ref.name] ?? 0, score) }
+                    let name = bucket.names[r]
+                    votes[name, default: 0] += 1
+                    scores[name] = max(scores[name] ?? 0, score)
+                    if bucket.isMember[r] {
+                        preferred[name] = max(preferred[name] ?? 0, score)
+                    }
                 }
                 // Only direct matches to confirmed faces vote. A proposed match cannot recruit more faces.
                 guard let strongest = scores.values.max() else { continue }

@@ -43,9 +43,6 @@ struct LargeImageViewer: View {
                     .padding(.bottom, Theme.Space.s12)
                     .padding(.top, Theme.Space.s12)
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                    }
                     .overlay(alignment: .bottom) {
                         if let toast = viewModel.cullingToast {
                             HStack(spacing: Theme.Space.s6) {

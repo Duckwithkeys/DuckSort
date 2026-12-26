@@ -7,6 +7,7 @@ import SwiftUI
 
 struct FilmstripView: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
+    @State private var prefetchTask: Task<Void, Never>? = nil
 
     private static let thumbSize = CGSize(width: 72, height: 48)
 
@@ -23,18 +24,16 @@ struct FilmstripView: View {
                             let isFocused = photoSet.id == focusedID
                             let previewURL = photoSet.preferredPreviewURL
 
-                            FilmstripThumbnailCell(
+                            EquatableView(content: FilmstripThumbnailCell(
                                 photoSet: photoSet,
                                 previewURL: previewURL,
                                 isFocused: isFocused,
                                 onSelect: {
-                                    if let idx = viewModel.filteredPhotoSets.firstIndex(where: { $0.id == photoSet.id }) {
-                                        withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
-                                            viewModel.focusedPhotoIndex = idx
-                                        }
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+                                        viewModel.focusPhoto(id: photoSet.id)
                                     }
                                 }
-                            )
+                            ))
                             .id(photoSet.id)
                         }
                     }
@@ -46,14 +45,17 @@ struct FilmstripView: View {
                         let targetID = viewModel.filteredPhotoSets[newIndex].id
                         scrollProxy.scrollTo(targetID, anchor: .center)
                     }
-                    prefetchNeighbors(around: newIndex)
+                    schedulePrefetchNeighbors(around: newIndex, immediate: false)
                 }
                 .onAppear {
                     if viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < viewModel.filteredPhotoSets.count {
                         let targetID = viewModel.filteredPhotoSets[viewModel.focusedPhotoIndex].id
                         scrollProxy.scrollTo(targetID, anchor: .center)
                     }
-                    prefetchNeighbors(around: viewModel.focusedPhotoIndex)
+                    schedulePrefetchNeighbors(around: viewModel.focusedPhotoIndex, immediate: true)
+                }
+                .onDisappear {
+                    prefetchTask?.cancel()
                 }
             }
 
@@ -73,38 +75,56 @@ struct FilmstripView: View {
         .background(.regularMaterial)
     }
 
-    /// Warm the thumbnail cache for photos around the focused index so
-    /// scrubbing the filmstrip reveals fully decoded thumbs instantly
-    /// instead of waiting for each `ThumbnailView.task` to kick off.
-    private func prefetchNeighbors(around index: Int) {
-        let list = viewModel.filteredPhotoSets
-        guard !list.isEmpty else { return }
-        let window = 12
-        let start = max(0, index - window)
-        let end = min(list.count - 1, index + window)
-        guard start <= end else { return }
-        let bucketed = ThumbnailService.bucketSize(for: Self.thumbSize)
+    /// Warm the thumbnail cache for photos around the focused index using
+    /// zero-syscall `peekImage` checks and cancelling stale prefetch tasks
+    /// during rapid X-H2S 40 fps burst arrow-key scrubbing.
+    private func schedulePrefetchNeighbors(around index: Int, immediate: Bool) {
+        prefetchTask?.cancel()
         let scale = NSScreen.main?.backingScaleFactor ?? 2
-        var urlsToPrefetch: [URL] = []
-        urlsToPrefetch.reserveCapacity(end - start + 1)
-        for i in start...end {
-            guard let url = list[i].preferredPreviewURL else { continue }
-            if ThumbnailCache.global.image(for: url, size: bucketed) != nil { continue }
-            urlsToPrefetch.append(url)
-        }
-        if !urlsToPrefetch.isEmpty {
-            ThumbnailService.prefetch(urls: urlsToPrefetch, size: bucketed, scale: scale)
+        prefetchTask = Task { @MainActor in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled else { return }
+            }
+            let list = viewModel.filteredPhotoSets
+            guard !list.isEmpty else { return }
+            let clampedIdx = max(0, min(index, list.count - 1))
+            let window = 12
+            let start = max(0, clampedIdx - window)
+            let end = min(list.count - 1, clampedIdx + window)
+            guard start <= end else { return }
+            let bucketed = ThumbnailService.bucketSize(for: Self.thumbSize)
+            var urlsToPrefetch: [URL] = []
+            urlsToPrefetch.reserveCapacity(end - start + 1)
+            for i in start...end {
+                guard let url = list[i].preferredPreviewURL else { continue }
+                if ThumbnailCache.global.peekImage(for: url, size: bucketed) != nil { continue }
+                urlsToPrefetch.append(url)
+            }
+            guard !urlsToPrefetch.isEmpty, !Task.isCancelled else { return }
+            let worker = ThumbnailService.prefetch(urls: urlsToPrefetch, size: bucketed, scale: scale)
+            await withTaskCancellationHandler {
+                _ = await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
         }
     }
 }
 
-struct FilmstripThumbnailCell: View {
+struct FilmstripThumbnailCell: View, Equatable {
     let photoSet: PhotoSet
     let previewURL: URL?
     let isFocused: Bool
     let onSelect: () -> Void
 
     @State private var isHovered = false
+
+    nonisolated static func == (lhs: FilmstripThumbnailCell, rhs: FilmstripThumbnailCell) -> Bool {
+        lhs.photoSet == rhs.photoSet &&
+        lhs.previewURL == rhs.previewURL &&
+        lhs.isFocused == rhs.isFocused
+    }
 
     var body: some View {
         Button(action: onSelect) {

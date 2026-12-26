@@ -3,8 +3,8 @@
 //  PhotomatorSort
 //
 //  Full-canvas image viewer for the culling flow. Displays the focused
-//  photo at high resolution with pan/zoom support. Uses QuickLook
-//  thumbnailing for fast initial load.
+//  photo at high resolution with native 120 Hz cursor-anchored zoom,
+//  two-finger trackpad momentum panning, and instant settle full-res pop-in.
 //
 
 import AppKit
@@ -13,6 +13,9 @@ import SwiftUI
 import ImageIO
 
 final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
+    static let minZoom: CGFloat = 1.0
+    static let maxZoom: CGFloat = 10.0
+
     @Published var zoomScale: CGFloat = 1.0
     @Published var currentAmount: CGFloat = 0.0
     @Published var panOffset: CGSize = .zero
@@ -23,6 +26,131 @@ final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
         currentAmount = 0.0
         panOffset = .zero
         accumulatedPan = .zero
+    }
+
+    static func fittedImageSize(imageSize: CGSize, in canvasSize: CGSize) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0,
+              canvasSize.width > 0, canvasSize.height > 0 else {
+            return canvasSize
+        }
+        let scale = min(canvasSize.width / imageSize.width, canvasSize.height / imageSize.height)
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+
+    static func clampedPan(
+        _ pan: CGSize,
+        scale: CGFloat,
+        canvasSize: CGSize,
+        fittedSize: CGSize
+    ) -> CGSize {
+        guard scale > 1.0 else { return .zero }
+        let maxX = max(0, (fittedSize.width * scale - canvasSize.width) * 0.5)
+        let maxY = max(0, (fittedSize.height * scale - canvasSize.height) * 0.5)
+        return CGSize(
+            width: min(maxX, max(-maxX, pan.width)),
+            height: min(maxY, max(-maxY, pan.height))
+        )
+    }
+
+    /// Cursor-anchored multiplicative zoom so the exact pixel under the cursor
+    /// stays pinned while zooming in or out.
+    @MainActor
+    func applyZoom(
+        to rawTargetScale: CGFloat,
+        anchorInCanvas: CGPoint,
+        canvasSize: CGSize,
+        fittedSize: CGSize,
+        allowRubberBandBelowFit: Bool = false
+    ) {
+        let newScale: CGFloat
+        if rawTargetScale < Self.minZoom {
+            if allowRubberBandBelowFit {
+                let deficit = min(0.65, Self.minZoom - rawTargetScale)
+                newScale = max(0.78, Self.minZoom - deficit * 0.34)
+            } else {
+                newScale = Self.minZoom
+            }
+        } else {
+            newScale = min(Self.maxZoom, rawTargetScale)
+        }
+
+        let oldScale = max(0.1, zoomScale)
+        let cursorRel = CGSize(
+            width: anchorInCanvas.x - canvasSize.width * 0.5,
+            height: anchorInCanvas.y - canvasSize.height * 0.5
+        )
+        let ratio = newScale / oldScale
+        let rawPan = CGSize(
+            width: cursorRel.width - ratio * (cursorRel.width - panOffset.width),
+            height: cursorRel.height - ratio * (cursorRel.height - panOffset.height)
+        )
+        let finalPan = newScale <= Self.minZoom
+            ? .zero
+            : Self.clampedPan(rawPan, scale: newScale, canvasSize: canvasSize, fittedSize: fittedSize)
+
+        zoomScale = newScale
+        currentAmount = 0
+        panOffset = finalPan
+        accumulatedPan = finalPan
+    }
+
+    @MainActor
+    func applyPanDelta(
+        dx: CGFloat,
+        dy: CGFloat,
+        canvasSize: CGSize,
+        fittedSize: CGSize
+    ) {
+        guard zoomScale > 1.001 else {
+            if panOffset != .zero {
+                panOffset = .zero
+                accumulatedPan = .zero
+            }
+            return
+        }
+        let rawPan = CGSize(width: panOffset.width + dx, height: panOffset.height + dy)
+        let clamped = Self.clampedPan(rawPan, scale: zoomScale, canvasSize: canvasSize, fittedSize: fittedSize)
+        panOffset = clamped
+        accumulatedPan = clamped
+    }
+
+    @MainActor
+    func snapBackToFitIfNeeded() {
+        if zoomScale < 1.005 {
+            withAnimation(.spring(response: 0.18, dampingFraction: 0.94)) {
+                reset()
+            }
+        }
+    }
+
+    @MainActor
+    func toggleDoubleClickZoom(
+        at anchorInCanvas: CGPoint,
+        canvasSize: CGSize,
+        fittedSize: CGSize,
+        pixelSize: CGSize?
+    ) {
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.94)) {
+            if zoomScale > 1.02 {
+                reset()
+            } else {
+                let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
+                let oneToOneScale: CGFloat
+                if let px = pixelSize, px.width > 0, fittedSize.width > 0 {
+                    oneToOneScale = (px.width / backingScale) / fittedSize.width
+                } else {
+                    oneToOneScale = 2.5
+                }
+                let targetScale = min(5.0, max(2.5, oneToOneScale))
+                applyZoom(
+                    to: targetScale,
+                    anchorInCanvas: anchorInCanvas,
+                    canvasSize: canvasSize,
+                    fittedSize: fittedSize,
+                    allowRubberBandBelowFit: false
+                )
+            }
+        }
     }
 }
 
@@ -41,13 +169,16 @@ struct LargeImagePane: View {
         let forceRawDemosaic: Bool
     }
 
-    private let minZoom: CGFloat = 0.5
-    private let maxZoom: CGFloat = 5.0
+    private struct UltraZoomKey: Equatable {
+        let url: URL?
+        let forceRawDemosaic: Bool
+        let needsUltraRes: Bool
+    }
 
     var body: some View {
         ErrorBoundaryView(errorMessage: imageLoader.loadError, retryAction: {
             Task {
-                await imageLoader.load(url: activeURL)
+                await imageLoader.load(url: activeURL, forceRawDemosaic: forceRawDemosaic)
             }
         }) {
             ZStack {
@@ -55,103 +186,85 @@ struct LargeImagePane: View {
                     .ignoresSafeArea()
 
                 let source = activeURL.flatMap { ThumbnailSource.peek(for: $0) }
-                let highResCG = source.flatMap { LargeImageLoader.cachedCGImage(for: $0, forceRawDemosaic: forceRawDemosaic) }
-                let highResImage = (imageLoader.loadedURL == activeURL && imageLoader.loadedRawDemosaic == forceRawDemosaic ? imageLoader.image : nil)
+                let loadedMatches = (imageLoader.loadedURL == activeURL && imageLoader.loadedRawDemosaic == forceRawDemosaic)
+                let ultraCG = loadedMatches ? imageLoader.ultraCGImage : nil
+                let highResCG = ultraCG ?? source.flatMap { LargeImageLoader.cachedCGImage(for: $0, forceRawDemosaic: forceRawDemosaic) }
+                let highResImage = (loadedMatches ? imageLoader.image : nil)
                     ?? source.flatMap { LargeImageLoader.cachedImage(for: $0, forceRawDemosaic: forceRawDemosaic) }
-                let lowResImage = source.flatMap {
-                    ThumbnailCache.global.anyCachedImage(for: $0)
-                }
+                let lowResImage = (imageLoader.loadedURL == activeURL ? imageLoader.previewImage : nil)
+                    ?? activeURL.flatMap { ThumbnailCache.global.peekAnyCachedImage(for: $0) }
+                    ?? source.flatMap { ThumbnailCache.global.anyCachedImage(for: $0) }
                 let lowResCG = lowResImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+
+                let referencePixelSize: CGSize? = {
+                    if let cg = highResCG ?? lowResCG {
+                        return CGSize(width: cg.width, height: cg.height)
+                    }
+                    if let ns = highResImage ?? lowResImage, ns.size.width > 0, ns.size.height > 0 {
+                        return ns.size
+                    }
+                    return nil
+                }()
 
                 if highResCG != nil || highResImage != nil || lowResCG != nil || lowResImage != nil {
                     GeometryReader { geometry in
+                        let fittedSize = SynchronizedZoomState.fittedImageSize(
+                            imageSize: referencePixelSize ?? geometry.size,
+                            in: geometry.size
+                        )
+                        let effectiveScale = zoomState.zoomScale + zoomState.currentAmount
+
                         ZStack {
                             Color.clear
-                            
+
                             if highResCG == nil && highResImage == nil {
                                 if let lowCG = lowResCG {
                                     Image(decorative: lowCG, scale: 1.0)
                                         .resizable()
                                         .interpolation(.medium)
                                         .scaledToFit()
-                                        .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                        .scaleEffect(effectiveScale)
                                         .offset(zoomState.panOffset)
-                                        .opacity(0.9)
                                         .grayscale(photoSet.pick == -1 ? 0.8 : 0)
                                 } else if let lowRes = lowResImage {
                                     Image(nsImage: lowRes)
                                         .resizable()
                                         .interpolation(.medium)
                                         .scaledToFit()
-                                        .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                        .scaleEffect(effectiveScale)
                                         .offset(zoomState.panOffset)
-                                        .opacity(0.9)
                                         .grayscale(photoSet.pick == -1 ? 0.8 : 0)
                                 }
                             }
-                            
+
                             if let highCG = highResCG {
                                 Image(decorative: highCG, scale: 1.0)
                                     .resizable()
                                     .interpolation(.high)
                                     .scaledToFit()
-                                    .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                    .scaleEffect(effectiveScale)
                                     .offset(zoomState.panOffset)
-                                    .transition(.opacity)
                                     .grayscale(photoSet.pick == -1 ? 0.8 : 0)
                             } else if let highRes = highResImage {
                                 Image(nsImage: highRes)
                                     .resizable()
                                     .interpolation(.high)
                                     .scaledToFit()
-                                    .scaleEffect(zoomState.zoomScale + zoomState.currentAmount)
+                                    .scaleEffect(effectiveScale)
                                     .offset(zoomState.panOffset)
-                                    .transition(.opacity)
                                     .grayscale(photoSet.pick == -1 ? 0.8 : 0)
                             }
                         }
                         .frame(width: geometry.size.width, height: geometry.size.height)
-                        .gesture(
-                            MagnificationGesture()
-                                .onChanged { value in
-                                    zoomState.currentAmount = value - 1.0
-                                }
-                                .onEnded { value in
-                                    zoomState.zoomScale = clamp(zoomState.zoomScale + zoomState.currentAmount)
-                                    zoomState.currentAmount = 0
-                                }
-                                .simultaneously(
-                                    with: DragGesture(minimumDistance: 4)
-                                        .onChanged { value in
-                                            if (zoomState.zoomScale + zoomState.currentAmount) > 1.0 {
-                                                zoomState.panOffset = CGSize(
-                                                    width: zoomState.accumulatedPan.width + value.translation.width,
-                                                    height: zoomState.accumulatedPan.height + value.translation.height
-                                                )
-                                            }
-                                        }
-                                        .onEnded { _ in
-                                            zoomState.accumulatedPan = zoomState.panOffset
-                                        }
-                                )
+                        .background(
+                            ZoomCanvasEventBridge(
+                                zoomState: zoomState,
+                                canvasSize: geometry.size,
+                                fittedSize: fittedSize,
+                                pixelSize: referencePixelSize
+                            )
+                            .allowsHitTesting(false)
                         )
-                        .onTapGesture(count: 2) {
-                            withAnimation(.spring()) {
-                                if zoomState.zoomScale > 1.0 {
-                                    zoomState.zoomScale = 1.0
-                                    zoomState.panOffset = .zero
-                                    zoomState.accumulatedPan = .zero
-                                } else if let nsImage = highResImage ?? lowResImage {
-                                    let fitScale = min(
-                                        geometry.size.width / nsImage.size.width,
-                                        geometry.size.height / nsImage.size.height
-                                    )
-                                    zoomState.zoomScale = max(fitScale * 2.0, 1.5)
-                                    zoomState.panOffset = .zero
-                                    zoomState.accumulatedPan = .zero
-                                }
-                            }
-                        }
                         .contextMenu {
                             Button {
                                 DuckDevelopLauncher.open(photoSet: photoSet)
@@ -180,11 +293,243 @@ struct LargeImagePane: View {
         .task(id: LoadKey(url: activeURL, forceRawDemosaic: forceRawDemosaic)) {
             await imageLoader.load(url: activeURL, forceRawDemosaic: forceRawDemosaic)
         }
+        .task(id: UltraZoomKey(url: activeURL, forceRawDemosaic: forceRawDemosaic, needsUltraRes: zoomState.zoomScale > 1.75)) {
+            guard zoomState.zoomScale > 1.75 else { return }
+            await imageLoader.upgradeToFullSensorIfNeeded(url: activeURL, forceRawDemosaic: forceRawDemosaic)
+        }
+    }
+}
+
+// MARK: - Direct 120 Hz AppKit Trackpad / Mouse Zoom & Pan Bridge
+
+private struct ZoomCanvasEventBridge: NSViewRepresentable {
+    let zoomState: SynchronizedZoomState
+    let canvasSize: CGSize
+    let fittedSize: CGSize
+    let pixelSize: CGSize?
+
+    func makeNSView(context: Context) -> ZoomEventHostView {
+        let view = ZoomEventHostView()
+        view.configure(
+            zoomState: zoomState,
+            canvasSize: canvasSize,
+            fittedSize: fittedSize,
+            pixelSize: pixelSize
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: ZoomEventHostView, context: Context) {
+        nsView.configure(
+            zoomState: zoomState,
+            canvasSize: canvasSize,
+            fittedSize: fittedSize,
+            pixelSize: pixelSize
+        )
+    }
+
+    static func dismantleNSView(_ nsView: ZoomEventHostView, coordinator: ()) {
+        nsView.teardownMonitor()
+    }
+}
+
+private final class ZoomEventHostView: NSView {
+    override var isFlipped: Bool { true }
+
+    private weak var zoomState: SynchronizedZoomState?
+    private var canvasSize: CGSize = .zero
+    private var fittedSize: CGSize = .zero
+    private var pixelSize: CGSize?
+    nonisolated(unsafe) private var monitor: Any?
+    private var isDragging = false
+    private var lastDragPoint: CGPoint = .zero
+
+    func configure(
+        zoomState: SynchronizedZoomState,
+        canvasSize: CGSize,
+        fittedSize: CGSize,
+        pixelSize: CGSize?
+    ) {
+        self.zoomState = zoomState
+        self.canvasSize = canvasSize
+        self.fittedSize = fittedSize
+        self.pixelSize = pixelSize
+        installMonitorIfNeeded()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitorIfNeeded()
+        } else {
+            teardownMonitor()
+        }
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    func teardownMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        isDragging = false
+    }
+
+    private func installMonitorIfNeeded() {
+        guard monitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .magnify,
+            .smartMagnify,
+            .scrollWheel,
+            .leftMouseDown,
+            .leftMouseDragged,
+            .leftMouseUp
+        ]
+        monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self else { return event }
+            return self.handleEvent(event)
+        }
+    }
+
+    private func localPointIfInside(_ event: NSEvent) -> CGPoint? {
+        guard let win = self.window,
+              event.window === win,
+              !self.isHiddenOrHasHiddenAncestor,
+              bounds.width > 1,
+              bounds.height > 1 else {
+            return nil
+        }
+        let pt = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(pt) else { return nil }
+        return pt
     }
 
     @MainActor
-    func clamp(_ value: CGFloat) -> CGFloat {
-        max(minZoom, min(maxZoom, value))
+    private func handleEvent(_ event: NSEvent) -> NSEvent? {
+        guard let state = zoomState else { return event }
+        let cSize = canvasSize.width > 0 ? canvasSize : bounds.size
+        let fSize = fittedSize.width > 0 ? fittedSize : cSize
+
+        switch event.type {
+        case .magnify:
+            guard let local = localPointIfInside(event) else { return event }
+            if event.phase == .ended || event.phase == .cancelled {
+                state.snapBackToFitIfNeeded()
+                return nil
+            }
+            let factor = max(0.25, 1.0 + event.magnification)
+            let target = state.zoomScale * factor
+            state.applyZoom(
+                to: target,
+                anchorInCanvas: local,
+                canvasSize: cSize,
+                fittedSize: fSize,
+                allowRubberBandBelowFit: true
+            )
+            return nil
+
+        case .smartMagnify:
+            guard let local = localPointIfInside(event) else { return event }
+            state.toggleDoubleClickZoom(
+                at: local,
+                canvasSize: cSize,
+                fittedSize: fSize,
+                pixelSize: pixelSize
+            )
+            return nil
+
+        case .scrollWheel:
+            guard let local = localPointIfInside(event) else { return event }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let isModifierZoom = mods.contains(.command) || mods.contains(.option)
+            let isMouseWheelZoom = !event.hasPreciseScrollingDeltas && event.momentumPhase == []
+
+            if isModifierZoom || isMouseWheelZoom {
+                let rawDelta = event.hasPreciseScrollingDeltas
+                    ? event.scrollingDeltaY * 0.012
+                    : event.deltaY * 0.14
+                guard abs(rawDelta) > 0.0001 else { return nil }
+                let factor = exp(rawDelta)
+                state.applyZoom(
+                    to: state.zoomScale * factor,
+                    anchorInCanvas: local,
+                    canvasSize: cSize,
+                    fittedSize: fSize,
+                    allowRubberBandBelowFit: false
+                )
+                return nil
+            }
+
+            if state.zoomScale > 1.001 {
+                state.applyPanDelta(
+                    dx: event.scrollingDeltaX,
+                    dy: event.scrollingDeltaY,
+                    canvasSize: cSize,
+                    fittedSize: fSize
+                )
+                return nil
+            }
+            return event
+
+        case .leftMouseDown:
+            guard let local = localPointIfInside(event) else { return event }
+            // Do not hijack clicks on any floating AppKit controls if one exists inside bounds.
+            if let hit = window?.contentView?.hitTest(event.locationInWindow),
+               hit is NSControl {
+                return event
+            }
+            window?.makeFirstResponder(nil)
+            if event.clickCount == 2 {
+                isDragging = false
+                state.toggleDoubleClickZoom(
+                    at: local,
+                    canvasSize: cSize,
+                    fittedSize: fSize,
+                    pixelSize: pixelSize
+                )
+                return nil
+            }
+            if state.zoomScale > 1.001 {
+                isDragging = true
+                lastDragPoint = local
+                NSCursor.closedHand.push()
+                return nil
+            }
+            return event
+
+        case .leftMouseDragged:
+            guard isDragging else { return event }
+            guard let win = self.window, event.window === win else {
+                endDragIfNeeded()
+                return event
+            }
+            let local = convert(event.locationInWindow, from: nil)
+            let dx = local.x - lastDragPoint.x
+            let dy = local.y - lastDragPoint.y
+            lastDragPoint = local
+            state.applyPanDelta(dx: dx, dy: dy, canvasSize: cSize, fittedSize: fSize)
+            return nil
+
+        case .leftMouseUp:
+            guard isDragging else { return event }
+            endDragIfNeeded()
+            return nil
+
+        default:
+            return event
+        }
+    }
+
+    private func endDragIfNeeded() {
+        if isDragging {
+            isDragging = false
+            NSCursor.pop()
+        }
     }
 }
 
@@ -206,13 +551,13 @@ private final class LargeImageCacheWrapper: @unchecked Sendable {
         let memoryGB = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))
         if memoryGB >= 32 {
             c.countLimit = 100
-            c.totalCostLimit = 600 * 1024 * 1024
+            c.totalCostLimit = 800 * 1024 * 1024
         } else if memoryGB >= 16 {
             c.countLimit = 60
-            c.totalCostLimit = 350 * 1024 * 1024
+            c.totalCostLimit = 450 * 1024 * 1024
         } else {
             c.countLimit = 30
-            c.totalCostLimit = 150 * 1024 * 1024
+            c.totalCostLimit = 180 * 1024 * 1024
         }
         return c
     }()
@@ -221,14 +566,44 @@ private final class LargeImageCacheWrapper: @unchecked Sendable {
 @MainActor
 final class LargeImageLoader: ObservableObject {
     @Published var image: NSImage?
+    @Published var previewImage: NSImage?
+    @Published var ultraCGImage: CGImage?
     @Published var loadedURL: URL? = nil
     @Published var loadedRawDemosaic: Bool = false
     @Published var loadError: String? = nil
 
     nonisolated private static let cacheWrapper = LargeImageCacheWrapper()
-    nonisolated private static let cacheSize = CGSize(width: 3072, height: 3072)
-    private static var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
-    private static let inFlightLock = NSLock()
+    nonisolated private static let cacheSize = CGSize(width: 4096, height: 4096)
+    nonisolated private static let ultraCacheSize = CGSize(width: 8192, height: 8192)
+    nonisolated(unsafe) private static var inFlightTasks: [String: Task<NSImage?, Never>] = [:]
+    nonisolated(unsafe) private static var preloadTasks: [String: Task<Void, Never>] = [:]
+    nonisolated private static let inFlightLock = NSLock()
+
+    // Tracks rapid arrow-key scrubbing so intermediate photos never spawn heavy
+    // 4096 px decodes that starve the photo the user actually stops on.
+    private static var lastNavigationTime: ContinuousClock.Instant?
+    private static var rapidScrubActive = false
+
+    @MainActor
+    static func noteNavigation() {
+        let now = ContinuousClock.now
+        if let prev = lastNavigationTime, (now - prev) < .milliseconds(95) {
+            rapidScrubActive = true
+        } else {
+            rapidScrubActive = false
+        }
+        lastNavigationTime = now
+        cancelPendingPreloads()
+    }
+
+    nonisolated static func cancelPendingPreloads() {
+        let tasks: [Task<Void, Never>] = inFlightLock.withLock {
+            let values = Array(preloadTasks.values)
+            preloadTasks.removeAll()
+            return values
+        }
+        for t in tasks { t.cancel() }
+    }
 
     /// Downsamples `cgImage` so that neither side exceeds `maxPixels`.
     /// Performs resizing entirely in CoreGraphics without touching AppKit contexts.
@@ -239,7 +614,7 @@ final class LargeImageLoader: ObservableObject {
         guard scale < 1.0 else { return cgImage }
         let targetW = Int(width * scale)
         let targetH = Int(height * scale)
-        
+
         guard let colorSpace = cgImage.colorSpace,
               let context = CGContext(
                   data: nil,
@@ -250,14 +625,14 @@ final class LargeImageLoader: ObservableObject {
                   space: colorSpace,
                   bitmapInfo: cgImage.bitmapInfo.rawValue
               ) else { return cgImage }
-        
+
         context.interpolationQuality = .high
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
         return context.makeImage()
     }
 
-    nonisolated private static func cacheKey(for source: ThumbnailSource, forceRawDemosaic: Bool) -> String {
-        forceRawDemosaic ? "\(source.key(size: cacheSize))_raw" : source.key(size: cacheSize)
+    nonisolated private static func cacheKey(for source: ThumbnailSource, forceRawDemosaic: Bool, size: CGSize = cacheSize) -> String {
+        forceRawDemosaic ? "\(source.key(size: size))_raw" : source.key(size: size)
     }
 
     static func cachedImage(for url: URL?, forceRawDemosaic: Bool = false) -> NSImage? {
@@ -270,10 +645,14 @@ final class LargeImageLoader: ObservableObject {
     }
 
     nonisolated static func cachedCGImage(for source: ThumbnailSource, forceRawDemosaic: Bool = false) -> CGImage? {
-        cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: forceRawDemosaic) as NSString)?.cgImage
+        if let ultra = cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: forceRawDemosaic, size: ultraCacheSize) as NSString)?.cgImage {
+            return ultra
+        }
+        return cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: forceRawDemosaic) as NSString)?.cgImage
     }
 
     nonisolated static func evictAll() {
+        cancelPendingPreloads()
         cacheWrapper.cache.removeAllObjects()
         ThumbnailSource.invalidateAll()
     }
@@ -284,9 +663,14 @@ final class LargeImageLoader: ObservableObject {
         return await fetchImage(for: source)
     }
 
-    static func fetchImage(for source: ThumbnailSource, forceRawDemosaic: Bool = false) async -> NSImage? {
+    static func fetchImage(
+        for source: ThumbnailSource,
+        forceRawDemosaic: Bool = false,
+        maxPixels: CGFloat = 4096
+    ) async -> NSImage? {
+        let targetSize = maxPixels > 4096 ? ultraCacheSize : cacheSize
         let url = source.url
-        let keyString = cacheKey(for: source, forceRawDemosaic: forceRawDemosaic)
+        let keyString = cacheKey(for: source, forceRawDemosaic: forceRawDemosaic, size: targetSize)
         if let cached = cacheWrapper.cache.object(forKey: keyString as NSString) {
             return cached.nsImage
         }
@@ -303,6 +687,7 @@ final class LargeImageLoader: ObservableObject {
                         inFlightTasks.removeValue(forKey: keyString)
                     }
                 }
+                guard !Task.isCancelled else { return nil }
 
                 let cacheKey = keyString as NSString
                 let store = { (nsImage: NSImage, cgImage: CGImage) -> NSImage in
@@ -314,21 +699,22 @@ final class LargeImageLoader: ObservableObject {
 
                 let ext = url.pathExtension.lowercased()
                 let isRaw = FileExtension.rawLikeExtensions.contains(ext) && !FileExtension.heifLikeExtensions.contains(ext)
+                let minRawPreview = maxPixels > 4096 ? 3800 : 1600
 
                 // 0. Photo Mechanic–style zero-copy RAW embedded JPEG extraction (~5–10 ms,
-                // completely bypasses RawCamera.bundle when embedded preview >= 1600 px).
-                // Skipped when the user explicitly toggles RAW on a RAW+companion pair so
-                // they see the true demosaiced RAW sensor image instead of the camera preview.
+                // completely bypasses RawCamera.bundle when embedded preview >= minRawPreview).
+                // Skipped when the user explicitly toggles RAW or zooms deep for 1:1 sensor pixels.
                 if isRaw && !forceRawDemosaic {
                     let fastCG: CGImage? = await withCheckedContinuation { continuation in
                         decodeQueue.async {
                             continuation.resume(returning: FastRAWPreviewExtractor.decodePreviewCGImage(
                                 from: url,
-                                maxPixels: 3072,
-                                minLongEdge: 1600
+                                maxPixels: maxPixels,
+                                minLongEdge: minRawPreview
                             ))
                         }
                     }
+                    if Task.isCancelled { return nil }
                     if let fastCG {
                         let preview = NSImage(cgImage: fastCG, size: NSSize(width: fastCG.width, height: fastCG.height))
                         return store(preview, fastCG)
@@ -337,21 +723,26 @@ final class LargeImageLoader: ObservableObject {
 
                 // 1. Fast path for RAW only (not HEIF/HIF): ImageIO embedded JPEG preview fallback.
                 if isRaw && !forceRawDemosaic,
-                   let embedded = await decodeThumbnailWithImageIO(url: url, maxPixels: 3072, alwaysCreate: false),
-                   max(embedded.width, embedded.height) >= 1600 {
+                   let embedded = await decodeThumbnailWithImageIO(url: url, maxPixels: maxPixels, alwaysCreate: false),
+                   max(embedded.width, embedded.height) >= minRawPreview {
+                    if Task.isCancelled { return nil }
                     let preview = NSImage(cgImage: embedded, size: NSSize(width: embedded.width, height: embedded.height))
                     return store(preview, embedded)
                 }
 
+                if Task.isCancelled { return nil }
+
                 // 2. Primary ImageIO decode (full decode / demosaic)
-                if let cgImage = await decodeThumbnailWithImageIO(url: url, maxPixels: 3072, alwaysCreate: true) {
+                if let cgImage = await decodeThumbnailWithImageIO(url: url, maxPixels: maxPixels, alwaysCreate: true) {
+                    if Task.isCancelled { return nil }
                     let preview = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
                     return store(preview, cgImage)
                 }
 
-                // 2. HEIF fallback
+                // 2b. HEIF fallback
                 if FileExtension.heifLikeExtensions.contains(ext) {
-                    if let cgImage = await decodeHEIFFallback(url: url, maxPixels: 2048) {
+                    if let cgImage = await decodeHEIFFallback(url: url, maxPixels: maxPixels) {
+                        if Task.isCancelled { return nil }
                         let preview = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
                         return store(preview, cgImage)
                     }
@@ -380,9 +771,25 @@ final class LargeImageLoader: ObservableObject {
 
     static func preload(url: URL?) {
         guard let url = url else { return }
-        if cachedImage(for: url) != nil { return }
-        Task(priority: .utility) {
-            _ = await fetchImage(for: url)
+        if let peek = ThumbnailSource.peek(for: url), cachedImage(for: peek) != nil { return }
+        let pathKey = url.path
+        inFlightLock.withLock {
+            if preloadTasks[pathKey] != nil { return }
+            let t = Task(priority: .utility) {
+                defer {
+                    _ = inFlightLock.withLock {
+                        preloadTasks.removeValue(forKey: pathKey)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                guard let source = await ThumbnailService.shared.source(for: url),
+                      !Task.isCancelled else { return }
+                if cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: false) as NSString) != nil {
+                    return
+                }
+                _ = await fetchImage(for: source, forceRawDemosaic: false)
+            }
+            preloadTasks[pathKey] = t
         }
     }
 
@@ -394,13 +801,13 @@ final class LargeImageLoader: ObservableObject {
               orientation != .up else {
             return cgImage
         }
-        
+
         let width = cgImage.width
         let height = cgImage.height
         let isTransposed = (orientation == .left || orientation == .right || orientation == .leftMirrored || orientation == .rightMirrored)
         let targetW = isTransposed ? height : width
         let targetH = isTransposed ? width : height
-        
+
         guard let colorSpace = cgImage.colorSpace,
               let context = CGContext(
                   data: nil,
@@ -411,7 +818,7 @@ final class LargeImageLoader: ObservableObject {
                   space: colorSpace,
                   bitmapInfo: cgImage.bitmapInfo.rawValue
               ) else { return cgImage }
-        
+
         switch orientation {
         case .up:
             break
@@ -440,27 +847,27 @@ final class LargeImageLoader: ObservableObject {
         @unknown default:
             break
         }
-        
+
         context.interpolationQuality = .high
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage() ?? cgImage
     }
 
-    /// Dedicated `.default` QoS queue for ImageIO decodes so SwiftUI `.userInitiated`
-    /// tasks don't block the cooperative pool or invert priority against ImageIO's
-    /// internal `.default`-QoS codec threads.
+    /// Dedicated `.userInitiated` concurrent queue for active LargeImageViewer decodes
+    /// so settling on a photo gets immediate multi-core priority.
     nonisolated private static let decodeQueue = DispatchQueue(
         label: "com.ducksort.largeimage.decode",
-        qos: .default,
+        qos: .userInitiated,
         attributes: .concurrent
     )
 
     nonisolated private static func decodeThumbnailWithImageIO(url: URL, maxPixels: CGFloat, alwaysCreate: Bool) async -> CGImage? {
-        await withCheckedContinuation { continuation in
+        guard !Task.isCancelled else { return nil }
+        return await withCheckedContinuation { continuation in
             decodeQueue.async {
                 let ext = url.pathExtension.lowercased()
                 var sourceOptions: [CFString: Any] = [
-                    kCGImageSourceShouldCache: true
+                    kCGImageSourceShouldCache: false
                 ]
                 if let typeHint = FileExtension.typeIdentifierHint(for: ext) {
                     sourceOptions[kCGImageSourceTypeIdentifierHint] = typeHint
@@ -473,8 +880,7 @@ final class LargeImageLoader: ObservableObject {
                 var options: [CFString: Any] = [
                     kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                     kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceShouldAllowFloat: true
+                    kCGImageSourceShouldCacheImmediately: true
                 ]
                 if alwaysCreate {
                     options[kCGImageSourceCreateThumbnailFromImageAlways] = true
@@ -485,8 +891,6 @@ final class LargeImageLoader: ObservableObject {
                     continuation.resume(returning: nil)
                     return
                 }
-                // Guard against ImageIO ignoring kCGImageSourceCreateThumbnailWithTransform
-                // on certain Fuji .HIF / HEIF files or embedded RAW previews.
                 let oriented = Self.ensureOrientedIfNeeded(from: imageSource, thumbnail: result)
                 continuation.resume(returning: oriented)
             }
@@ -511,11 +915,12 @@ final class LargeImageLoader: ObservableObject {
     }
 
     nonisolated private static func decodeHEIFFallback(url: URL, maxPixels: CGFloat) async -> CGImage? {
-        await withCheckedContinuation { continuation in
+        guard !Task.isCancelled else { return nil }
+        return await withCheckedContinuation { continuation in
             decodeQueue.async {
                 let ext = url.pathExtension.lowercased()
                 var sourceOptions: [CFString: Any] = [
-                    kCGImageSourceShouldCache: true
+                    kCGImageSourceShouldCache: false
                 ]
                 if let typeHint = FileExtension.typeIdentifierHint(for: ext) {
                     sourceOptions[kCGImageSourceTypeIdentifierHint] = typeHint
@@ -534,42 +939,100 @@ final class LargeImageLoader: ObservableObject {
 
     func load(url: URL?, forceRawDemosaic: Bool = false) async {
         loadError = nil
+        ultraCGImage = nil
         guard let url = url else {
             image = nil
+            previewImage = nil
             loadedURL = nil
             loadedRawDemosaic = false
             return
         }
 
-        guard let source = await ThumbnailService.shared.source(for: url) else {
-            loadError = "Failed to load image"
+        // 0. Zero-syscall Frame-0 synchronous peek (no blank flash!)
+        if let peek = ThumbnailSource.peek(for: url) {
+            if let cached = Self.cachedImage(for: peek, forceRawDemosaic: forceRawDemosaic) {
+                image = cached
+                previewImage = nil
+                loadedURL = url
+                loadedRawDemosaic = forceRawDemosaic
+                return
+            }
+            if let proxy = ThumbnailCache.global.anyCachedImage(for: peek) {
+                image = nil
+                previewImage = proxy
+                loadedURL = url
+                loadedRawDemosaic = false
+            }
+        }
+
+        guard let source = await ThumbnailService.shared.source(for: url),
+              !Task.isCancelled else {
+            if !Task.isCancelled { loadError = "Failed to load image" }
             return
         }
 
-        // 1. High-res cache hit (distinct key for demosaiced RAW vs embedded preview)
+        // 1. High-res cache hit
         if let cached = Self.cachedImage(for: source, forceRawDemosaic: forceRawDemosaic) {
             image = cached
+            previewImage = nil
             loadedURL = url
             loadedRawDemosaic = forceRawDemosaic
             return
         }
 
-        // 2. Instantly promote any cached thumbnail as placeholder while high-res decodes
-        if let proxy = ThumbnailCache.global.anyCachedImage(for: source) {
-            image = proxy
-            loadedURL = url
-            loadedRawDemosaic = false
+        // 2. Instantly promote any cached thumbnail OR fast ~1 ms embedded header preview
+        // so rapid arrow-key scrubbing renders every single photo instantaneously.
+        if loadedURL != url || previewImage == nil {
+            if let proxy = ThumbnailCache.global.anyCachedImage(for: source) {
+                image = nil
+                previewImage = proxy
+                loadedURL = url
+                loadedRawDemosaic = false
+            } else if let fastEmbedded = await ThumbnailService.shared.embeddedPreview(for: source, maxPixels: 960),
+                      !Task.isCancelled {
+                image = nil
+                previewImage = fastEmbedded
+                loadedURL = url
+                loadedRawDemosaic = false
+            }
         }
 
-        let decoded = await Self.fetchImage(for: source, forceRawDemosaic: forceRawDemosaic)
+        // 3. Rapid-scrub settle gate: while holding the arrow key (< 95 ms per photo),
+        // wait briefly before starting a 4096 px decode so passing frames consume zero
+        // heavy decode slots. The instant you stop on a photo, all CPU cores are free
+        // and the full-resolution image pops in within ~40–100 ms.
+        if Self.rapidScrubActive {
+            try? await Task.sleep(for: .milliseconds(90))
+            if Task.isCancelled { return }
+        }
+
+        let decoded = await Self.fetchImage(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: 4096)
         if Task.isCancelled { return }
 
         if let decoded {
             self.image = decoded
             self.loadedURL = url
             self.loadedRawDemosaic = forceRawDemosaic
-        } else if image == nil {
+        } else if image == nil && previewImage == nil {
             loadError = "Failed to load image"
+        }
+    }
+
+    /// When zoomed past 1.75×, upgrades the current photo in-place to full native
+    /// sensor resolution (up to 8192 px) so inspecting eye focus / fine detail is 1:1 sharp.
+    func upgradeToFullSensorIfNeeded(url: URL?, forceRawDemosaic: Bool) async {
+        guard let url,
+              let source = await ThumbnailService.shared.source(for: url),
+              !Task.isCancelled else { return }
+        let ultraKey = Self.cacheKey(for: source, forceRawDemosaic: forceRawDemosaic, size: Self.ultraCacheSize) as NSString
+        if let existing = Self.cacheWrapper.cache.object(forKey: ultraKey) {
+            self.ultraCGImage = existing.cgImage
+            return
+        }
+        _ = await Self.fetchImage(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: 8192)
+        guard !Task.isCancelled else { return }
+        if let upgraded = Self.cacheWrapper.cache.object(forKey: ultraKey) {
+            self.ultraCGImage = upgraded.cgImage
         }
     }
 }

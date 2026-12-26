@@ -18,9 +18,6 @@ struct PhotoGridView: View {
     private static let horizontalPadding: CGFloat = Theme.Space.s20
     private static let topPadding: CGFloat = Theme.Space.s16
 
-    @State private var showStatusToast = false
-    @State private var statusFadeTask: Task<Void, Never>?
-
     // Non-@State scroll state holder so scrolling causes ZERO SwiftUI body re-evaluations.
     private final class ScrollOffsetBox {
         var y: CGFloat = 0
@@ -151,31 +148,31 @@ struct PhotoGridView: View {
                     )
 
                 // Layer 2: Edge-to-edge virtualized photo grid.
+                // Wrapped in EquatableView so high-frequency ViewModel publishes
+                // (exifLoadProgress, statusMessage, cullingToast, photoMetadata,
+                // inspector state) skip LazyVGrid / ForEach diffing in O(1).
+                let sets = viewModel.filteredPhotoSets
+                let focusedID = (viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
+                    ? sets[viewModel.focusedPhotoIndex].id
+                    : nil
                 ScrollView {
-                    if viewModel.filteredPhotoSets.isEmpty && viewModel.isScanning {
-                        LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
-                            ForEach(0..<12, id: \.self) { _ in
-                                SkeletonThumbnailView()
-                            }
+                    EquatableView(content: PhotoGridContent(
+                        sets: sets,
+                        focusedID: focusedID,
+                        itemWidth: itemWidth,
+                        isScanning: viewModel.isScanning,
+                        tagRevision: viewModel.tagRevision,
+                        gridSpacing: Self.gridSpacing,
+                        horizontalPadding: Self.horizontalPadding,
+                        topPadding: Self.topPadding,
+                        assignedTags: { viewModel.assignedTags(for: $0) },
+                        handleClick: { photoID, click in
+                            viewModel.focusAndSelectFromGrid(photoID: photoID, click: click)
+                        },
+                        openInViewer: { photoID in
+                            viewModel.focusAndOpenInViewer(photoID: photoID)
                         }
-                        .padding(.horizontal, Self.horizontalPadding)
-                        .padding(.top, Self.topPadding)
-                        .padding(.bottom, 52)
-                    } else {
-                        let sets = viewModel.filteredPhotoSets
-                        let focusedID = (viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
-                            ? sets[viewModel.focusedPhotoIndex].id
-                            : nil
-                        LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
-                            ForEach(sets) { photoSet in
-                                cell(for: photoSet, isFocused: photoSet.id == focusedID)
-                                    .id(photoSet.id)
-                            }
-                        }
-                        .padding(.horizontal, Self.horizontalPadding)
-                        .padding(.top, Self.topPadding)
-                        .padding(.bottom, 52)
-                    }
+                    ))
                 }
                 .onScrollGeometryChange(for: ScrollGeo.self) { geo in
                     ScrollGeo(offsetY: geo.contentOffset.y, viewportHeight: geo.containerSize.height)
@@ -251,66 +248,11 @@ struct PhotoGridView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            floatingStatusPill
+            GridFloatingStatusPill(viewModel: viewModel)
                 .padding(.trailing, Theme.Space.s16)
                 .padding(.bottom, Theme.Space.s12)
-                .animation(.easeInOut(duration: 0.22), value: showStatusToast)
-                .animation(.easeInOut(duration: 0.22), value: viewModel.exifLoadProgress != nil)
-        }
-        .onChange(of: viewModel.statusMessage) { _, newMessage in
-            statusFadeTask?.cancel()
-            guard !newMessage.isEmpty else {
-                showStatusToast = false
-                return
-            }
-            showStatusToast = true
-            statusFadeTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                guard !Task.isCancelled else { return }
-                showStatusToast = false
-            }
         }
         .id(preferences.highContrastEnabled)
-    }
-
-    @ViewBuilder
-    private var floatingStatusPill: some View {
-        let hasActiveWork = viewModel.exifLoadProgress != nil || viewModel.isTransferring
-        let message = viewModel.statusMessage
-        let showMessage = showStatusToast && !message.isEmpty
-        if hasActiveWork || showMessage {
-            HStack(spacing: Theme.Space.s8) {
-                if let progress = viewModel.exifLoadProgress, progress.total > 0 {
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text("EXIF \(progress.completed)/\(progress.total)")
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(Theme.Color.textPrimary)
-                        .monospacedDigit()
-                    if showMessage {
-                        Text("•")
-                            .font(Theme.Font.caption)
-                            .foregroundStyle(Theme.Color.textTertiary)
-                    }
-                }
-                if showMessage {
-                    Text(message)
-                        .font(Theme.Font.caption)
-                        .foregroundStyle(Theme.Color.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, Theme.Space.s12)
-            .padding(.vertical, Theme.Space.s6)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Theme.Color.surfaceDivider, lineWidth: Theme.Stroke.hairline)
-            )
-            .shadow(color: Theme.Color.overlayScrim, radius: 6, y: 2)
-            .allowsHitTesting(false)
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-        }
     }
 
     /// Proactively decodes the next 8 rows ahead of the viewport in the active
@@ -363,8 +305,8 @@ struct PhotoGridView: View {
         previewURLs.reserveCapacity(indices.count)
         for idx in indices {
             if let url = sets[idx].preferredPreviewURL,
-               ThumbnailCache.global.image(for: url, size: bucket) == nil,
-               ThumbnailCache.global.image(for: url, size: previewSize) == nil {
+               ThumbnailCache.global.peekImage(for: url, size: bucket) == nil,
+               ThumbnailCache.global.peekImage(for: url, size: previewSize) == nil {
                 previewURLs.append(url)
             }
         }
@@ -389,7 +331,7 @@ struct PhotoGridView: View {
         retinaURLs.reserveCapacity(retinaEndIdx - retinaStartIdx + 1)
         for idx in retinaStartIdx...retinaEndIdx {
             if let url = sets[idx].preferredPreviewURL,
-               ThumbnailCache.global.image(for: url, size: bucket) == nil {
+               ThumbnailCache.global.peekImage(for: url, size: bucket) == nil {
                 retinaURLs.append(url)
             }
         }
@@ -401,36 +343,126 @@ struct PhotoGridView: View {
             _ = await ThumbnailService.prefetch(urls: retinaURLs, size: bucket, scale: scale).value
         }
     }
+}
 
-    @ViewBuilder
-    private func cell(for photoSet: PhotoSet, isFocused: Bool) -> some View {
-        let bucket = ThumbnailService.bucketSize(for: CGSize(width: itemWidth, height: itemWidth)).width
-        EquatableView(content: PhotoSetCell(
-            photoSet: photoSet,
-            tags: viewModel.assignedTags(for: photoSet),
-            isFocusedGridItem: isFocused,
-            thumbnailPointSize: bucket,
-            isCompact: itemWidth < 155,
-            handleClick: { click in
-                if let idx = viewModel.filteredPhotoSets.firstIndex(where: { $0.id == photoSet.id }) {
-                    viewModel.focusedPhotoIndex = idx
+private struct PhotoGridContent: View, Equatable {
+    let sets: [PhotoSet]
+    let focusedID: UUID?
+    let itemWidth: Double
+    let isScanning: Bool
+    let tagRevision: UInt64
+    let gridSpacing: CGFloat
+    let horizontalPadding: CGFloat
+    let topPadding: CGFloat
+    let assignedTags: (PhotoSet) -> [CustomTag]
+    let handleClick: (UUID, PhotoSetCell.MouseClick) -> Void
+    let openInViewer: (UUID) -> Void
+
+    nonisolated static func == (lhs: PhotoGridContent, rhs: PhotoGridContent) -> Bool {
+        lhs.sets == rhs.sets &&
+        lhs.focusedID == rhs.focusedID &&
+        lhs.itemWidth == rhs.itemWidth &&
+        lhs.isScanning == rhs.isScanning &&
+        lhs.tagRevision == rhs.tagRevision
+    }
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: CGFloat(itemWidth)), spacing: gridSpacing)]
+    }
+
+    var body: some View {
+        if sets.isEmpty && isScanning {
+            LazyVGrid(columns: columns, spacing: gridSpacing) {
+                ForEach(0..<12, id: \.self) { _ in
+                    SkeletonThumbnailView()
                 }
-                switch click {
-                case .plain:
-                    viewModel.replaceSelection(with: [photoSet.id])
-                    viewModel.selectionAnchorID = photoSet.id
-                case .shiftClick:
-                    viewModel.selectRange(to: photoSet.id, additive: false)
-                case .commandClick:
-                    viewModel.toggleSelection(for: photoSet.id)
-                }
-            },
-            openInViewer: {
-                if let idx = viewModel.filteredPhotoSets.firstIndex(where: { $0.id == photoSet.id }) {
-                    viewModel.focusedPhotoIndex = idx
-                }
-                viewModel.openLargeImageViewer()
             }
-        ))
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, topPadding)
+            .padding(.bottom, 52)
+        } else {
+            let bucket = ThumbnailService.bucketSize(for: CGSize(width: itemWidth, height: itemWidth)).width
+            let compact = itemWidth < 155
+            LazyVGrid(columns: columns, spacing: gridSpacing) {
+                ForEach(sets) { photoSet in
+                    EquatableView(content: PhotoSetCell(
+                        photoSet: photoSet,
+                        tags: assignedTags(photoSet),
+                        isFocusedGridItem: photoSet.id == focusedID,
+                        thumbnailPointSize: bucket,
+                        isCompact: compact,
+                        handleClick: { click in handleClick(photoSet.id, click) },
+                        openInViewer: { openInViewer(photoSet.id) }
+                    ))
+                    .id(photoSet.id)
+                }
+            }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, topPadding)
+            .padding(.bottom, 52)
+        }
+    }
+}
+
+private struct GridFloatingStatusPill: View {
+    @ObservedObject var viewModel: PhotoLibraryViewModel
+    @State private var showStatusToast = false
+    @State private var statusFadeTask: Task<Void, Never>?
+
+    var body: some View {
+        let hasActiveWork = viewModel.exifLoadProgress != nil || viewModel.isTransferring
+        let message = viewModel.statusMessage
+        let showMessage = showStatusToast && !message.isEmpty
+
+        Group {
+            if hasActiveWork || showMessage {
+                HStack(spacing: Theme.Space.s8) {
+                    if let progress = viewModel.exifLoadProgress, progress.total > 0 {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("EXIF \(progress.completed)/\(progress.total)")
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.Color.textPrimary)
+                            .monospacedDigit()
+                        if showMessage {
+                            Text("•")
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(Theme.Color.textTertiary)
+                        }
+                    }
+                    if showMessage {
+                        Text(message)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.Color.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, Theme.Space.s12)
+                .padding(.vertical, Theme.Space.s6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Theme.Color.surfaceDivider, lineWidth: Theme.Stroke.hairline)
+                )
+                .shadow(color: Theme.Color.overlayScrim, radius: 6, y: 2)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: showStatusToast)
+        .animation(.easeInOut(duration: 0.22), value: viewModel.exifLoadProgress != nil)
+        .onChange(of: viewModel.statusMessage) { _, newMessage in
+            statusFadeTask?.cancel()
+            guard !newMessage.isEmpty else {
+                showStatusToast = false
+                return
+            }
+            showStatusToast = true
+            statusFadeTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled else { return }
+                showStatusToast = false
+            }
+        }
     }
 }

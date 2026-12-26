@@ -26,7 +26,7 @@ actor FaceCropLoader {
     private let cropCache = NSCache<NSString, CGImage>()
     private var recentSources: [(key: String, image: CGImage)] = []
 
-    init(decoder: @escaping @Sendable (URL) throws -> CGImage = FacePipeline.orientedImage(at:)) {
+    init(decoder: @escaping @Sendable (URL) throws -> CGImage = { try FacePipeline.orientedImage(at: $0) }) {
         self.decoder = decoder
         cropCache.countLimit = 600
         cropCache.totalCostLimit = 120 * 1024 * 1024

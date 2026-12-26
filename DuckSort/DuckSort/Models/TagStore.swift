@@ -28,15 +28,19 @@ final class TagStore: ObservableObject {
     /// inside `updateIndexes()` so `ContentView` doesn't have to iterate
     /// every tag + re-parse hotkey strings on every keypress.
     private var tagsByShortcut: [KeyboardShortcutInfo: CustomTag] = [:]
-    /// O(1) lookup of a `Color` for a tag's hex string. Cleared whenever
+    /// Cached `Color` for a tag's hex string. Cleared whenever
     /// `updateIndexes()` runs so stale colors don't leak after edits.
     private var colorCache: [String: Color] = [:]
+    /// Cached resolved `[CustomTag]` arrays per assigned photo so grid cells
+    /// never allocate a fresh array on every SwiftUI body pass.
+    private var assignedTagsCache: [UUID: [CustomTag]] = [:]
     private var categoryNamesByID: [UUID: String] = [:]
     private var categoriesByID: [UUID: TagCategory] = [:]
 
     private var saveTask: Task<Void, Never>? = nil
+    nonisolated private static let ioQueue = DispatchQueue(label: "com.ducksort.tagstore.io", qos: .utility)
 
-    private struct PersistedShape: Codable {
+    private struct PersistedShape: Codable, Sendable {
         var categories: [TagCategory]
         var tags: [CustomTag]
         var assignments: [PhotoTagAssignment]
@@ -54,9 +58,10 @@ final class TagStore: ObservableObject {
                 tagsByShortcut[shortcut] = tag
             }
         }
-        // Color cache must be invalidated alongside the tag list since
-        // hex strings can change on edit and old entries would be stale.
+        // Color and resolved-tag caches must be invalidated alongside the tag list
+        // since hex strings, names, or membership can change on edit.
         colorCache = [:]
+        assignedTagsCache = [:]
         categoryNamesByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.name) })
         categoriesByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
     }
@@ -103,8 +108,11 @@ final class TagStore: ObservableObject {
     }
 
     func assignedTags(for photoSetID: UUID) -> [CustomTag] {
+        if let cached = assignedTagsCache[photoSetID] { return cached }
         guard let assignment = assignments[photoSetID] else { return [] }
-        return assignment.tagIDs.compactMap { tagsByID[$0] }
+        let resolved = assignment.tagIDs.compactMap { tagsByID[$0] }
+        assignedTagsCache[photoSetID] = resolved
+        return resolved
     }
 
     func assignedTagIDs(for photoSetID: UUID) -> Set<UUID> {
@@ -372,6 +380,7 @@ final class TagStore: ObservableObject {
 
     func setTags(_ tagIDs: Set<UUID>, for photoSetID: UUID) {
         let filtered = tagIDs.filter { tagsByID[$0] != nil }
+        assignedTagsCache.removeValue(forKey: photoSetID)
         if filtered.isEmpty {
             assignments.removeValue(forKey: photoSetID)
         } else {
@@ -383,6 +392,7 @@ final class TagStore: ObservableObject {
     func setTagsBatch(_ batch: [UUID: Set<UUID>]) {
         for (photoSetID, tagIDs) in batch {
             let filtered = tagIDs.filter { tagsByID[$0] != nil }
+            assignedTagsCache.removeValue(forKey: photoSetID)
             if filtered.isEmpty {
                 assignments.removeValue(forKey: photoSetID)
             } else {
@@ -415,6 +425,7 @@ final class TagStore: ObservableObject {
     }
 
     func clearTags(for photoSetID: UUID) {
+        assignedTagsCache.removeValue(forKey: photoSetID)
         assignments.removeValue(forKey: photoSetID)
         save()
     }
@@ -445,7 +456,7 @@ final class TagStore: ObservableObject {
             do {
                 try await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled else { return }
-                performSave()
+                await performSave()
             } catch {
                 // Task was cancelled
             }
@@ -456,17 +467,23 @@ final class TagStore: ObservableObject {
         await saveTask?.value
     }
 
-    private func performSave() {
+    private func performSave() async {
         let shape = PersistedShape(
             categories: categories,
             tags: tags,
             assignments: Array(assignments.values)
         )
-        do {
-            let data = try JSONEncoder().encode(shape)
-            try data.write(to: storeURL, options: .atomic)
-        } catch {
-            print("Failed to save TagStore JSON: \(error)")
+        let targetURL = storeURL
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Self.ioQueue.async {
+                defer { continuation.resume() }
+                do {
+                    let data = try JSONEncoder().encode(shape)
+                    try data.write(to: targetURL, options: .atomic)
+                } catch {
+                    print("Failed to save TagStore JSON: \(error)")
+                }
+            }
         }
     }
 

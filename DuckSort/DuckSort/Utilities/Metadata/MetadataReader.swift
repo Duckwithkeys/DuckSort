@@ -22,14 +22,34 @@ struct MetadataReader: Sendable {
         // a temporary memory spike before ARC can drain the pool.
         return autoreleasepool {
             let ext = url.pathExtension.lowercased()
-            let shouldCache = FileExtension.heifLikeExtensions.contains(ext)
-            var options: [CFString: Any] = [kCGImageSourceShouldCache: shouldCache]
-            if let typeHint = FileExtension.typeIdentifierHint(for: ext) {
-                options[kCGImageSourceTypeIdentifierHint] = typeHint
+
+            // Fujifilm .RAF fast path (X-H2S, X-T5, X100VI, etc.):
+            // Read the 96 KB embedded-JPEG APP1 EXIF slice + CFA sensor dimension tag
+            // directly via `pread()` (~0.2 ms) instead of waking up Apple's heavy
+            // `RawCamera.bundle` X-Trans 5 plugin on an 85 MB file.
+            var properties: NSDictionary? = nil
+            var imageSource: CGImageSource? = nil
+            var fujiSensorSize: (width: Int, height: Int)? = nil
+            if ext == "raf",
+               let rafHeader = FastRAWPreviewExtractor.extractFujiRAFMetadataProperties(from: url) {
+                properties = rafHeader.properties
+                imageSource = rafHeader.imageSource
+                fujiSensorSize = rafHeader.sensorSize
             }
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary),
-                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary?
-            else {
+
+            if properties == nil {
+                let shouldCache = FileExtension.heifLikeExtensions.contains(ext)
+                var options: [CFString: Any] = [kCGImageSourceShouldCache: shouldCache]
+                if let typeHint = FileExtension.typeIdentifierHint(for: ext) {
+                    options[kCGImageSourceTypeIdentifierHint] = typeHint
+                }
+                if let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) {
+                    imageSource = source
+                    properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as NSDictionary?
+                }
+            }
+
+            guard let properties else {
                 let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
                 let fileSize = (attrs?[.size] as? Int64) ?? Int64.max
                 if fileSize <= 1_048_576,
@@ -85,8 +105,12 @@ struct MetadataReader: Sendable {
             let meteringModeRaw = exif?[kCGImagePropertyExifMeteringMode] as? Int
             let exposureBias = exif?[kCGImagePropertyExifExposureBiasValue] as? Double
 
-            let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int
-            let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int
+            var pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int
+            var pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int
+            if let sensor = fujiSensorSize {
+                if sensor.width > (pixelWidth ?? 0) { pixelWidth = sensor.width }
+                if sensor.height > (pixelHeight ?? 0) { pixelHeight = sensor.height }
+            }
             let orientation = properties[kCGImagePropertyOrientation] as? Int
             let colorSpaceRaw = properties[kCGImagePropertyColorModel] as? String
             let profileName = properties[kCGImagePropertyProfileName] as? String
@@ -169,7 +193,7 @@ struct MetadataReader: Sendable {
                 }
             }
 
-            if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
+            if let imageSource, let metadata = CGImageSourceCopyMetadataAtIndex(imageSource, 0, nil) {
                 if let xmpData = CGImageMetadataCreateXMPData(metadata, nil) as Data?,
                    let xml = String(data: xmpData, encoding: .utf8), let document = XMPDocument(xml) {
                     rating = rating ?? document.rating

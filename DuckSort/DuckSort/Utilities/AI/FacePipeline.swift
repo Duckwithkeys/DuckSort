@@ -147,10 +147,11 @@ struct FacePipeline {
         try reviewFaces(at: url, requireSingle: requireSingle).map(\.embedding)
     }
 
-    static func orientedImage(at url: URL) throws -> CGImage {
+    static func orientedImage(at url: URL, maxPixels: Int? = nil) throws -> CGImage {
         let ext = url.pathExtension.lowercased()
+        let rawCap = CGFloat(maxPixels ?? 6000)
         if FileExtension.rawLikeExtensions.contains(ext) && !FileExtension.heifLikeExtensions.contains(ext),
-           let preview = FastRAWPreviewExtractor.decodePreviewCGImage(from: url, maxPixels: 6000, minLongEdge: 1600) {
+           let preview = FastRAWPreviewExtractor.decodePreviewCGImage(from: url, maxPixels: rawCap, minLongEdge: 1600) {
             return preview
         }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -158,10 +159,12 @@ struct FacePipeline {
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int
         else { throw FaceModelError.unreadable }
+        let fullEdge = max(width, height)
+        let targetMaxPixels = maxPixels.map { min(fullEdge, $0) } ?? fullEdge
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+            kCGImageSourceThumbnailMaxPixelSize: targetMaxPixels,
             kCGImageSourceShouldCacheImmediately: true
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
@@ -199,8 +202,13 @@ struct FacePipeline {
                           landmarks: points.prefix(3).map { CGPoint(x: $0.x / width, y: $0.y / height) })
     }
 
+    /// Cap detector/recognizer decode resolution at 3200 px so 40–60 MP JPEGs/HEIFs
+    /// use hardware DCT/HEVC downsampling (~3–4× faster, ~3.5× less RAM) without
+    /// starving `YuNet1280` (`1280` px) or `SFace`/`AuraFace` (`112×112` crops).
+    private static let inferenceMaxDecodePixels = 3200
+
     func visionFaces(at url: URL) throws -> [Observation] {
-        let image = try FacePipeline.orientedImage(at: url)
+        let image = try FacePipeline.orientedImage(at: url, maxPixels: Self.inferenceMaxDecodePixels)
         let size = CGSize(width: image.width, height: image.height)
         let rectangles = VNDetectFaceRectanglesRequest()
         let handler = VNImageRequestHandler(cgImage: image)
@@ -236,7 +244,7 @@ struct FacePipeline {
     }
 
     func reviewFaces(at url: URL, requireSingle: Bool = false) throws -> [ReviewFace] {
-        let image = try Self.orientedImage(at: url)
+        let image = try Self.orientedImage(at: url, maxPixels: Self.inferenceMaxDecodePixels)
         let faces = try detector.landmarks(in: image)
         if requireSingle && faces.count > 1 { throw FaceModelError.multipleFaces }
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
