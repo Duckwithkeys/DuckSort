@@ -569,6 +569,15 @@ final class PhotoLibraryViewModel: ObservableObject {
     private var folderWatcher: FolderWatcher?
     private var incrementalSyncTask: Task<Void, Never>?
     
+    nonisolated static var isRunningUnitTests: Bool {
+        let info = ProcessInfo.processInfo
+        return NSClassFromString("XCTestCase") != nil
+            || info.environment["XCTestConfigurationFilePath"] != nil
+            || info.processName.contains("swiftpm-testing-helper")
+            || info.arguments.contains("--testing-library")
+            || Bundle.allBundles.contains(where: { $0.bundleURL.pathExtension == "xctest" })
+    }
+
     // MARK: - Init
     
     init(
@@ -678,8 +687,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
             .store(in: &cancellables)
         
-        let isRunningTests = NSClassFromString("XCTestCase") != nil
-            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let isRunningTests = Self.isRunningUnitTests
 
         if !isRunningTests {
             self.filterRule = UserPreferences.shared.lastFilterRule
@@ -1044,8 +1052,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     // MARK: - Live Folder Watcher
 
     func syncFolderWatcherState() {
-        let isRunningTests = NSClassFromString("XCTestCase") != nil
-            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let isRunningTests = Self.isRunningUnitTests
         guard !isRunningTests else { return }
 
         guard UserPreferences.shared.liveFolderWatchingEnabled, !sourceDirectories.isEmpty else {

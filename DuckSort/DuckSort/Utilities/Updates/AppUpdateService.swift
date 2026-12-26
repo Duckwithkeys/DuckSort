@@ -141,7 +141,7 @@ final class AppUpdateService: ObservableObject {
     func checkOnLaunchIfEnabled() {
         guard autoCheckEnabled, !hasCheckedOnLaunch else { return }
         // Never hit the network during unit tests or automated UI launch checks.
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil ||
+        if PhotoLibraryViewModel.isRunningUnitTests ||
            ProcessInfo.processInfo.environment["LLVM_PROFILE_FILE"] != nil {
             return
         }
