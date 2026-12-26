@@ -292,6 +292,82 @@ Seamless companion workflow with **DuckDevelop**, configurable **Edited** compan
 
 ---
 
+## [v2.1.7] — 2026-12-21
+
+Workflow and culling upgrades adding EXIF filtering, live folder watching, tag copy/paste, and move undo.
+
+### ✨ Highlights
+
+- **EXIF Filters:** Filter shoots by camera model, lens, and focal length directly from the filter popover.
+- **Live Folder Watcher:** Automatically picks up newly added, modified, or deleted photos and sidecars on disk without rescanning manually.
+- **Tag Copy & Paste (`⌥⌘C` / `⌥⌘V`):** Copy tags from one photo and paste them onto one or more selected photos with single-step undo.
+- **Move Undo & Person Review Faces:** Undo file moves safely and jump straight into reviewing faces for any person.
+
+---
+
+## [v2.2.0] — 2026-12-23
+
+Companion sidecar support for DuckDevelop's `.duckdevelop-fx` edits.
+
+### ✨ Highlights
+
+- **`.duckdevelop-fx` Sidecar Pairing:** Recognizes, counts, displays, and transfers `.duckdevelop-fx` companion sidecars alongside `.duckdevelop`, RAW, HEIF, JPEG, and `.xmp` files.
+
+---
+
+## [v2.2.1] — 2026-12-24
+
+Quick navigation between DuckSort, DuckDevelop, and Finder from anywhere in the app.
+
+### ✨ Highlights
+
+- **Context Menus Everywhere:** Added **Open in DuckDevelop** and **Reveal in Finder** to right-click context menus across the Grid, Filmstrip, and Large Image Viewer.
+
+---
+
+## [v2.2.2] — 2026-12-24
+
+Code-review hardening release for `.duckdevelop-fx` sidecars and DuckDevelop launching.
+
+### 🐛 Fixes
+
+- Fixed `.duckdevelop-fx` scanning and live folder-watcher updates, unified `DuckDevelopLauncher`, fixed selected file counts with companion sidecars, and added regression tests.
+
+---
+
+## [v2.2.3] — 2026-12-24
+
+Added HEIF (`.heic`) export support across Export Rules and DuckDevelop batch exports.
+
+### ✨ Highlights
+
+- **HEIF (`.heic`) Export via DuckDevelop:** Added `HEIF (.heic)` with adjustable quality (60–100%) to Export Rules (Settings and Rule Editor) and added **HEIF (.heic, 92%)** to the **Export Flagged via DuckDevelop** toolbar menu.
+
+---
+
+## [v2.2.4] — 2026-12-25
+
+Major responsiveness, zooming, and Fujifilm (`X-H2S`, `X-T5`, `X100VI`) performance release — keeping AuraFace on-device recognition intact while accelerating everything around it.
+
+### ⚡ Smooth Zooming & Instant High-Res Pop-In
+
+- **120 Hz Direct Trackpad Zoom & Momentum Pan:** Direct AppKit trackpad/mouse bridge delivers smooth cursor-anchored pinch and scroll zoom, rubber-band snap-back below Fit (`1.0×`), two-finger momentum panning clamped to photo edges, and cursor-anchored double-click `Fit ↔ 1:1` toggle.
+- **Instant Sharp Photo on Settle:** Holding arrow keys skips heavy intermediate decodes so burst flipping stays instant; stopping on a photo immediately pops in a crisp `4096 px` render (and auto-upgrades to `8192 px` full resolution when zooming past `1.75×`).
+
+### 📷 Fujifilm (`X-H2S`, `X-T5`, `X100VI`) & RAW Fast Lanes
+
+- **64 KB `.RAF` Thumbnail Fast Lane & Instant EXIF:** Uses POSIX `pread()` to read just the first 64 KB of `.RAF` embedded JPEGs for Stage-1 thumbnails (~240× less SSD I/O on 40.2 MP `X-T5`/`X100VI` files) and 96 KB + CFA tag `0x0100` for instant EXIF & true sensor dimensions (`7728 × 5152` / `6240 × 4160`) without waking `RawCamera.bundle`. Also added POSIX `pread()` preview extraction for Canon `.CR3` (`PRVW` box).
+- **2–4× Lighter `.HIF` Memory Footprint:** Decodes 10-bit Fujifilm `.HIF` and 40.2 MP viewer previews into lightweight hardware-backed buffers instead of 64/128-bit float bitmaps.
+
+### 🚀 Grid, Filmstrip, Culling & People Speedups
+
+- **Zero-Flicker Grid & 40 fps Filmstrip:** Path-indexed `peekImage` hits RAM synchronously without main-thread `stat()` calls; `Equatable` grid and filmstrip cell isolation redraws only changed cells; filmstrip prefetching debounces during burst scrubbing.
+- **O(1) Speed Culling & Write-Through SQLite Cache:** Rating (`1–5`) and flagging (`Z`/`X`/`U`) update photos in place without re-sorting; fast ASCII natural sorting; 12-worker parallel XMP writes; off-MainActor `TagStore` JSON saves; POSIX `stat()` SQLite fingerprinting with write-through updates after XMP edits.
+- **Faster People / AuraFace Pipeline:** Decodes `3200 px` frames for face detection (~5× less work on 40–60 MP files with identical accuracy) and accelerates AuraFace embedding matching with Apple Silicon `cblas_sgemv` matrix math.
+- **Verified Test Suite:** All **270 tests across 42 suites** passing.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).

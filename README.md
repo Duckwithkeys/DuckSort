@@ -28,13 +28,16 @@ stops the batch and leaves earlier completed exports in place.
 ## Core Features
 
 ### Fast, Native UI
-- Edge-to-edge grid with smooth scrolling and haptic feedback (trackpad)
+- Edge-to-edge grid with zero-flicker RAM thumbnail hits, smooth scrolling, and trackpad haptic feedback
 - Dark / Light mode that follows your macOS system preference
-- Full-screen image viewer with zoom and pan support, filmstrip navigation, and metadata inspector (`I`)
+- Full-screen image viewer with **120 Hz cursor-anchored trackpad pinch/scroll zoom**, two-finger momentum panning clamped to photo edges, double-click `Fit ↔ 1:1` toggle, filmstrip navigation, and metadata inspector (`I`)
+- **Instant high-res settle pop-in**: flip rapidly through bursts with arrow keys without stutter, then immediately pop in a sharp `4096 px` image (and auto-upgrade to `8192 px` when zooming past `1.75×`) the moment you pause
+- **Fujifilm (`X-H2S`, `X-T5`, `X100VI`) & RAW Fast Lanes**: POSIX `pread()` reads just a 64 KB slice of `.RAF` files for Stage-1 thumbnails and 96 KB + CFA sensor dimensions for instant EXIF without invoking `RawCamera.bundle`, lightweight hardware-backed buffers for 10-bit `.HIF` files, plus fast embedded preview extraction for TIFF RAWs and Canon `.CR3`
+- **Live Folder Watcher & Write-Through SQLite Cache**: automatically detects added/edited/removed files on disk and keeps your EXIF/XMP cache warm as you cull so reopening shoots is instant
 - Drag-and-drop source folders directly onto the grid
 
 ### Smart Photo Grouping & Safe Exports
-Automatically groups RAW + HEIF + JPEG variants and sidecar files (`.photo-edit`, XMP) into unified sets so you're always reviewing a complete family — not individual files. Namespace-aware XMP patching preserves unrelated sidecar metadata, detects conflicting sidecars before editing or exporting, and uses collision-safe destination naming so exports never silently overwrite existing photos.
+Automatically groups RAW + HEIF + JPEG variants and sidecar files (`.photo-edit`, `.duckdevelop`, `.duckdevelop-fx`, `.xmp`) into unified sets so you're always reviewing a complete family — not individual files. Namespace-aware XMP patching preserves unrelated sidecar metadata, detects conflicting sidecars before editing or exporting, supports **Move Undo** and **Copy/Paste Tags (`⌥⌘C` / `⌥⌘V`)**, and uses collision-safe destination naming so exports never silently overwrite existing photos.
 
 ### Tag Packs & Routing Rules
 - **Tag Packs**: Pre-built category/tag presets (Wedding, Portraits, Cars, Apparel, etc.) plus full support for custom packs with colored chips, icons, and per-tag keyboard shortcuts. Switch packs on the fly with a global hotkey.
@@ -100,7 +103,7 @@ Reopening a source restores completed photos even when analysis is paused. DuckS
 Camera & lens pairing stats, focal-length / aperture / ISO distributions, and shutter-speed histograms — all drawn with SwiftUI Canvas (no Charts framework). See which gear combinations produce the most picks.
 
 ### DuckDevelop Integration (Companion App)
-DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop)**, a lightweight native macOS RAW editor built on RAWmakase's Metal engine. Open any selected photo directly into DuckDevelop from the viewer or toolbar aperture button — edits are saved non-destructively as `.duckdevelop` sidecars next to your XMPs, and DuckSort reflects edited status automatically with amber wand badges. When exporting via **Copy**, enable **Embed metadata in copies** to stamp ratings, picks, keywords, and captions into copied images while keeping originals untouched.
+DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop)**, a lightweight native macOS RAW editor built on RAWmakase's Metal engine. Open any photo directly into DuckDevelop from the top toolbar, Large Image Viewer, or right-click (**Open in DuckDevelop** / **Reveal in Finder** across Grid, Filmstrip, and Large Viewer) — edits are saved non-destructively as `.duckdevelop` and `.duckdevelop-fx` sidecars next to your XMPs, and DuckSort reflects edited status automatically with amber wand badges. Export developed photos in **JPEG**, **HEIF (`.heic`)**, **TIFF**, **PNG**, or **JPEG XL** via Export Rules or **Export Flagged via DuckDevelop**, with optional lossless embedded XMP metadata while keeping originals untouched.
 
 ---
 
@@ -116,7 +119,8 @@ DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/Duc
 | Toggle inspector (viewer) | `I` |
 | Toggle selection of focused photo | `S` |
 | Clear selection (grid) | `Esc`, `Delete` |
-| Zoom in / out | Click zoom buttons in toolbar |
+| Zoom in / out (viewer) | Trackpad pinch, scroll wheel, or double-click (cursor-anchored) |
+| Copy / Paste tags | `⌥⌘C` / `⌥⌘V` |
 | Toggle sidebar | `⌥⌘S` |
 | Select all visible | `⌘A` |
 | Undo / Redo culling | `⌘Z` / `⇧⌘Z` |
@@ -175,9 +179,9 @@ swift test     # Run the test suite
 | **ViewModels** | `PhotoLibraryViewModel`, `CullingUndoManager`, `FolderTreeIndex`, `InsightsCalculator` — central state, undo/redo, O(1) folder indexing, and EXIF analytics |
 | **Views** | SwiftUI: grid, sidebar, viewer, insights, pre-flight visualizer, and Settings panes |
 | **Utilities / AI** | Vision-based auto-tagging, face clustering, Neural Engine optimization |
-| **Utilities / Cache** | Two-tier thumbnail cache (memory LRU + direct ImageIO disk JPEG, 500 MB budget) |
-| **Utilities / Transfers** | Collision-safe routed copy/move with EXIF-aware path templating, symlink containment, sidecar writing, and optional embedded metadata stamping (`MetadataStamper`) |
-| **Utilities / Metadata** | EXIF reading, namespace-aware XML XMP sidecar import/patching/export, EXIF privacy sanitization, VCard IPTC profiles |
+| **Utilities / Cache** | Two-tier thumbnail cache (memory LRU with zero-`stat()` `peekImage` + direct ImageIO disk JPEG, 500 MB budget) and POSIX `pread()` RAW preview extractor (`.RAF`, `.CR3`, TIFF RAWs) |
+| **Utilities / Transfers** | Collision-safe routed copy/move with EXIF-aware path templating, symlink containment, sidecar writing, move undo, and optional embedded metadata stamping (`MetadataStamper`) |
+| **Utilities / Metadata** | EXIF reading (with instant `.RAF` header/CFA fast lane), WAL-mode `SQLiteMetadataCache` with write-through updates, namespace-aware XML XMP sidecar import/patching/export, EXIF privacy sanitization, VCard IPTC profiles |
 | **Tests** | Swift Testing suites covering keyboard workflows, scanning, caching, routing, destination containment, and XMP sidecars |
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history, or download the latest build from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
