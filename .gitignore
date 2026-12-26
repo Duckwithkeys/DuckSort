@@ -13,6 +13,7 @@ DerivedData/
 # Local Build & Packaging Artifacts
 DuckSort.app/
 DuckSort.dmg
+DuckSort-v*.dmg
 PhotomatorSort.app/
 PhotomatorSort.dmg
 dmg_workspace/
@@ -23,7 +24,9 @@ xcuserdata/
 *.xcuserstate
 
 # Local temporary/scratch files
-/.claude/
+/.claude/*
+!/.claude/skills/
 Ai.txt
 *.log
+__pycache__/
 

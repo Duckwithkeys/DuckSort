@@ -19,6 +19,12 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    - name: Check Xcode project and changelog
+      working-directory: DuckSort
+      run: |
+        python3 -B scripts/test_check_repo.py
+        python3 -B scripts/check_repo.py
+
     - name: Cache embedded metadata runtime
       id: cache-stamping
       uses: actions/cache@v6
