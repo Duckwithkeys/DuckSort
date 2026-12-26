@@ -1,6 +1,6 @@
 # DuckSort
 
-A native macOS app for fast photo culling, tagging, and bulk file routing — built in Swift with zero Swift package dependencies, plus bundled Perl and ExifTool for optional embedded metadata on copy.
+A native macOS app for fast photo culling, tagging, and bulk file routing — built in Swift, with Zstandard (`zstd`) for compressed face-example exports plus bundled Perl and ExifTool for optional embedded metadata on copy.
 
 Drag a folder of photos onto DuckSort, review them at full resolution, tag or rate what you keep, and export with one click using configurable routing rules that organize everything into folders by camera model, lens, date, tag category, EXIF data, or custom text.
 
@@ -146,7 +146,7 @@ Speed Culling advances focus in both the grid and the viewer. Rejecting a photo 
 
 ## Build & Development
 
-**Requirements**: macOS 14.0+ (Sonoma), Xcode 16+, Swift 6
+**Requirements**: macOS 27.0+, Xcode 27+, Swift 6
 
 ### Using Xcode
 Run `DuckSort/MetadataHelper/prepare-stamping.sh` once from the checkout root,
