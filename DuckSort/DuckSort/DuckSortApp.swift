@@ -137,7 +137,10 @@ struct DuckSortApp: App {
             // sets an optional activation hotkey per pack through the
             // ellipsis (•••) menu in Settings → Tags. By default, packs
             // have no hotkey, so the menu bar stays uncluttered.
-
+        }
+        // Split into a second `.commands` modifier to stay under SwiftUI's
+        // 10-child `@CommandsBuilder` limit on macOS 26 toolchains (GitHub CI).
+        .commands {
             CommandGroup(after: .appInfo) {
                 Button(updater.availableUpdateVersion.map { "Update Available (\($0))…" } ?? "Check for Updates…") {
                     if let vm = FloatingWindowManager.shared.activeViewModel {
