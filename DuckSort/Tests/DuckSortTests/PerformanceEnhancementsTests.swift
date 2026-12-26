@@ -467,37 +467,6 @@ struct PerformanceEnhancementsTests {
     }
 
     @Test @MainActor
-    func largeImageLoaderInvalidatesPeekOnDiskOverwriteAndDeletion() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("LoaderPeekInv-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let url = dir.appendingPathComponent("LIVE_0001.jpg")
-        try Self.makeNoisyEXIFJPEGData(width: 400, height: 300).write(to: url)
-
-        let loader = LargeImageLoader()
-        await loader.load(url: url)
-        let firstCG = try #require(loader.loadedCGImage)
-        #expect(firstCG.width == 400 && firstCG.height == 300)
-        #expect(ThumbnailSource.peek(for: url) != nil)
-
-        // Overwrite on disk with different dimensions (different st_size / mtime) without notifying FolderWatcher
-        try Self.makeNoisyEXIFJPEGData(width: 640, height: 480).write(to: url, options: .atomic)
-        await loader.load(url: url)
-        let updatedCG = try #require(loader.loadedCGImage)
-        #expect(updatedCG.width == 640 && updatedCG.height == 480)
-        #expect(loader.loadError == nil)
-
-        // Delete file on disk: peek must be invalidated and load must report failure cleanly
-        try FileManager.default.removeItem(at: url)
-        await loader.load(url: url)
-        #expect(loader.image == nil)
-        #expect(loader.loadedCGImage == nil)
-        #expect(loader.loadError == "Failed to load image")
-        #expect(ThumbnailSource.peek(for: url) == nil)
-    }
-
-    @Test @MainActor
     func sqliteStatFingerprintAndWriteThroughRefreshAfterCullingUndoClearAndCaptions() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("SQLiteWT-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

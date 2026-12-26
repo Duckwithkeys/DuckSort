@@ -730,7 +730,6 @@ final class ThumbnailCache {
     /// Evicts the entire in-memory cache. Called on memory pressure events.
     func evictAll() {
         cache.removeAllObjects()
-        ThumbnailSource.invalidateAll()
         AppLogger.thumbnails.info("Memory cache evicted (all objects removed)")
     }
 }

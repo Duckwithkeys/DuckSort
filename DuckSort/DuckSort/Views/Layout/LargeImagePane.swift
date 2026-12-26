@@ -608,7 +608,7 @@ final class LargeImageLoader: ObservableObject {
     @Published var loadError: String? = nil
 
     private struct InFlightEntry {
-        let task: Task<NSImage?, Never>
+        let task: Task<CachedLargeImage?, Never>
         var waiters: Int
     }
 
@@ -691,7 +691,11 @@ final class LargeImageLoader: ObservableObject {
     }
 
     static func cachedImage(for source: ThumbnailSource, forceRawDemosaic: Bool = false) -> NSImage? {
-        cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: forceRawDemosaic) as NSString)?.nsImage
+        cachedEntry(for: source, forceRawDemosaic: forceRawDemosaic)?.nsImage
+    }
+
+    private static func cachedEntry(for source: ThumbnailSource, forceRawDemosaic: Bool) -> CachedLargeImage? {
+        cacheWrapper.cache.object(forKey: cacheKey(for: source, forceRawDemosaic: forceRawDemosaic) as NSString)
     }
 
     nonisolated static func cachedCGImage(for source: ThumbnailSource, forceRawDemosaic: Bool = false) -> CGImage? {
@@ -718,23 +722,33 @@ final class LargeImageLoader: ObservableObject {
         forceRawDemosaic: Bool = false,
         maxPixels: CGFloat = 4096
     ) async -> NSImage? {
+        await fetchEntry(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: maxPixels)?.nsImage
+    }
+
+    /// Returns both representations together: the shared cache can be evicted at any
+    /// moment, so callers must not look the pixels up again after a fetch.
+    private static func fetchEntry(
+        for source: ThumbnailSource,
+        forceRawDemosaic: Bool,
+        maxPixels: CGFloat
+    ) async -> CachedLargeImage? {
         let targetSize = maxPixels > 4096 ? ultraCacheSize : cacheSize
         let url = source.url
         let keyString = cacheKey(for: source, forceRawDemosaic: forceRawDemosaic, size: targetSize)
         if let cached = cacheWrapper.cache.object(forKey: keyString as NSString) {
-            return cached.nsImage
+            return cached
         }
 
         // Check or register reference-counted detached decoding task so stage
         // transitions never hop onto MainActor and cancelling all waiters aborts I/O.
-        let task: Task<NSImage?, Never> = inFlightLock.withLock {
+        let task: Task<CachedLargeImage?, Never> = inFlightLock.withLock {
             if var existing = inFlightTasks[keyString] {
                 existing.waiters += 1
                 inFlightTasks[keyString] = existing
                 return existing.task
             }
 
-            let newTask = Task.detached(priority: .userInitiated) { () -> NSImage? in
+            let newTask = Task.detached(priority: .userInitiated) { () -> CachedLargeImage? in
                 defer {
                     _ = inFlightLock.withLock {
                         inFlightTasks.removeValue(forKey: keyString)
@@ -743,11 +757,12 @@ final class LargeImageLoader: ObservableObject {
                 guard !Task.isCancelled else { return nil }
 
                 let cacheKey = keyString as NSString
-                let store = { (nsImage: NSImage, cgImage: CGImage) -> NSImage in
+                let store = { (nsImage: NSImage, cgImage: CGImage) -> CachedLargeImage in
                     let cost = cgImage.width * cgImage.height * 4
-                    cacheWrapper.cache.setObject(CachedLargeImage(nsImage: nsImage, cgImage: cgImage), forKey: cacheKey, cost: cost)
+                    let entry = CachedLargeImage(nsImage: nsImage, cgImage: cgImage)
+                    cacheWrapper.cache.setObject(entry, forKey: cacheKey, cost: cost)
                     ThumbnailSource.record(source)
-                    return nsImage
+                    return entry
                 }
 
                 let ext = url.pathExtension.lowercased()
@@ -825,7 +840,7 @@ final class LargeImageLoader: ObservableObject {
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
-            let taskToCancel: Task<NSImage?, Never>? = inFlightLock.withLock {
+            let taskToCancel: Task<CachedLargeImage?, Never>? = inFlightLock.withLock {
                 guard var entry = inFlightTasks[keyString] else { return nil }
                 entry.waiters -= 1
                 if entry.waiters <= 0 {
@@ -1024,9 +1039,9 @@ final class LargeImageLoader: ObservableObject {
         // still invalidate and reload accurately.
         let peek = ThumbnailSource.peek(for: url)
         if let peek {
-            if let cached = Self.cachedImage(for: peek, forceRawDemosaic: forceRawDemosaic) {
-                image = cached
-                loadedCGImage = Self.cachedCGImage(for: peek, forceRawDemosaic: forceRawDemosaic)
+            if let cached = Self.cachedEntry(for: peek, forceRawDemosaic: forceRawDemosaic) {
+                image = cached.nsImage
+                loadedCGImage = Self.cachedCGImage(for: peek, forceRawDemosaic: forceRawDemosaic) ?? cached.cgImage
                 previewImage = nil
                 loadedURL = url
                 loadedRawDemosaic = forceRawDemosaic
@@ -1060,9 +1075,9 @@ final class LargeImageLoader: ObservableObject {
         }
 
         // 1. Verified high-res cache hit
-        if let cached = Self.cachedImage(for: source, forceRawDemosaic: forceRawDemosaic) {
-            image = cached
-            loadedCGImage = Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic)
+        if let cached = Self.cachedEntry(for: source, forceRawDemosaic: forceRawDemosaic) {
+            image = cached.nsImage
+            loadedCGImage = Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic) ?? cached.cgImage
             previewImage = nil
             loadedURL = url
             loadedRawDemosaic = forceRawDemosaic
@@ -1097,12 +1112,12 @@ final class LargeImageLoader: ObservableObject {
             if Task.isCancelled { return }
         }
 
-        let decoded = await Self.fetchImage(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: 4096)
+        let decoded = await Self.fetchEntry(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: 4096)
         if Task.isCancelled { return }
 
         if let decoded {
-            self.image = decoded
-            self.loadedCGImage = Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic)
+            self.image = decoded.nsImage
+            self.loadedCGImage = Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic) ?? decoded.cgImage
             self.loadedURL = url
             self.loadedRawDemosaic = forceRawDemosaic
         } else if image == nil && previewImage == nil {
@@ -1121,9 +1136,9 @@ final class LargeImageLoader: ObservableObject {
             self.ultraCGImage = existing.cgImage
             return
         }
-        _ = await Self.fetchImage(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: 8192)
+        let upgraded = await Self.fetchEntry(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: 8192)
         guard !Task.isCancelled else { return }
-        if let upgraded = Self.cacheWrapper.cache.object(forKey: ultraKey) {
+        if let upgraded {
             self.ultraCGImage = upgraded.cgImage
         }
     }

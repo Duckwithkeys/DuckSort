@@ -865,6 +865,63 @@ struct PeopleWorkspaceTests {
         #expect(LargeImageLoader.cachedImage(for: url) == nil)
     }
 
+    /// A memory-pressure eviction can land between publishing `image` and its pixels.
+    @Test func largeImageLoaderKeepsPixelsWhenCacheIsEvictedMidLoad() async throws {
+        defer { LargeImageLoader.evictAll() }
+        LargeImageLoader.evictAll()
+
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("evicted.png")
+        let pixels = try makeSolidImage(width: 64, height: 48, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        try writeImage(pixels, to: url, type: .png)
+
+        let decoding = LargeImageLoader()
+        let evictOnDecode = decoding.$image.sink { if $0 != nil { LargeImageLoader.evictAll() } }
+        await decoding.load(url: url)
+        evictOnDecode.cancel()
+        #expect(decoding.image != nil)
+        #expect(decoding.loadedCGImage?.width == 64)
+
+        _ = await LargeImageLoader.fetchImage(for: url)
+        let cached = LargeImageLoader()
+        let evictOnHit = cached.$image.sink { if $0 != nil { LargeImageLoader.evictAll() } }
+        await cached.load(url: url)
+        evictOnHit.cancel()
+        #expect(cached.image != nil)
+        #expect(cached.loadedCGImage?.width == 64)
+    }
+
+    @Test func largeImageLoaderInvalidatesPeekOnDiskOverwriteAndDeletion() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("LoaderPeekInv-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("LIVE_0001.jpg")
+        try writeJPEG(width: 400, height: 300, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1), to: url)
+
+        let loader = LargeImageLoader()
+        await loader.load(url: url)
+        let firstCG = try #require(loader.loadedCGImage)
+        #expect(firstCG.width == 400 && firstCG.height == 300)
+        #expect(ThumbnailSource.peek(for: url) != nil)
+
+        // Overwrite on disk with different dimensions (different st_size / mtime) without notifying FolderWatcher
+        try writeJPEG(width: 640, height: 480, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1), to: url)
+        await loader.load(url: url)
+        let updatedCG = try #require(loader.loadedCGImage)
+        #expect(updatedCG.width == 640 && updatedCG.height == 480)
+        #expect(loader.loadError == nil)
+
+        // Delete file on disk: peek must be invalidated and load must report failure cleanly
+        try FileManager.default.removeItem(at: url)
+        await loader.load(url: url)
+        #expect(loader.image == nil)
+        #expect(loader.loadedCGImage == nil)
+        #expect(loader.loadError == "Failed to load image")
+        #expect(ThumbnailSource.peek(for: url) == nil)
+    }
+
     @Test func orientedImageHonorsExifOrientationOnJPEGAndHEIF() throws {
         let root = try TempDir.make()
         defer { try? FileManager.default.removeItem(at: root) }
