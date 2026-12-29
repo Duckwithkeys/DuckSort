@@ -333,17 +333,8 @@ struct MetadataReader: Sendable {
         }
     }
 
-    nonisolated(unsafe) private static let isoFormatterFractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-
-    nonisolated(unsafe) private static let isoFormatterPlain: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
+    private static let isoStyleFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoStylePlain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
     private static let gregorianCalendar: Calendar = {
         var cal = Calendar(identifier: .gregorian)
@@ -356,10 +347,10 @@ struct MetadataReader: Sendable {
         guard trimmed.count >= 10 else { return nil }
 
         // Attempt 1: ISO8601 formatting (with/without fractional seconds or offsets)
-        if let date = isoFormatterFractional.date(from: trimmed) {
+        if let date = try? isoStyleFractional.parse(trimmed) {
             return date
         }
-        if let date = isoFormatterPlain.date(from: trimmed) {
+        if let date = try? isoStylePlain.parse(trimmed) {
             return date
         }
 

@@ -12,7 +12,8 @@ import QuickLookThumbnailing
 import SwiftUI
 import ImageIO
 
-final class SynchronizedZoomState: ObservableObject, @unchecked Sendable {
+@MainActor
+final class SynchronizedZoomState: ObservableObject {
     static let minZoom: CGFloat = 1.0
     static let maxZoom: CGFloat = 10.0
 

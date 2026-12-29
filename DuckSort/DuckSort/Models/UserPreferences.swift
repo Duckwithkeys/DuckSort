@@ -60,7 +60,10 @@ enum CustomAccentColor: String, Codable, CaseIterable, Identifiable, Sendable {
 final class UserPreferences: ObservableObject {
     static let shared = UserPreferences()
 
-    private init() {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         load()
     }
 
@@ -250,163 +253,163 @@ final class UserPreferences: ObservableObject {
     }
 
     private func performSave() {
-        UserDefaults.standard.set(lastSourceDirectoryIDs, forKey: Keys.sourceList)
-        UserDefaults.standard.set(lastLooseFilePaths, forKey: Keys.looseFiles)
-        UserDefaults.standard.set(lastDestinationDirectoryID, forKey: Keys.destination)
-        UserDefaults.standard.set(lastFilterRule.rawValue, forKey: Keys.filter)
-        UserDefaults.standard.set(isInspectorOpen, forKey: Keys.isInspectorOpen)
-        UserDefaults.standard.set(showAdvancedEXIF, forKey: Keys.showAdvancedEXIF)
-        UserDefaults.standard.set(activeTagPackID, forKey: Keys.activeTagPackID)
-        UserDefaults.standard.set(speedCullingEnabled, forKey: Keys.speedCullingEnabled)
-        UserDefaults.standard.set(liveFolderWatchingEnabled, forKey: Keys.liveFolderWatchingEnabled)
-        UserDefaults.standard.set(autoAdvanceHapticEnabled, forKey: Keys.autoAdvanceHapticEnabled)
-        UserDefaults.standard.set(autoAdvanceSoundEnabled, forKey: Keys.autoAdvanceSoundEnabled)
-        UserDefaults.standard.set(autoAdvanceToggleHotkey, forKey: Keys.autoAdvanceToggleHotkey)
+        defaults.set(lastSourceDirectoryIDs, forKey: Keys.sourceList)
+        defaults.set(lastLooseFilePaths, forKey: Keys.looseFiles)
+        defaults.set(lastDestinationDirectoryID, forKey: Keys.destination)
+        defaults.set(lastFilterRule.rawValue, forKey: Keys.filter)
+        defaults.set(isInspectorOpen, forKey: Keys.isInspectorOpen)
+        defaults.set(showAdvancedEXIF, forKey: Keys.showAdvancedEXIF)
+        defaults.set(activeTagPackID, forKey: Keys.activeTagPackID)
+        defaults.set(speedCullingEnabled, forKey: Keys.speedCullingEnabled)
+        defaults.set(liveFolderWatchingEnabled, forKey: Keys.liveFolderWatchingEnabled)
+        defaults.set(autoAdvanceHapticEnabled, forKey: Keys.autoAdvanceHapticEnabled)
+        defaults.set(autoAdvanceSoundEnabled, forKey: Keys.autoAdvanceSoundEnabled)
+        defaults.set(autoAdvanceToggleHotkey, forKey: Keys.autoAdvanceToggleHotkey)
 
         // Appearance & Haptics
-        UserDefaults.standard.set(appIconStyle.rawValue, forKey: Keys.appIconStyle)
-        UserDefaults.standard.set(customAccent.rawValue, forKey: Keys.customAccent)
-        UserDefaults.standard.set(glassTranslucency.rawValue, forKey: Keys.glassTranslucency)
-        UserDefaults.standard.set(highContrastEnabled, forKey: Keys.highContrastEnabled)
-        UserDefaults.standard.set(hapticProfileFlag.rawValue, forKey: Keys.hapticProfileFlag)
-        UserDefaults.standard.set(hapticProfileReject.rawValue, forKey: Keys.hapticProfileReject)
-        UserDefaults.standard.set(hapticProfileRating.rawValue, forKey: Keys.hapticProfileRating)
+        defaults.set(appIconStyle.rawValue, forKey: Keys.appIconStyle)
+        defaults.set(customAccent.rawValue, forKey: Keys.customAccent)
+        defaults.set(glassTranslucency.rawValue, forKey: Keys.glassTranslucency)
+        defaults.set(highContrastEnabled, forKey: Keys.highContrastEnabled)
+        defaults.set(hapticProfileFlag.rawValue, forKey: Keys.hapticProfileFlag)
+        defaults.set(hapticProfileReject.rawValue, forKey: Keys.hapticProfileReject)
+        defaults.set(hapticProfileRating.rawValue, forKey: Keys.hapticProfileRating)
 
         // Auto tagging
-        UserDefaults.standard.set(autoTaggingEnabled, forKey: Keys.autoTaggingEnabled)
-        UserDefaults.standard.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding)
-        UserDefaults.standard.set(tagManagerHotkey, forKey: Keys.tagManagerHotkey)
-        UserDefaults.standard.set(ruleEditorHotkey, forKey: Keys.ruleEditorHotkey)
-        UserDefaults.standard.set(openSourceHotkey, forKey: Keys.openSourceHotkey)
-        UserDefaults.standard.set(aiVisionHotkey, forKey: Keys.aiVisionHotkey)
-        UserDefaults.standard.set(photomatorHotkey, forKey: Keys.photomatorHotkey)
-        UserDefaults.standard.set(duckDevelopHotkey, forKey: Keys.duckDevelopHotkey)
+        defaults.set(autoTaggingEnabled, forKey: Keys.autoTaggingEnabled)
+        defaults.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding)
+        defaults.set(tagManagerHotkey, forKey: Keys.tagManagerHotkey)
+        defaults.set(ruleEditorHotkey, forKey: Keys.ruleEditorHotkey)
+        defaults.set(openSourceHotkey, forKey: Keys.openSourceHotkey)
+        defaults.set(aiVisionHotkey, forKey: Keys.aiVisionHotkey)
+        defaults.set(photomatorHotkey, forKey: Keys.photomatorHotkey)
+        defaults.set(duckDevelopHotkey, forKey: Keys.duckDevelopHotkey)
 
-        UserDefaults.standard.set(embedIPTCInExports, forKey: Keys.embedIPTCInExports)
-        UserDefaults.standard.set(iptcCreatorName, forKey: Keys.iptcCreatorName)
-        UserDefaults.standard.set(iptcCopyrightNotice, forKey: Keys.iptcCopyrightNotice)
-        UserDefaults.standard.set(iptcContactEmail, forKey: Keys.iptcContactEmail)
-        UserDefaults.standard.set(iptcContactPhone, forKey: Keys.iptcContactPhone)
-        UserDefaults.standard.set(iptcContactWebsite, forKey: Keys.iptcContactWebsite)
-        UserDefaults.standard.set(iptcRightsUsageTerms, forKey: Keys.iptcRightsUsageTerms)
+        defaults.set(embedIPTCInExports, forKey: Keys.embedIPTCInExports)
+        defaults.set(iptcCreatorName, forKey: Keys.iptcCreatorName)
+        defaults.set(iptcCopyrightNotice, forKey: Keys.iptcCopyrightNotice)
+        defaults.set(iptcContactEmail, forKey: Keys.iptcContactEmail)
+        defaults.set(iptcContactPhone, forKey: Keys.iptcContactPhone)
+        defaults.set(iptcContactWebsite, forKey: Keys.iptcContactWebsite)
+        defaults.set(iptcRightsUsageTerms, forKey: Keys.iptcRightsUsageTerms)
     }
 
     private func load() {
-        lastSourceDirectoryIDs = UserDefaults.standard.stringArray(forKey: Keys.sourceList) ?? []
+        lastSourceDirectoryIDs = defaults.stringArray(forKey: Keys.sourceList) ?? []
         // Migration:
-        if lastSourceDirectoryIDs.isEmpty, let oldSource = UserDefaults.standard.string(forKey: Keys.source) {
+        if lastSourceDirectoryIDs.isEmpty, let oldSource = defaults.string(forKey: Keys.source) {
             lastSourceDirectoryIDs = [oldSource]
         }
 
-        lastLooseFilePaths = UserDefaults.standard.stringArray(forKey: Keys.looseFiles) ?? []
+        lastLooseFilePaths = defaults.stringArray(forKey: Keys.looseFiles) ?? []
 
-        lastDestinationDirectoryID = UserDefaults.standard.string(forKey: Keys.destination)
+        lastDestinationDirectoryID = defaults.string(forKey: Keys.destination)
 
-        if let raw = UserDefaults.standard.string(forKey: Keys.filter),
+        if let raw = defaults.string(forKey: Keys.filter),
            let rule = PhotoFilterRule(rawValue: raw) {
             lastFilterRule = rule
         }
 
-        if UserDefaults.standard.object(forKey: Keys.isInspectorOpen) != nil {
-            isInspectorOpen = UserDefaults.standard.bool(forKey: Keys.isInspectorOpen)
+        if defaults.object(forKey: Keys.isInspectorOpen) != nil {
+            isInspectorOpen = defaults.bool(forKey: Keys.isInspectorOpen)
         } else {
             isInspectorOpen = true
         }
-        showAdvancedEXIF = UserDefaults.standard.bool(forKey: Keys.showAdvancedEXIF)
-        speedCullingEnabled = UserDefaults.standard.bool(forKey: Keys.speedCullingEnabled)
-        if UserDefaults.standard.object(forKey: Keys.liveFolderWatchingEnabled) != nil {
-            liveFolderWatchingEnabled = UserDefaults.standard.bool(forKey: Keys.liveFolderWatchingEnabled)
+        showAdvancedEXIF = defaults.bool(forKey: Keys.showAdvancedEXIF)
+        speedCullingEnabled = defaults.bool(forKey: Keys.speedCullingEnabled)
+        if defaults.object(forKey: Keys.liveFolderWatchingEnabled) != nil {
+            liveFolderWatchingEnabled = defaults.bool(forKey: Keys.liveFolderWatchingEnabled)
         } else {
             liveFolderWatchingEnabled = true
         }
-        autoAdvanceHapticEnabled = UserDefaults.standard.bool(forKey: Keys.autoAdvanceHapticEnabled)
-        autoAdvanceSoundEnabled = UserDefaults.standard.bool(forKey: Keys.autoAdvanceSoundEnabled)
-        autoAdvanceToggleHotkey = UserDefaults.standard.string(forKey: Keys.autoAdvanceToggleHotkey)
-        activeTagPackID = UserDefaults.standard.string(forKey: Keys.activeTagPackID) ?? TagPack.defaultPackID
+        autoAdvanceHapticEnabled = defaults.bool(forKey: Keys.autoAdvanceHapticEnabled)
+        autoAdvanceSoundEnabled = defaults.bool(forKey: Keys.autoAdvanceSoundEnabled)
+        autoAdvanceToggleHotkey = defaults.string(forKey: Keys.autoAdvanceToggleHotkey)
+        activeTagPackID = defaults.string(forKey: Keys.activeTagPackID) ?? TagPack.defaultPackID
 
-        if let rawIcon = UserDefaults.standard.string(forKey: Keys.appIconStyle), let style = AppIconStyle(rawValue: rawIcon) {
+        if let rawIcon = defaults.string(forKey: Keys.appIconStyle), let style = AppIconStyle(rawValue: rawIcon) {
             appIconStyle = style
         }
-        if let rawAccent = UserDefaults.standard.string(forKey: Keys.customAccent), let acc = CustomAccentColor(rawValue: rawAccent) {
+        if let rawAccent = defaults.string(forKey: Keys.customAccent), let acc = CustomAccentColor(rawValue: rawAccent) {
             customAccent = acc
         }
-        if let rawGlass = UserDefaults.standard.string(forKey: Keys.glassTranslucency), let mode = GlassTranslucencyMode(rawValue: rawGlass) {
+        if let rawGlass = defaults.string(forKey: Keys.glassTranslucency), let mode = GlassTranslucencyMode(rawValue: rawGlass) {
             glassTranslucency = mode
         }
-        highContrastEnabled = UserDefaults.standard.bool(forKey: Keys.highContrastEnabled)
-        if let rawFlag = UserDefaults.standard.string(forKey: Keys.hapticProfileFlag), let profile = HapticProfile(rawValue: rawFlag) {
+        highContrastEnabled = defaults.bool(forKey: Keys.highContrastEnabled)
+        if let rawFlag = defaults.string(forKey: Keys.hapticProfileFlag), let profile = HapticProfile(rawValue: rawFlag) {
             hapticProfileFlag = profile
         }
-        if let rawReject = UserDefaults.standard.string(forKey: Keys.hapticProfileReject), let profile = HapticProfile(rawValue: rawReject) {
+        if let rawReject = defaults.string(forKey: Keys.hapticProfileReject), let profile = HapticProfile(rawValue: rawReject) {
             hapticProfileReject = profile
         }
-        if let rawRating = UserDefaults.standard.string(forKey: Keys.hapticProfileRating), let profile = HapticProfile(rawValue: rawRating) {
+        if let rawRating = defaults.string(forKey: Keys.hapticProfileRating), let profile = HapticProfile(rawValue: rawRating) {
             hapticProfileRating = profile
         }
 
         // Auto tagging
-        if UserDefaults.standard.object(forKey: Keys.autoTaggingEnabled) != nil {
-            autoTaggingEnabled = UserDefaults.standard.bool(forKey: Keys.autoTaggingEnabled)
+        if defaults.object(forKey: Keys.autoTaggingEnabled) != nil {
+            autoTaggingEnabled = defaults.bool(forKey: Keys.autoTaggingEnabled)
         }
-        hasCompletedOnboarding = UserDefaults.standard.bool(forKey: Keys.hasCompletedOnboarding)
+        hasCompletedOnboarding = defaults.bool(forKey: Keys.hasCompletedOnboarding)
 
-        tagManagerHotkey = UserDefaults.standard.string(forKey: Keys.tagManagerHotkey) ?? "cmd+t"
-        ruleEditorHotkey = UserDefaults.standard.string(forKey: Keys.ruleEditorHotkey) ?? "cmd+r"
-        openSourceHotkey = UserDefaults.standard.string(forKey: Keys.openSourceHotkey) ?? "cmd+o"
-        if UserDefaults.standard.object(forKey: Keys.aiVisionHotkey) != nil {
-            aiVisionHotkey = UserDefaults.standard.string(forKey: Keys.aiVisionHotkey)
+        tagManagerHotkey = defaults.string(forKey: Keys.tagManagerHotkey) ?? "cmd+t"
+        ruleEditorHotkey = defaults.string(forKey: Keys.ruleEditorHotkey) ?? "cmd+r"
+        openSourceHotkey = defaults.string(forKey: Keys.openSourceHotkey) ?? "cmd+o"
+        if defaults.object(forKey: Keys.aiVisionHotkey) != nil {
+            aiVisionHotkey = defaults.string(forKey: Keys.aiVisionHotkey)
         }
-        photomatorHotkey = UserDefaults.standard.string(forKey: Keys.photomatorHotkey) ?? "e"
-        duckDevelopHotkey = UserDefaults.standard.string(forKey: Keys.duckDevelopHotkey) ?? "d"
+        photomatorHotkey = defaults.string(forKey: Keys.photomatorHotkey) ?? "e"
+        duckDevelopHotkey = defaults.string(forKey: Keys.duckDevelopHotkey) ?? "d"
 
-        embedIPTCInExports = UserDefaults.standard.bool(forKey: Keys.embedIPTCInExports)
-        iptcCreatorName = UserDefaults.standard.string(forKey: Keys.iptcCreatorName) ?? ""
-        iptcCopyrightNotice = UserDefaults.standard.string(forKey: Keys.iptcCopyrightNotice) ?? ""
-        iptcContactEmail = UserDefaults.standard.string(forKey: Keys.iptcContactEmail) ?? ""
-        iptcContactPhone = UserDefaults.standard.string(forKey: Keys.iptcContactPhone) ?? ""
-        iptcContactWebsite = UserDefaults.standard.string(forKey: Keys.iptcContactWebsite) ?? ""
-        iptcRightsUsageTerms = UserDefaults.standard.string(forKey: Keys.iptcRightsUsageTerms) ?? ""
+        embedIPTCInExports = defaults.bool(forKey: Keys.embedIPTCInExports)
+        iptcCreatorName = defaults.string(forKey: Keys.iptcCreatorName) ?? ""
+        iptcCopyrightNotice = defaults.string(forKey: Keys.iptcCopyrightNotice) ?? ""
+        iptcContactEmail = defaults.string(forKey: Keys.iptcContactEmail) ?? ""
+        iptcContactPhone = defaults.string(forKey: Keys.iptcContactPhone) ?? ""
+        iptcContactWebsite = defaults.string(forKey: Keys.iptcContactWebsite) ?? ""
+        iptcRightsUsageTerms = defaults.string(forKey: Keys.iptcRightsUsageTerms) ?? ""
     }
 
     func clear() {
-        UserDefaults.standard.removeObject(forKey: Keys.sourceList)
-        UserDefaults.standard.removeObject(forKey: Keys.looseFiles)
-        UserDefaults.standard.removeObject(forKey: Keys.source)
-        UserDefaults.standard.removeObject(forKey: Keys.destination)
-        UserDefaults.standard.removeObject(forKey: Keys.filter)
-        UserDefaults.standard.removeObject(forKey: Keys.isInspectorOpen)
-        UserDefaults.standard.removeObject(forKey: Keys.showAdvancedEXIF)
-        UserDefaults.standard.removeObject(forKey: Keys.activeTagPackID)
-        UserDefaults.standard.removeObject(forKey: Keys.speedCullingEnabled)
-        UserDefaults.standard.removeObject(forKey: Keys.liveFolderWatchingEnabled)
-        UserDefaults.standard.removeObject(forKey: Keys.autoAdvanceHapticEnabled)
-        UserDefaults.standard.removeObject(forKey: Keys.autoAdvanceSoundEnabled)
-        UserDefaults.standard.removeObject(forKey: Keys.autoAdvanceToggleHotkey)
+        defaults.removeObject(forKey: Keys.sourceList)
+        defaults.removeObject(forKey: Keys.looseFiles)
+        defaults.removeObject(forKey: Keys.source)
+        defaults.removeObject(forKey: Keys.destination)
+        defaults.removeObject(forKey: Keys.filter)
+        defaults.removeObject(forKey: Keys.isInspectorOpen)
+        defaults.removeObject(forKey: Keys.showAdvancedEXIF)
+        defaults.removeObject(forKey: Keys.activeTagPackID)
+        defaults.removeObject(forKey: Keys.speedCullingEnabled)
+        defaults.removeObject(forKey: Keys.liveFolderWatchingEnabled)
+        defaults.removeObject(forKey: Keys.autoAdvanceHapticEnabled)
+        defaults.removeObject(forKey: Keys.autoAdvanceSoundEnabled)
+        defaults.removeObject(forKey: Keys.autoAdvanceToggleHotkey)
 
         // Auto tagging
-        UserDefaults.standard.removeObject(forKey: Keys.autoTaggingEnabled)
-        UserDefaults.standard.removeObject(forKey: Keys.hasCompletedOnboarding)
-        UserDefaults.standard.removeObject(forKey: Keys.tagManagerHotkey)
-        UserDefaults.standard.removeObject(forKey: Keys.ruleEditorHotkey)
-        UserDefaults.standard.removeObject(forKey: Keys.openSourceHotkey)
-        UserDefaults.standard.removeObject(forKey: Keys.aiVisionHotkey)
-        UserDefaults.standard.removeObject(forKey: Keys.photomatorHotkey)
-        UserDefaults.standard.removeObject(forKey: Keys.duckDevelopHotkey)
+        defaults.removeObject(forKey: Keys.autoTaggingEnabled)
+        defaults.removeObject(forKey: Keys.hasCompletedOnboarding)
+        defaults.removeObject(forKey: Keys.tagManagerHotkey)
+        defaults.removeObject(forKey: Keys.ruleEditorHotkey)
+        defaults.removeObject(forKey: Keys.openSourceHotkey)
+        defaults.removeObject(forKey: Keys.aiVisionHotkey)
+        defaults.removeObject(forKey: Keys.photomatorHotkey)
+        defaults.removeObject(forKey: Keys.duckDevelopHotkey)
 
-        UserDefaults.standard.removeObject(forKey: Keys.embedIPTCInExports)
-        UserDefaults.standard.removeObject(forKey: Keys.iptcCreatorName)
-        UserDefaults.standard.removeObject(forKey: Keys.iptcCopyrightNotice)
-        UserDefaults.standard.removeObject(forKey: Keys.iptcContactEmail)
-        UserDefaults.standard.removeObject(forKey: Keys.iptcContactPhone)
-        UserDefaults.standard.removeObject(forKey: Keys.iptcContactWebsite)
-        UserDefaults.standard.removeObject(forKey: Keys.iptcRightsUsageTerms)
-        UserDefaults.standard.removeObject(forKey: Keys.appIconStyle)
-        UserDefaults.standard.removeObject(forKey: Keys.customAccent)
-        UserDefaults.standard.removeObject(forKey: Keys.glassTranslucency)
-        UserDefaults.standard.removeObject(forKey: Keys.highContrastEnabled)
-        UserDefaults.standard.removeObject(forKey: Keys.hapticProfileFlag)
-        UserDefaults.standard.removeObject(forKey: Keys.hapticProfileReject)
-        UserDefaults.standard.removeObject(forKey: Keys.hapticProfileRating)
+        defaults.removeObject(forKey: Keys.embedIPTCInExports)
+        defaults.removeObject(forKey: Keys.iptcCreatorName)
+        defaults.removeObject(forKey: Keys.iptcCopyrightNotice)
+        defaults.removeObject(forKey: Keys.iptcContactEmail)
+        defaults.removeObject(forKey: Keys.iptcContactPhone)
+        defaults.removeObject(forKey: Keys.iptcContactWebsite)
+        defaults.removeObject(forKey: Keys.iptcRightsUsageTerms)
+        defaults.removeObject(forKey: Keys.appIconStyle)
+        defaults.removeObject(forKey: Keys.customAccent)
+        defaults.removeObject(forKey: Keys.glassTranslucency)
+        defaults.removeObject(forKey: Keys.highContrastEnabled)
+        defaults.removeObject(forKey: Keys.hapticProfileFlag)
+        defaults.removeObject(forKey: Keys.hapticProfileReject)
+        defaults.removeObject(forKey: Keys.hapticProfileRating)
 
         saveTask?.cancel()
         isSuppressingSave = true
