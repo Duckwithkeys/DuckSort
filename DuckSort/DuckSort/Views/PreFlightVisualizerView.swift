@@ -27,7 +27,11 @@ struct PreFlightVisualizerView: View {
             photos: plan.photos,
             embedMetadata: embedMetadata,
             exportDevelopedCompanion: plan.exportDevelopedCompanion,
+            exportDevelopedSorted: plan.exportDevelopedSorted,
+            exportDevelopedFlat: plan.exportDevelopedFlat,
             developedFolderSuffix: plan.developedFolderSuffix,
+            developedFlatFolderSuffix: plan.developedFlatFolderSuffix,
+            developedBaseSubfolder: plan.developedBaseSubfolder,
             developedFileSuffix: plan.developedFileSuffix,
             developedPlaceNextToOriginals: plan.developedPlaceNextToOriginals,
             developedFormat: plan.developedFormat,
@@ -293,12 +297,13 @@ struct PreFlightVisualizerView: View {
                         }
                     }
 
-                    if planCopy.exportDevelopedCompanion {
+                    if planCopy.exportDevelopedCompanion && planCopy.exportDevelopedSorted {
                         let editedFolder = ExportPathRouter.developedDestinationFolder(
                             for: folder,
                             relativeTo: planCopy.baseDestination,
                             suffix: planCopy.developedFolderSuffix,
-                            placeNextToOriginals: planCopy.developedPlaceNextToOriginals
+                            placeNextToOriginals: planCopy.developedPlaceNextToOriginals,
+                            baseSubfolder: planCopy.developedBaseSubfolder
                         )
                         let editedName = ExportPathRouter.developedFilename(
                             baseName: routed.photoSet.baseName,
@@ -316,6 +321,31 @@ struct PreFlightVisualizerView: View {
                         stats.totalFiles += 1
                         stats.newFilesCount += 1
                     }
+                }
+
+                if planCopy.exportDevelopedCompanion && planCopy.exportDevelopedFlat,
+                   let firstFolder = folders.first {
+                    let flatFolder = ExportPathRouter.developedFlatFolder(
+                        for: firstFolder,
+                        relativeTo: planCopy.baseDestination,
+                        suffix: planCopy.developedFlatFolderSuffix,
+                        baseSubfolder: planCopy.developedBaseSubfolder
+                    )
+                    let editedName = ExportPathRouter.developedFilename(
+                        baseName: routed.photoSet.baseName,
+                        fileSuffix: planCopy.developedFileSuffix,
+                        format: planCopy.developedFormat
+                    )
+                    let flatDest = flatFolder.appendingPathComponent(editedName)
+                    let srcMedia = routed.photoSet.preferredPreviewURL ?? flatDest
+                    let flatFile = SimulatedFile(
+                        sourceURL: srcMedia,
+                        destinationURL: flatDest,
+                        resolution: .normal(flatDest)
+                    )
+                    tree.insert(file: flatFile, relativeTo: planCopy.baseDestination)
+                    stats.totalFiles += 1
+                    stats.newFilesCount += 1
                 }
             }
 

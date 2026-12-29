@@ -6,7 +6,7 @@ import Foundation
 struct PhotoSortingTests {
     @Test
     func sortByName_ascendingAndDescending() {
-        let vm = PhotoLibraryViewModel()
+        let vm = PhotoLibraryViewModel.makeForTesting()
         let setA = PhotoSet(baseName: "Alpha", mediaFiles: [], editPath: nil)
         let setB = PhotoSet(baseName: "Bravo", mediaFiles: [], editPath: nil)
         let setC = PhotoSet(baseName: "Charlie", mediaFiles: [], editPath: nil)
@@ -26,7 +26,7 @@ struct PhotoSortingTests {
 
     @Test
     func sortByDate_ascendingAndDescending() {
-        let vm = PhotoLibraryViewModel()
+        let vm = PhotoLibraryViewModel.makeForTesting()
         let set1 = PhotoSet(baseName: "Photo1", mediaFiles: [], editPath: nil)
         let set2 = PhotoSet(baseName: "Photo2", mediaFiles: [], editPath: nil)
         let set3 = PhotoSet(baseName: "Photo3", mediaFiles: [], editPath: nil)
@@ -70,7 +70,7 @@ struct PhotoSortingTests {
         let setMedium = PhotoSet(baseName: "Medium", mediaFiles: [fileMedium], editPath: nil)
         let setLarge = PhotoSet(baseName: "Large", mediaFiles: [fileLarge], editPath: nil)
 
-        let vm = PhotoLibraryViewModel()
+        let vm = PhotoLibraryViewModel.makeForTesting()
         vm.photoSets = [setMedium, setLarge, setSmall]
         vm.sortOrder = .size
         vm.sortDirection = .ascending
@@ -86,7 +86,7 @@ struct PhotoSortingTests {
 
     @Test
     func sortByOption_directAssignment() {
-        let vm = PhotoLibraryViewModel()
+        let vm = PhotoLibraryViewModel.makeForTesting()
         let setA = PhotoSet(baseName: "Alpha", mediaFiles: [], editPath: nil)
         let setB = PhotoSet(baseName: "Bravo", mediaFiles: [], editPath: nil)
         let setC = PhotoSet(baseName: "Charlie", mediaFiles: [], editPath: nil)

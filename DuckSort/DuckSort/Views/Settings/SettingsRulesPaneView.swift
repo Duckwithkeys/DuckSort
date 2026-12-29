@@ -222,28 +222,78 @@ private struct RuleEditorDetail: View {
                         ruleStore.updateRule(updated)
                     }
                 )) {
-                    Text("Also export developed photos via DuckDevelop")
+                    Text("Export developed photos via DuckDevelop")
                 }
 
                 if rule.exportDevelopedCompanion {
-                    Picker("Placement", selection: Binding(
-                        get: { rule.developedPlaceNextToOriginals },
-                        set: { sameFolder in
+                    TextField("Edit Folder Location (optional subfolder)", text: Binding(
+                        get: { rule.developedBaseSubfolder },
+                        set: { val in
                             var updated = rule
-                            updated.developedPlaceNextToOriginals = sameFolder
+                            updated.developedBaseSubfolder = val
+                            ruleStore.updateRule(updated)
+                        }
+                    ), prompt: Text("Same directory as destination (e.g. Deliverables)"))
+
+                    Toggle(isOn: Binding(
+                        get: { rule.exportDevelopedSorted },
+                        set: { on in
+                            var updated = rule
+                            updated.exportDevelopedSorted = on
                             ruleStore.updateRule(updated)
                         }
                     )) {
-                        Text("Sibling Edited Folder").tag(false)
-                        Text("Next to Originals").tag(true)
+                        Text("Sorted developed folders (mirrors rule hierarchy)")
                     }
 
-                    if !rule.developedPlaceNextToOriginals {
-                        TextField("Companion Folder Suffix", text: Binding(
-                            get: { rule.developedFolderSuffix },
+                    if rule.exportDevelopedSorted {
+                        Picker("Sorted Placement", selection: Binding(
+                            get: { rule.developedPlaceNextToOriginals },
+                            set: { sameFolder in
+                                var updated = rule
+                                updated.developedPlaceNextToOriginals = sameFolder
+                                ruleStore.updateRule(updated)
+                            }
+                        )) {
+                            Text("Dedicated Folder (Inside Destination)").tag(false)
+                            Text("Next to Originals").tag(true)
+                        }
+
+                        if !rule.developedPlaceNextToOriginals {
+                            TextField("Sorted Folder Suffix / Name", text: Binding(
+                                get: { rule.developedFolderSuffix },
+                                set: { val in
+                                    var updated = rule
+                                    updated.developedFolderSuffix = val
+                                    ruleStore.updateRule(updated)
+                                }
+                            ))
+                        }
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { rule.exportDevelopedFlat },
+                        set: { on in
+                            var updated = rule
+                            updated.exportDevelopedFlat = on
+                            if on && updated.exportDevelopedSorted &&
+                                updated.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                                == updated.developedFlatFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines) {
+                                updated.developedFolderSuffix = " Edited Sorted"
+                                updated.developedFlatFolderSuffix = " Edited"
+                            }
+                            ruleStore.updateRule(updated)
+                        }
+                    )) {
+                        Text("Flat deduplicated folder (1 copy per photo for Apple Photos)")
+                    }
+
+                    if rule.exportDevelopedFlat {
+                        TextField("Flat Folder Suffix / Name", text: Binding(
+                            get: { rule.developedFlatFolderSuffix },
                             set: { val in
                                 var updated = rule
-                                updated.developedFolderSuffix = val
+                                updated.developedFlatFolderSuffix = val
                                 ruleStore.updateRule(updated)
                             }
                         ))
@@ -301,42 +351,71 @@ private struct RuleEditorDetail: View {
                         Text("Embed full XMP metadata (tags, ratings & IPTC)")
                     }
 
-                    LabeledContent("Edited Preview") {
-                        Text(editedPathPreview(for: rule))
-                            .font(.system(.subheadline, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Destination Preview (all saved inside chosen destination)")
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        ForEach(editedPathPreviewLines(for: rule), id: \.self) { line in
+                            Text(line)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
             } header: {
                 Text("DuckDevelop Developed Exports")
             } footer: {
-                Text("Keeps your routed RAWs, JPEGs, .duckdevelop, and .xmp untouched while exporting developed copies with embedded XMP either into a parallel sibling folder (e.g. Game One Edited/Cash) or right next to the originals.")
+                Text("Each photo is rendered and XMP-stamped once, then placed inside your chosen destination folder. Enable both Sorted and Flat to get per-person delivery folders plus a single deduplicated folder for Apple Photos.")
             }
         }
         .formStyle(.grouped)
     }
 
-    private func editedPathPreview(for rule: ExportPathRule) -> String {
+    private func editedPathPreviewLines(for rule: ExportPathRule) -> [String] {
+        let base = URL(fileURLWithPath: "/Destination", isDirectory: true)
+        let described = ExportPathRouter.describe(rule.components) { tagStore.categoryName(id: $0) }
+        let parts = described.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+        var sampleOrig = base
+        for part in parts where !part.isEmpty {
+            sampleOrig = sampleOrig.appendingPathComponent(part, isDirectory: true)
+        }
         let sampleFile = ExportPathRouter.developedFilename(
             baseName: "DSCF0189",
             fileSuffix: rule.developedFileSuffix,
             format: rule.developedFormat
         )
-        let described = ExportPathRouter.describe(rule.components) { tagStore.categoryName(id: $0) }
-        let parts = described.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
 
-        if rule.developedPlaceNextToOriginals {
-            if parts.isEmpty { return sampleFile }
-            return (parts + [sampleFile]).joined(separator: " / ")
+        func rel(_ folder: URL, file: String) -> String {
+            let prefix = base.path + "/"
+            let path = folder.standardizedFileURL.path
+            let trimmed = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : ""
+            return trimmed.isEmpty ? "Destination / \(file)" : "Destination / \(trimmed.replacingOccurrences(of: "/", with: " / ")) / \(file)"
         }
 
-        let suffix = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveSuffix = suffix.isEmpty ? "Edited" : suffix
-        guard let first = parts.first else { return "\(effectiveSuffix) / \(sampleFile)" }
-        let rest = parts.dropFirst()
-        return ([ "\(first) \(effectiveSuffix)" ] + rest + [sampleFile]).joined(separator: " / ")
+        var lines = ["Originals: \(rel(sampleOrig, file: "DSCF0189.RAF"))"]
+        if rule.exportDevelopedSorted {
+            let sortedFolder = ExportPathRouter.developedDestinationFolder(
+                for: sampleOrig,
+                relativeTo: base,
+                suffix: rule.developedFolderSuffix,
+                placeNextToOriginals: rule.developedPlaceNextToOriginals,
+                baseSubfolder: rule.developedBaseSubfolder
+            )
+            lines.append("Sorted:    \(rel(sortedFolder, file: sampleFile))")
+        }
+        if rule.exportDevelopedFlat {
+            let flatFolder = ExportPathRouter.developedFlatFolder(
+                for: sampleOrig,
+                relativeTo: base,
+                suffix: rule.developedFlatFolderSuffix,
+                baseSubfolder: rule.developedBaseSubfolder
+            )
+            lines.append("Flat:      \(rel(flatFolder, file: sampleFile))")
+        }
+        return lines
     }
 
     private func addComponent(_ component: ExportPathComponent, to rule: ExportPathRule) {

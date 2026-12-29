@@ -237,58 +237,12 @@ struct ContentView: View {
             }
 
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Section("Active Export Rule") {
-                        ForEach(viewModel.ruleStore.rules) { rule in
-                            Button {
-                                viewModel.ruleStore.selectRule(id: rule.id)
-                            } label: {
-                                let label: String = {
-                                    guard rule.exportDevelopedCompanion else { return rule.name }
-                                    if rule.developedPlaceNextToOriginals {
-                                        return "\(rule.name) (+ edited next to originals)"
-                                    }
-                                    return "\(rule.name) (+ \(rule.developedFolderSuffix.isEmpty ? "Edited" : rule.developedFolderSuffix))"
-                                }()
-                                if viewModel.ruleStore.selectedRuleID == rule.id {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
-                                }
-                            }
-                        }
-                    }
-                    Divider()
-                    Button {
+                ToolbarExportRuleMenu(
+                    ruleStore: viewModel.ruleStore,
+                    tagStore: viewModel.tagStore,
+                    onConfigure: {
                         FloatingWindowManager.shared.showSettings(viewModel: viewModel, initialTab: .rules)
-                    } label: {
-                        Label("Configure Export Rules…", systemImage: "gearshape")
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: (viewModel.ruleStore.selectedRule?.exportDevelopedCompanion == true)
-                              ? "folder.badge.plus"
-                              : "folder.badge.gearshape")
-                            .foregroundStyle((viewModel.ruleStore.selectedRule?.exportDevelopedCompanion == true)
-                                             ? Theme.Color.accent
-                                             : Theme.Color.textSecondary)
-                        Text(viewModel.ruleStore.selectedRule?.name ?? "No Rule")
-                            .lineLimit(1)
-                    }
-                }
-                .menuIndicator(.visible)
-                .help(
-                    viewModel.ruleStore.selectedRule.map { rule in
-                        let suffix = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let companionNote: String = {
-                            guard rule.exportDevelopedCompanion else { return "" }
-                            if rule.developedPlaceNextToOriginals {
-                                return " (+ developed next to originals via DuckDevelop)"
-                            }
-                            return " (+ \(suffix.isEmpty ? "Edited" : suffix) folder via DuckDevelop)"
-                        }()
-                        return "Active Export Rule: \(rule.name)\(companionNote)"
-                    } ?? "Select or configure Export Routing Rule"
                 )
             }
 
@@ -942,5 +896,94 @@ struct WindowConfigurator: NSViewRepresentable {
         window.styleMask.insert(.fullSizeContentView)
         window.backgroundColor = NSColor(Theme.Color.background)
         onAttach?(window)
+    }
+}
+
+private struct ToolbarExportRuleMenu: View {
+    @ObservedObject var ruleStore: ExportRuleStore
+    @ObservedObject var tagStore: TagStore
+    let onConfigure: () -> Void
+
+    private var activeRule: ExportPathRule? { ruleStore.selectedRule }
+
+    var body: some View {
+        Menu {
+            Section("Active Export Rule") {
+                ForEach(ruleStore.rules) { rule in
+                    Button {
+                        ruleStore.selectRule(id: rule.id)
+                    } label: {
+                        let label = menuTitle(for: rule)
+                        if ruleStore.selectedRuleID == rule.id {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button(action: onConfigure) {
+                Label("Configure Export Rules…", systemImage: "gearshape")
+            }
+        } label: {
+            Label {
+                Text(activeRule?.name ?? "No Rule")
+                    .lineLimit(1)
+                    .fixedSize()
+            } icon: {
+                Image(systemName: (activeRule?.hasDevelopedExports == true)
+                      ? "folder.badge.plus"
+                      : "folder.badge.gearshape")
+                    .foregroundStyle((activeRule?.hasDevelopedExports == true)
+                                     ? Theme.Color.accent
+                                     : Theme.Color.textSecondary)
+            }
+            .labelStyle(.titleAndIcon)
+        }
+        .menuIndicator(.visible)
+        .help(tooltipText)
+    }
+
+    private func developedSummary(for rule: ExportPathRule) -> String? {
+        guard rule.hasDevelopedExports else { return nil }
+        var parts: [String] = []
+        if rule.exportDevelopedSorted {
+            if rule.developedPlaceNextToOriginals {
+                parts.append("next to originals")
+            } else {
+                let s = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                parts.append(s.isEmpty ? "Edited" : s)
+            }
+        }
+        if rule.exportDevelopedFlat {
+            let f = rule.developedFlatFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+            parts.append("\(f.isEmpty ? "Edited" : f) (flat)")
+        }
+        return parts.isEmpty ? nil : "+ \(parts.joined(separator: " & "))"
+    }
+
+    private func menuTitle(for rule: ExportPathRule) -> String {
+        let pathDesc = ExportPathRouter.describe(rule.components) { tagStore.categoryName(id: $0) }
+        var details: [String] = []
+        if !pathDesc.isEmpty { details.append(pathDesc) }
+        if let dev = developedSummary(for: rule) { details.append(dev) }
+        guard !details.isEmpty else { return rule.name }
+        return "\(rule.name)  —  \(details.joined(separator: " "))"
+    }
+
+    private var tooltipText: String {
+        guard let rule = activeRule else {
+            return "Select or configure Export Routing Rule"
+        }
+        let pathDesc = ExportPathRouter.describe(rule.components) { tagStore.categoryName(id: $0) }
+        var text = "Active Export Rule: \(rule.name)"
+        if !pathDesc.isEmpty {
+            text += " (\(pathDesc))"
+        }
+        if let dev = developedSummary(for: rule) {
+            text += " \(dev) via DuckDevelop"
+        }
+        return text
     }
 }

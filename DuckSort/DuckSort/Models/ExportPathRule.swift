@@ -96,7 +96,11 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
     var name: String
     var components: [ExportPathComponent]
     var exportDevelopedCompanion: Bool
+    var exportDevelopedSorted: Bool
+    var exportDevelopedFlat: Bool
     var developedFolderSuffix: String
+    var developedFlatFolderSuffix: String
+    var developedBaseSubfolder: String
     var developedFileSuffix: String
     var developedPlaceNextToOriginals: Bool
     var developedFormat: String
@@ -108,7 +112,11 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         name: String = "Untitled Rule",
         components: [ExportPathComponent] = [],
         exportDevelopedCompanion: Bool = false,
+        exportDevelopedSorted: Bool = true,
+        exportDevelopedFlat: Bool = false,
         developedFolderSuffix: String = " Edited",
+        developedFlatFolderSuffix: String = " Edited",
+        developedBaseSubfolder: String = "",
         developedFileSuffix: String = "",
         developedPlaceNextToOriginals: Bool = false,
         developedFormat: String = "jpg",
@@ -119,7 +127,11 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         self.name = name
         self.components = components
         self.exportDevelopedCompanion = exportDevelopedCompanion
+        self.exportDevelopedSorted = exportDevelopedSorted
+        self.exportDevelopedFlat = exportDevelopedFlat
         self.developedFolderSuffix = developedFolderSuffix
+        self.developedFlatFolderSuffix = developedFlatFolderSuffix
+        self.developedBaseSubfolder = developedBaseSubfolder
         self.developedFileSuffix = developedFileSuffix
         self.developedPlaceNextToOriginals = developedPlaceNextToOriginals
         self.developedFormat = developedFormat
@@ -129,7 +141,9 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, components
-        case exportDevelopedCompanion, developedFolderSuffix, developedFileSuffix, developedPlaceNextToOriginals, developedFormat, developedQuality, embedXMPInDeveloped
+        case exportDevelopedCompanion, exportDevelopedSorted, exportDevelopedFlat
+        case developedFolderSuffix, developedFlatFolderSuffix, developedBaseSubfolder
+        case developedFileSuffix, developedPlaceNextToOriginals, developedFormat, developedQuality, embedXMPInDeveloped
     }
 
     init(from decoder: Decoder) throws {
@@ -138,12 +152,20 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         name = try c.decode(String.self, forKey: .name)
         components = try c.decode([ExportPathComponent].self, forKey: .components)
         exportDevelopedCompanion = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedCompanion) ?? false
+        exportDevelopedSorted = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedSorted) ?? true
+        exportDevelopedFlat = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedFlat) ?? false
         developedFolderSuffix = try c.decodeIfPresent(String.self, forKey: .developedFolderSuffix) ?? " Edited"
+        developedFlatFolderSuffix = try c.decodeIfPresent(String.self, forKey: .developedFlatFolderSuffix) ?? " Edited"
+        developedBaseSubfolder = try c.decodeIfPresent(String.self, forKey: .developedBaseSubfolder) ?? ""
         developedFileSuffix = try c.decodeIfPresent(String.self, forKey: .developedFileSuffix) ?? ""
         developedPlaceNextToOriginals = try c.decodeIfPresent(Bool.self, forKey: .developedPlaceNextToOriginals) ?? false
         developedFormat = try c.decodeIfPresent(String.self, forKey: .developedFormat) ?? "jpg"
         developedQuality = try c.decodeIfPresent(Int.self, forKey: .developedQuality) ?? 92
         embedXMPInDeveloped = try c.decodeIfPresent(Bool.self, forKey: .embedXMPInDeveloped) ?? true
+    }
+
+    var hasDevelopedExports: Bool {
+        exportDevelopedCompanion && (exportDevelopedSorted || exportDevelopedFlat)
     }
 
     static let defaultRule: ExportPathRule = ExportPathRule(
@@ -155,16 +177,39 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
 // MARK: - Router
 
 enum ExportPathRouter {
+    /// Resolves an optional user-configured relative subfolder inside `baseDestination`.
+    /// Every path segment is sanitized so the result always stays inside `baseDestination`.
+    static func developedRoot(
+        baseDestination: URL,
+        baseSubfolder: String
+    ) -> URL {
+        let trimmed = baseSubfolder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return baseDestination }
+        var url = baseDestination
+        for rawSeg in trimmed.split(separator: "/") {
+            let clean = FilenameSanitizer.clean(String(rawSeg), fallback: "")
+            guard !clean.isEmpty, clean != ".", clean != ".." else { continue }
+            url = url.appendingPathComponent(clean, isDirectory: true)
+        }
+        return url
+    }
+
     static func developedDestinationFolder(
         for originalFolder: URL,
         relativeTo baseDestination: URL,
         suffix: String,
-        placeNextToOriginals: Bool
+        placeNextToOriginals: Bool,
+        baseSubfolder: String = ""
     ) -> URL {
         if placeNextToOriginals {
             return originalFolder
         }
-        return developedCompanionFolder(for: originalFolder, relativeTo: baseDestination, suffix: suffix)
+        return developedCompanionFolder(
+            for: originalFolder,
+            relativeTo: baseDestination,
+            suffix: suffix,
+            baseSubfolder: baseSubfolder
+        )
     }
 
     static func developedFilename(baseName: String, fileSuffix: String, format: String) -> String {
@@ -174,39 +219,80 @@ enum ExportPathRouter {
         return "\(baseName)\(cleanSuffix).\(format)"
     }
 
-    /// Computes the sibling "Edited" companion folder for a routed original folder.
-    /// - If `originalFolder` has 2+ levels beneath `baseDestination` (e.g. `Soccer 2026/Game One (Date)/Cash`),
-    ///   appends `suffix` to the top subfolder (`Soccer 2026/Game One (Date) Edited/Cash`).
-    /// - If `originalFolder` has 1 level beneath `baseDestination` (e.g. `Game One (Date)/Cash`),
-    ///   creates sibling folder beside `baseDestination` (`Game One (Date) Edited/Cash`).
+    private static func relativeComponents(
+        of originalFolder: URL,
+        under baseDestination: URL
+    ) -> [String] {
+        let baseComps = baseDestination.standardizedFileURL.pathComponents
+        let origComps = originalFolder.standardizedFileURL.pathComponents
+        if origComps.count >= baseComps.count, Array(origComps.prefix(baseComps.count)) == baseComps {
+            return Array(origComps.dropFirst(baseComps.count))
+        }
+        return []
+    }
+
+    /// Computes the sorted developed folder for a routed original folder, ALWAYS
+    /// staying inside `baseDestination`:
+    /// - If `originalFolder` has 2+ levels beneath `baseDestination` (e.g. `Soccer 2026/Game One/Cash`),
+    ///   appends `suffix` to the top subfolder (`Soccer 2026/Game One Edited/Cash`).
+    /// - If `originalFolder` has 0 or 1 level beneath `baseDestination` (e.g. `Game One/Cash`),
+    ///   creates a subfolder inside `baseDestination` (`Game One/Edited/Cash`) so exports never escape
+    ///   the destination the user chose.
     static func developedCompanionFolder(
         for originalFolder: URL,
         relativeTo baseDestination: URL,
-        suffix: String
+        suffix: String,
+        baseSubfolder: String = ""
     ) -> URL {
-        let cleanSuffix = suffix.isEmpty ? " Edited" : suffix
-        let baseComps = baseDestination.standardizedFileURL.pathComponents
-        let origComps = originalFolder.standardizedFileURL.pathComponents
-        let relComps: [String]
-        if origComps.count >= baseComps.count, Array(origComps.prefix(baseComps.count)) == baseComps {
-            relComps = Array(origComps.dropFirst(baseComps.count))
-        } else {
-            relComps = []
-        }
+        let cleanSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " Edited" : suffix
+        let root = developedRoot(baseDestination: baseDestination, baseSubfolder: baseSubfolder)
+        let relComps = relativeComponents(of: originalFolder, under: baseDestination)
 
         if relComps.count >= 2 {
-            var url = baseDestination.appendingPathComponent(relComps[0] + cleanSuffix, isDirectory: true)
+            let topFolder = FilenameSanitizer.clean(relComps[0] + cleanSuffix, fallback: relComps[0] + " Edited")
+            var url = root.appendingPathComponent(topFolder, isDirectory: true)
             for seg in relComps.dropFirst() {
                 url = url.appendingPathComponent(seg, isDirectory: true)
             }
             return url
         } else {
-            let parent = baseDestination.deletingLastPathComponent()
-            var url = parent.appendingPathComponent(baseDestination.lastPathComponent + cleanSuffix, isDirectory: true)
+            let folderName = FilenameSanitizer.clean(
+                cleanSuffix.trimmingCharacters(in: .whitespacesAndNewlines),
+                fallback: "Edited"
+            )
+            var url = root.appendingPathComponent(folderName, isDirectory: true)
             for seg in relComps {
                 url = url.appendingPathComponent(seg, isDirectory: true)
             }
             return url
+        }
+    }
+
+    /// Computes the flat, deduplicated developed folder (1 copy per photo, ideal for
+    /// Apple Photos import), ALWAYS staying inside `baseDestination`:
+    /// - If `originalFolder` has 2+ levels beneath `baseDestination` (e.g. `Soccer 2026/Game One/Cash`),
+    ///   resolves to `Soccer 2026/Game One<suffix>` (dropping inner per-person folders).
+    /// - If `originalFolder` has 0 or 1 level beneath `baseDestination` (e.g. `Game One/Cash`),
+    ///   resolves to `Game One/<trimmed suffix>` inside `baseDestination`.
+    static func developedFlatFolder(
+        for originalFolder: URL,
+        relativeTo baseDestination: URL,
+        suffix: String,
+        baseSubfolder: String = ""
+    ) -> URL {
+        let cleanSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " Edited" : suffix
+        let root = developedRoot(baseDestination: baseDestination, baseSubfolder: baseSubfolder)
+        let relComps = relativeComponents(of: originalFolder, under: baseDestination)
+
+        if relComps.count >= 2 {
+            let topFolder = FilenameSanitizer.clean(relComps[0] + cleanSuffix, fallback: relComps[0] + " Edited")
+            return root.appendingPathComponent(topFolder, isDirectory: true)
+        } else {
+            let folderName = FilenameSanitizer.clean(
+                cleanSuffix.trimmingCharacters(in: .whitespacesAndNewlines),
+                fallback: "Edited"
+            )
+            return root.appendingPathComponent(folderName, isDirectory: true)
         }
     }
 

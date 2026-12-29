@@ -128,7 +128,7 @@ struct DuckDevelopFXSidecarTests {
         try Data("{}".utf8).write(to: recipe)
         try Data("{}".utf8).write(to: fx)
 
-        let vm = PhotoLibraryViewModel()
+        let vm = PhotoLibraryViewModel.makeForTesting()
         var initialSet = PhotoSet(baseName: "LIVE_01", mediaFiles: [jpg], editPath: recipe, fxEditPath: nil)
         initialSet.isSelected = true
         vm.photoSets = [initialSet]

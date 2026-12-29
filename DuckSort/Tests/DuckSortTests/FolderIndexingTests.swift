@@ -12,7 +12,7 @@ struct FolderIndexingTests {
 
     @Test
     func HierarchicalFolderIndexing() {
-        let viewModel = PhotoLibraryViewModel()
+        let viewModel = PhotoLibraryViewModel.makeForTesting()
 
         let parentURL = URL(fileURLWithPath: "/Users/oliver/Photos")
         let childURL = parentURL.appendingPathComponent("2026")

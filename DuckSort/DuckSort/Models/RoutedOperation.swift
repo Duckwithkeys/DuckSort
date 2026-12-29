@@ -60,12 +60,20 @@ struct RoutedPlan: Identifiable, Sendable {
     let photos: [RoutedPhoto]
     let embedMetadata: Bool
     let exportDevelopedCompanion: Bool
+    let exportDevelopedSorted: Bool
+    let exportDevelopedFlat: Bool
     let developedFolderSuffix: String
+    let developedFlatFolderSuffix: String
+    let developedBaseSubfolder: String
     let developedFileSuffix: String
     let developedPlaceNextToOriginals: Bool
     let developedFormat: String
     let developedQuality: Int
     let embedXMPInDeveloped: Bool
+
+    var hasDevelopedExports: Bool {
+        exportDevelopedCompanion && (exportDevelopedSorted || exportDevelopedFlat)
+    }
 
     init(
         operation: RoutedOperation,
@@ -74,7 +82,11 @@ struct RoutedPlan: Identifiable, Sendable {
         photos: [RoutedPhoto],
         embedMetadata: Bool = false,
         exportDevelopedCompanion: Bool = false,
+        exportDevelopedSorted: Bool = true,
+        exportDevelopedFlat: Bool = false,
         developedFolderSuffix: String = " Edited",
+        developedFlatFolderSuffix: String = " Edited",
+        developedBaseSubfolder: String = "",
         developedFileSuffix: String = "",
         developedPlaceNextToOriginals: Bool = false,
         developedFormat: String = "jpg",
@@ -90,7 +102,11 @@ struct RoutedPlan: Identifiable, Sendable {
         self.photos = photos
         self.embedMetadata = operation == .copyOriginals && embedMetadata
         self.exportDevelopedCompanion = exportDevelopedCompanion
+        self.exportDevelopedSorted = exportDevelopedSorted
+        self.exportDevelopedFlat = exportDevelopedFlat
         self.developedFolderSuffix = developedFolderSuffix
+        self.developedFlatFolderSuffix = developedFlatFolderSuffix
+        self.developedBaseSubfolder = developedBaseSubfolder
         self.developedFileSuffix = developedFileSuffix
         self.developedPlaceNextToOriginals = developedPlaceNextToOriginals
         self.developedFormat = developedFormat

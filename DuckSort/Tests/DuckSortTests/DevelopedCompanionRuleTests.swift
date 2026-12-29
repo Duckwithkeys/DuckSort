@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import DuckSort
 
-@Suite("Developed Companion Folder Rules")
+@Suite("Developed Companion Folder Rules & Export Service")
 struct DevelopedCompanionRuleTests {
-    @Test("Multi-level rule appends suffix to top subfolder under base destination")
+    @Test("Multi-level rule appends suffix to top subfolder inside base destination")
     func multiLevelRuleCompanionFolder() {
         let base = URL(fileURLWithPath: "/Volumes/2TB/Soccer 2026", isDirectory: true)
         let orig = base
@@ -13,21 +13,72 @@ struct DevelopedCompanionRuleTests {
         let edited = ExportPathRouter.developedCompanionFolder(
             for: orig,
             relativeTo: base,
-            suffix: " Edited"
+            suffix: " Edited Sorted"
         )
-        #expect(edited.path == "/Volumes/2TB/Soccer 2026/Game One (2026-09-12) Edited/Cash")
+        #expect(edited.path == "/Volumes/2TB/Soccer 2026/Game One (2026-09-12) Edited Sorted/Cash")
     }
 
-    @Test("Single-level rule creates sibling Edited folder beside base destination")
-    func singleLevelRuleCompanionFolder() {
+    @Test("Single-level rule keeps Edited folder inside base destination")
+    func singleLevelRuleStaysInsideBaseDestination() {
         let base = URL(fileURLWithPath: "/Volumes/2TB/Soccer 2026/Game One (2026-09-12)", isDirectory: true)
         let orig = base.appendingPathComponent("Oliver", isDirectory: true)
         let edited = ExportPathRouter.developedCompanionFolder(
             for: orig,
             relativeTo: base,
+            suffix: " Edited Sorted"
+        )
+        #expect(edited.path == "/Volumes/2TB/Soccer 2026/Game One (2026-09-12)/Edited Sorted/Oliver")
+        #expect(RoutedTransferService.isContained(edited.path, under: base.path))
+    }
+
+    @Test("Flat developed folder deduplicates inner levels and stays inside base destination")
+    func flatDevelopedFolderRouting() {
+        let base = URL(fileURLWithPath: "/Volumes/2TB/Soccer 2026", isDirectory: true)
+        let orig = base
+            .appendingPathComponent("Game One", isDirectory: true)
+            .appendingPathComponent("Cash", isDirectory: true)
+        let flat = ExportPathRouter.developedFlatFolder(
+            for: orig,
+            relativeTo: base,
             suffix: " Edited"
         )
-        #expect(edited.path == "/Volumes/2TB/Soccer 2026/Game One (2026-09-12) Edited/Oliver")
+        #expect(flat.path == "/Volumes/2TB/Soccer 2026/Game One Edited")
+
+        let singleBase = URL(fileURLWithPath: "/Volumes/2TB/Soccer 2026/Game One", isDirectory: true)
+        let singleOrig = singleBase.appendingPathComponent("Cash", isDirectory: true)
+        let singleFlat = ExportPathRouter.developedFlatFolder(
+            for: singleOrig,
+            relativeTo: singleBase,
+            suffix: " Edited"
+        )
+        #expect(singleFlat.path == "/Volumes/2TB/Soccer 2026/Game One/Edited")
+        #expect(RoutedTransferService.isContained(singleFlat.path, under: singleBase.path))
+    }
+
+    @Test("Custom developed base subfolder nests outputs safely inside base destination")
+    func customBaseSubfolderSanitization() {
+        let base = URL(fileURLWithPath: "/Volumes/2TB/Soccer 2026", isDirectory: true)
+        let orig = base
+            .appendingPathComponent("Game One", isDirectory: true)
+            .appendingPathComponent("Cash", isDirectory: true)
+
+        let sorted = ExportPathRouter.developedCompanionFolder(
+            for: orig,
+            relativeTo: base,
+            suffix: " Edited Sorted",
+            baseSubfolder: "../Deliverables/Web"
+        )
+        #expect(sorted.path == "/Volumes/2TB/Soccer 2026/Deliverables/Web/Game One Edited Sorted/Cash")
+        #expect(RoutedTransferService.isContained(sorted.path, under: base.path))
+
+        let flat = ExportPathRouter.developedFlatFolder(
+            for: orig,
+            relativeTo: base,
+            suffix: " Edited",
+            baseSubfolder: "Deliverables"
+        )
+        #expect(flat.path == "/Volumes/2TB/Soccer 2026/Deliverables/Game One Edited")
+        #expect(RoutedTransferService.isContained(flat.path, under: base.path))
     }
 
     @Test("Legacy ExportPathRule JSON decodes with safe companion defaults")
@@ -38,14 +89,18 @@ struct DevelopedCompanionRuleTests {
         let decoded = try JSONDecoder().decode(ExportPathRule.self, from: Data(legacyJSON.utf8))
         #expect(decoded.name == "People")
         #expect(decoded.exportDevelopedCompanion == false)
+        #expect(decoded.exportDevelopedSorted == true)
+        #expect(decoded.exportDevelopedFlat == false)
         #expect(decoded.developedFolderSuffix == " Edited")
+        #expect(decoded.developedFlatFolderSuffix == " Edited")
+        #expect(decoded.developedBaseSubfolder == "")
         #expect(decoded.developedFormat == "jpg")
         #expect(decoded.developedQuality == 92)
         #expect(decoded.embedXMPInDeveloped == true)
     }
 
-    @Test("HEIC companion format produces .heic filenames and round-trips through JSON")
-    func heicCompanionFormatFilenameAndCodable() throws {
+    @Test("HEIC companion format and flat/subfolder options round-trip through JSON")
+    func companionFormatAndOptionsCodable() throws {
         let filename = ExportPathRouter.developedFilename(
             baseName: "DSCF0142",
             fileSuffix: "_edited",
@@ -57,12 +112,150 @@ struct DevelopedCompanionRuleTests {
             name: "HEIC Export",
             components: [],
             exportDevelopedCompanion: true,
+            exportDevelopedSorted: true,
+            exportDevelopedFlat: true,
+            developedFolderSuffix: " Edited Sorted",
+            developedFlatFolderSuffix: " Edited",
+            developedBaseSubfolder: "Deliverables",
             developedFormat: "heic",
             developedQuality: 88
         )
         let encoded = try JSONEncoder().encode(rule)
         let decoded = try JSONDecoder().decode(ExportPathRule.self, from: encoded)
+        #expect(decoded.exportDevelopedSorted == true)
+        #expect(decoded.exportDevelopedFlat == true)
+        #expect(decoded.developedFolderSuffix == " Edited Sorted")
+        #expect(decoded.developedFlatFolderSuffix == " Edited")
+        #expect(decoded.developedBaseSubfolder == "Deliverables")
         #expect(decoded.developedFormat == "heic")
         #expect(decoded.developedQuality == 88)
+    }
+
+    @Test("DuckDevelopExportService renders each photo once, deduplicates flat output, and never overwrites existing files")
+    func exportServiceRenderOnceAndDeduplicate() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let src = root.appendingPathComponent("Source", isDirectory: true)
+        let dest = root.appendingPathComponent("Soccer 2026", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let rawURL = src.appendingPathComponent("IMG_0001.jpg")
+        try ImageFixture.writeJPEG(to: rawURL, cameraModel: "X-T5", lensModel: "50mm", iso: 400)
+
+        let peopleCatID = UUID()
+        let alex = CustomTag(name: "Alex", categoryID: peopleCatID)
+        let cash = CustomTag(name: "Cash", categoryID: peopleCatID)
+        let photoSet = PhotoSet(baseName: "IMG_0001", mediaFiles: [rawURL], editPath: nil)
+
+        // Pre-seed an existing file in the flat folder to verify collision-safe naming (no overwrite).
+        let existingFlatDir = dest.appendingPathComponent("Game One Edited", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingFlatDir, withIntermediateDirectories: true)
+        let existingFlatFile = existingFlatDir.appendingPathComponent("IMG_0001.jpg")
+        let sentinel = Data("DO_NOT_OVERWRITE".utf8)
+        try sentinel.write(to: existingFlatFile)
+
+        let plan = RoutedPlan(
+            operation: .copyOriginals,
+            baseDestination: dest,
+            rule: [.customText("Game One"), .tagCategory(peopleCatID)],
+            photos: [RoutedPhoto(photoSet: photoSet, metadata: MetadataSnapshot(), tags: [alex, cash])],
+            exportDevelopedCompanion: true,
+            exportDevelopedSorted: true,
+            exportDevelopedFlat: true,
+            developedFolderSuffix: " Edited Sorted",
+            developedFlatFolderSuffix: " Edited",
+            developedBaseSubfolder: "",
+            developedFileSuffix: "",
+            developedPlaceNextToOriginals: false,
+            developedFormat: "jpg",
+            developedQuality: 92,
+            embedXMPInDeveloped: false
+        )
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _jobs = 0
+            func record(_ n: Int) { lock.lock(); _jobs += n; lock.unlock() }
+            var jobs: Int { lock.lock(); defer { lock.unlock() }; return _jobs }
+        }
+        let counter = Counter()
+
+        let service = DuckDevelopExportService { _, manifestURL in
+            let data = try! Data(contentsOf: manifestURL)
+            let manifest = try! JSONDecoder().decode(DuckDevelopExportService.Manifest.self, from: data)
+            counter.record(manifest.jobs.count)
+            for job in manifest.jobs {
+                let out = URL(fileURLWithPath: job.outputPath)
+                try! Data("RENDERED_JPG".utf8).write(to: out)
+            }
+            return DuckDevelopExportService.RenderResult(exitCode: 0, stderr: "", launchError: nil)
+        }
+
+        let result = await service.export(
+            plan: plan,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            iptc: IPTCMetadata(),
+            categoryNameProvider: { $0 == peopleCatID ? "People" : nil }
+        )
+
+        // Rendered ONCE even though photo belongs to 2 people + 1 flat folder!
+        #expect(counter.jobs == 1)
+        #expect(result.sortedCount == 2)
+        #expect(result.flatCount == 1)
+        #expect(result.failedFiles.isEmpty)
+        #expect(result.launchError == nil)
+
+        // Sorted per-person folders each received a copy
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One Edited Sorted/Alex/IMG_0001.jpg").path))
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One Edited Sorted/Cash/IMG_0001.jpg").path))
+
+        // Flat folder preserved the pre-existing file and wrote a collision-safe _1 copy
+        #expect(try Data(contentsOf: existingFlatFile) == sentinel)
+        #expect(FileManager.default.fileExists(atPath: existingFlatDir.appendingPathComponent("IMG_0001_1.jpg").path))
+    }
+
+    @Test("DuckDevelopExportService reports missing rendered outputs instead of silently succeeding")
+    func exportServiceReportsMissingOutputs() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let src = root.appendingPathComponent("Source", isDirectory: true)
+        let dest = root.appendingPathComponent("Dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let rawURL = src.appendingPathComponent("IMG_0002.jpg")
+        try ImageFixture.writeJPEG(to: rawURL, cameraModel: "X-T5", lensModel: "50mm", iso: 400)
+        let photoSet = PhotoSet(baseName: "IMG_0002", mediaFiles: [rawURL], editPath: nil)
+
+        let plan = RoutedPlan(
+            operation: .copyOriginals,
+            baseDestination: dest,
+            rule: [.customText("Game One")],
+            photos: [RoutedPhoto(photoSet: photoSet, metadata: MetadataSnapshot(), tags: [])],
+            exportDevelopedCompanion: true,
+            exportDevelopedSorted: false,
+            exportDevelopedFlat: true,
+            embedXMPInDeveloped: false
+        )
+
+        let service = DuckDevelopExportService { _, _ in
+            // Simulate DuckDevelop failing to produce output file
+            DuckDevelopExportService.RenderResult(exitCode: 1, stderr: "render failed", launchError: nil)
+        }
+
+        let result = await service.export(
+            plan: plan,
+            executableURL: URL(fileURLWithPath: "/usr/bin/false"),
+            iptc: IPTCMetadata(),
+            categoryNameProvider: { _ in nil }
+        )
+
+        #expect(result.flatCount == 0)
+        #expect(result.sortedCount == 0)
+        #expect(result.exitCode == 1)
+        #expect(result.failedFiles.count == 1)
     }
 }

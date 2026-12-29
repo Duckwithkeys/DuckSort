@@ -190,31 +190,54 @@ struct ExportRuleEditorView: View {
                         ruleStore.updateRule(updated)
                     }
                 )) {
-                    Label("Also export developed photos via DuckDevelop into sibling Edited folder", systemImage: "camera.aperture")
+                    Label("Export developed photos via DuckDevelop (saved inside destination)", systemImage: "camera.aperture")
                         .font(.subheadline.weight(.medium))
                 }
 
                 if rule.exportDevelopedCompanion {
-                    Picker("Placement:", selection: Binding(
-                        get: { rule.developedPlaceNextToOriginals },
-                        set: { sameFolder in
-                            var updated = rule
-                            updated.developedPlaceNextToOriginals = sameFolder
-                            ruleStore.updateRule(updated)
-                        }
-                    )) {
-                        Text("Sibling Edited Folder").tag(false)
-                        Text("Next to Originals").tag(true)
+                    HStack(spacing: 8) {
+                        Text("Edit folder subfolder:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Optional (e.g. Deliverables)", text: Binding(
+                            get: { rule.developedBaseSubfolder },
+                            set: { val in
+                                var updated = rule
+                                updated.developedBaseSubfolder = val
+                                ruleStore.updateRule(updated)
+                            }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 210)
                     }
-                    .frame(width: 280)
 
-                    HStack(spacing: 14) {
-                        if !rule.developedPlaceNextToOriginals {
-                            HStack(spacing: 6) {
-                                Text("Folder suffix:")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                TextField(" Edited", text: Binding(
+                    HStack(spacing: 16) {
+                        Toggle("Sorted folders", isOn: Binding(
+                            get: { rule.exportDevelopedSorted },
+                            set: { on in
+                                var updated = rule
+                                updated.exportDevelopedSorted = on
+                                ruleStore.updateRule(updated)
+                            }
+                        ))
+                        .font(.caption)
+
+                        if rule.exportDevelopedSorted {
+                            Picker("Placement:", selection: Binding(
+                                get: { rule.developedPlaceNextToOriginals },
+                                set: { sameFolder in
+                                    var updated = rule
+                                    updated.developedPlaceNextToOriginals = sameFolder
+                                    ruleStore.updateRule(updated)
+                                }
+                            )) {
+                                Text("Dedicated Folder").tag(false)
+                                Text("Next to Originals").tag(true)
+                            }
+                            .frame(width: 220)
+
+                            if !rule.developedPlaceNextToOriginals {
+                                TextField(" Edited Sorted", text: Binding(
                                     get: { rule.developedFolderSuffix },
                                     set: { val in
                                         var updated = rule
@@ -223,10 +246,43 @@ struct ExportRuleEditorView: View {
                                     }
                                 ))
                                 .textFieldStyle(.roundedBorder)
-                                .frame(width: 110)
+                                .frame(width: 120)
                             }
                         }
+                    }
 
+                    HStack(spacing: 12) {
+                        Toggle("Flat deduplicated folder (for Apple Photos)", isOn: Binding(
+                            get: { rule.exportDevelopedFlat },
+                            set: { on in
+                                var updated = rule
+                                updated.exportDevelopedFlat = on
+                                if on && updated.exportDevelopedSorted &&
+                                    updated.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    == updated.developedFlatFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines) {
+                                    updated.developedFolderSuffix = " Edited Sorted"
+                                    updated.developedFlatFolderSuffix = " Edited"
+                                }
+                                ruleStore.updateRule(updated)
+                            }
+                        ))
+                        .font(.caption)
+
+                        if rule.exportDevelopedFlat {
+                            TextField(" Edited", text: Binding(
+                                get: { rule.developedFlatFolderSuffix },
+                                set: { val in
+                                    var updated = rule
+                                    updated.developedFlatFolderSuffix = val
+                                    ruleStore.updateRule(updated)
+                                }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 120)
+                        }
+                    }
+
+                    HStack(spacing: 14) {
                         HStack(spacing: 6) {
                             Text("Filename suffix:")
                                 .font(.caption)
@@ -291,9 +347,7 @@ struct ExportRuleEditorView: View {
                         fileSuffix: rule.developedFileSuffix,
                         format: rule.developedFormat
                     )
-                    Text(rule.developedPlaceNextToOriginals
-                         ? "Originals stay untouched; developed exports (e.g. \(sampleName)) are saved right beside them."
-                         : "Originals stay untouched; developed exports (e.g. \(sampleName)) mirror the subfolder structure under \"<Folder>\(rule.developedFolderSuffix)\".")
+                    Text("All developed exports (e.g. \(sampleName)) stay inside your chosen destination folder and are rendered once per photo.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
