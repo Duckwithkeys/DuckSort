@@ -317,7 +317,8 @@ struct PreFlightVisualizerView: View {
                     )
 
                     if planCopy.exportDevelopedSorted {
-                        for folder in ruleFolders {
+                        let sortedBaseFolders = planCopy.developedPlaceNextToOriginals ? originalFolders : ruleFolders
+                        for folder in sortedBaseFolders {
                             let editedFolder = ExportPathRouter.developedDestinationFolder(
                                 for: folder,
                                 relativeTo: planCopy.baseDestination,

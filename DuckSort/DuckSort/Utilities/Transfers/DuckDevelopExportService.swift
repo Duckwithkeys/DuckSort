@@ -18,6 +18,7 @@ struct DuckDevelopExportResult: Sendable {
     var launchError: String? = nil
     var exitCode: Int32 = 0
     var stderr: String = ""
+    var wasCancelled: Bool = false
 
     var totalExported: Int { sortedCount + flatCount }
 }
@@ -54,23 +55,43 @@ actor DuckDevelopExportService {
     }
 
     static func defaultRenderRunner(executableURL: URL, manifestURL: URL) async -> RenderResult {
-        await Task.detached(priority: .userInitiated) {
-            let proc = Process()
-            let errPipe = Pipe()
-            proc.executableURL = executableURL
-            proc.arguments = ["--export-job=\(manifestURL.path)"]
-            proc.standardError = errPipe
-            do {
-                try proc.run()
-            } catch {
-                return RenderResult(exitCode: -1, stderr: "", launchError: error.localizedDescription)
+        final class ProcessBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var process: Process?
+            func set(_ p: Process) { lock.lock(); process = p; lock.unlock() }
+            func terminate() {
+                lock.lock()
+                let p = process
+                lock.unlock()
+                if let p, p.isRunning { p.terminate() }
             }
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            let errText = String(decoding: errData, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return RenderResult(exitCode: proc.terminationStatus, stderr: errText, launchError: nil)
-        }.value
+        }
+        let box = ProcessBox()
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .userInitiated) {
+                let proc = Process()
+                let errPipe = Pipe()
+                proc.executableURL = executableURL
+                proc.arguments = ["--export-job=\(manifestURL.path)"]
+                proc.standardError = errPipe
+                box.set(proc)
+                if Task.isCancelled {
+                    return RenderResult(exitCode: -1, stderr: "", launchError: nil)
+                }
+                do {
+                    try proc.run()
+                } catch {
+                    return RenderResult(exitCode: -1, stderr: "", launchError: error.localizedDescription)
+                }
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                let errText = String(decoding: errData, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return RenderResult(exitCode: proc.terminationStatus, stderr: errText, launchError: nil)
+            }.value
+        } onCancel: {
+            box.terminate()
+        }
     }
 
     func export(
@@ -158,7 +179,8 @@ actor DuckDevelopExportService {
             var sortedDests: [URL] = []
             if plan.exportDevelopedSorted {
                 var seenSortedFolders = Set<URL>()
-                for origFolder in folders {
+                let sortedBaseFolders = plan.developedPlaceNextToOriginals ? originalFolders : folders
+                for origFolder in sortedBaseFolders {
                     let editedFolder = ExportPathRouter.developedDestinationFolder(
                         for: origFolder,
                         relativeTo: plan.baseDestination,
@@ -230,8 +252,17 @@ actor DuckDevelopExportService {
             return result
         }
 
+        if Task.isCancelled {
+            result.wasCancelled = true
+            return result
+        }
+
         // Render each unique photo ONCE in DuckDevelop.
         let runResult = await renderRunner(executableURL, manifestURL)
+        if Task.isCancelled {
+            result.wasCancelled = true
+            return result
+        }
         result.exitCode = runResult.exitCode
         result.stderr = runResult.stderr
         if let launchError = runResult.launchError {
@@ -243,6 +274,10 @@ actor DuckDevelopExportService {
         let sidecarService = XMPTaggingService()
 
         for job in photoJobs {
+            if Task.isCancelled {
+                result.wasCancelled = true
+                return result
+            }
             guard fm.fileExists(atPath: job.tempRendered.path) else {
                 result.failedFiles.append("\(job.baseName): DuckDevelop did not produce rendered output")
                 continue

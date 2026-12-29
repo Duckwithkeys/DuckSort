@@ -86,10 +86,11 @@ is safe on a slower one.
 ### Keep tests away from real user data
 
 - Pass temporary locations: `TagStore(storeURL:)`, `TagPackLibrary(storeURL:)`,
+  `ExportRuleStore(storeURL:)`, `UserPreferences(defaults:)`,
   `SQLiteMetadataCache(databaseURL:)`, `DiskThumbnailCache(directory:)`,
-  `PeopleModelStore(root:)`, and `TempDir.make()` for files. The default initializers open
-  the user's own data. `ExportRuleStore` and `UserPreferences.shared` cannot be redirected
-  yet, so never change them in a test without adding that first.
+  `PeopleModelStore(root:)`, and `TempDir.make()` for files (or use
+  `PhotoLibraryViewModel.makeForTesting(in:)`). The default initializers open
+  the user's own data.
 - Use `PhotoLibraryViewModel.isRunningUnitTests` for startup work that tests must
   skip. Checking for XCTest alone misses the Swift Testing runner (`f346edd`).
 - Suites run in parallel. Tests that empty or depend on `LargeImageLoader`'s shared

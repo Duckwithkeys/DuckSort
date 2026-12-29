@@ -3596,6 +3596,9 @@ final class PhotoLibraryViewModel: ObservableObject {
                             iptc: iptc,
                             categoryNameProvider: categoryNameProvider
                         )
+                        if devResult.wasCancelled {
+                            throw CancellationError()
+                        }
                         var devParts: [String] = []
                         if devResult.sortedCount > 0 {
                             let whereText = plan.developedPlaceNextToOriginals

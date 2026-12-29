@@ -325,6 +325,18 @@ private struct RuleEditorDetail: View {
                                 ruleStore.updateRule(updated)
                             }
                         ))
+
+                        if rule.exportDevelopedSorted && !rule.developedPlaceNextToOriginals {
+                            let s = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let f = rule.developedFlatFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let effectiveS = s.isEmpty ? "Edited" : s
+                            let effectiveF = f.isEmpty ? "Edited" : f
+                            if effectiveS.caseInsensitiveCompare(effectiveF) == .orderedSame {
+                                Label("Sorted and Flat folders have the same name; use distinct names (e.g. \"Edited Sorted\" and \"Edited\") to avoid _1 renames.", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
                     }
 
                     TextField("Filename Suffix (e.g. _edited)", text: Binding(
