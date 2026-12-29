@@ -82,11 +82,12 @@ struct FolderWatcherTests {
         try Data([0xFF, 0xD8, 0xFF]).write(to: fileA)
         try Data([0xFF, 0xD8, 0xFF]).write(to: fileB)
 
-        let vm = PhotoLibraryViewModel()
+        let vm = PhotoLibraryViewModel.makeForTesting(in: root.appendingPathComponent("stores", isDirectory: true))
         vm.importURLs([root])
-        // Wait briefly for initial scan triggered by importURLs to settle
-        for _ in 0..<30 where vm.isScanning {
-            try await Task.sleep(nanoseconds: 50_000_000)
+        // Wait with deadline for initial scan triggered by importURLs to settle
+        let scanDeadline = ContinuousClock.now + .seconds(3)
+        while vm.isScanning && ContinuousClock.now < scanDeadline {
+            try await Task.sleep(for: .milliseconds(25))
         }
         var setA = PhotoSet(baseName: "IMG_A1", mediaFiles: [fileA.standardizedFileURL], editPath: nil)
         setA.rating = 5
@@ -99,7 +100,10 @@ struct FolderWatcherTests {
         try FileManager.default.removeItem(at: fileB)
 
         vm.applyFolderWatchBatch(FolderWatchBatch(changedDirectories: [subB], requiresFullRescan: false))
-        try await Task.sleep(nanoseconds: 300_000_000)
+        let syncDeadline = ContinuousClock.now + .seconds(3)
+        while Set(vm.photoSets.map(\.baseName)) != ["IMG_A1", "IMG_B2"] && ContinuousClock.now < syncDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
 
         #expect(Set(vm.photoSets.map(\.baseName)) == ["IMG_A1", "IMG_B2"])
         let retainedA = vm.photoSets.first(where: { $0.baseName == "IMG_A1" })

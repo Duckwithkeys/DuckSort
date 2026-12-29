@@ -385,7 +385,7 @@ struct XMPTaggingService: Sendable {
         if let v = payload.capture.shutterSpeed { attrs.append("exif:ExposureTime=\"\(formatNumber(v))\"") }
         if let v = payload.capture.iso { attrs.append("exif:ISOSpeedRatings=\"\(v)\"") }
         if let date = payload.capture.captureDate {
-            attrs.append("exif:DateTimeOriginal=\"\(iso8601.string(from: date))\"")
+            attrs.append("exif:DateTimeOriginal=\"\(formatISO8601(date))\"")
         }
         if let v = payload.capture.rating { attrs.append("xmp:Rating=\"\(v)\"") }
         if let v = payload.capture.pick { attrs.append("xmpDM:pick=\"\(v)\"") }
@@ -499,17 +499,9 @@ struct XMPTaggingService: Sendable {
         return String(format: "%.4g", value)
     }
 
-    /// ISO8601DateFormatter is documented as thread-safe but isn't marked
-    /// `Sendable` in the Foundation overlay, so we wrap it in an unchecked
-    /// Sendable box. It's used only from `exportXMP` which is itself
-    /// `nonisolated static`.
-    nonisolated(unsafe) private static let iso8601Storage: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
-
-    nonisolated static var iso8601: ISO8601DateFormatter { iso8601Storage }
+    nonisolated static func formatISO8601(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: false))
+    }
 
     // MARK: - XML escaping (single-pass character scanner)
 

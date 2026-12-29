@@ -22,6 +22,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     lazy var peopleReview = PeopleReview(store: tagStore.peopleDirectory)
     let ruleStore: ExportRuleStore
     let packLibrary: TagPackLibrary
+    let preferences: UserPreferences
+    nonisolated(unsafe) private var distributedObservers: [NSObjectProtocol] = []
     
     private var isInitializing = true
     
@@ -184,8 +186,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var filterRule: PhotoFilterRule = .allPhotos {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.lastFilterRule = filterRule
-            UserPreferences.shared.save()
+            preferences.lastFilterRule = filterRule
+            preferences.save()
             setNeedsDerivedUpdate()
         }
     }
@@ -230,16 +232,16 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var isInspectorOpen: Bool = true {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.isInspectorOpen = isInspectorOpen
-            UserPreferences.shared.save()
+            preferences.isInspectorOpen = isInspectorOpen
+            preferences.save()
         }
     }
 
     @Published var speedCullingEnabled: Bool = false {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.speedCullingEnabled = speedCullingEnabled
-            UserPreferences.shared.save()
+            preferences.speedCullingEnabled = speedCullingEnabled
+            preferences.save()
         }
     }
 
@@ -543,6 +545,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     private let xmpTagging = XMPTaggingService()         // new custom tag keywords
     private let transferService = FileTransferService()
     private let routedTransfer = RoutedTransferService()
+    private let duckDevelopExporter = DuckDevelopExportService()
     private let metadataReader = MetadataReader()
     private let sqliteCache: SQLiteMetadataCache
     private var scanTask: Task<Void, Never>?
@@ -587,14 +590,16 @@ final class PhotoLibraryViewModel: ObservableObject {
         tagStore: TagStore? = nil,
         ruleStore: ExportRuleStore? = nil,
         packLibrary: TagPackLibrary? = nil,
-        sqliteCache: SQLiteMetadataCache = .shared
+        sqliteCache: SQLiteMetadataCache = .shared,
+        preferences: UserPreferences = .shared
     ) {
         self.tagStore = tagStore ?? TagStore()
         self.ruleStore = ruleStore ?? ExportRuleStore()
         self.packLibrary = packLibrary ?? TagPackLibrary()
         self.sqliteCache = sqliteCache
+        self.preferences = preferences
 
-        DistributedNotificationCenter.default().addObserver(
+        let editObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.ducksort.duckdevelop.edited"),
             object: nil,
             queue: .main
@@ -607,7 +612,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
         }
 
-        DistributedNotificationCenter.default().addObserver(
+        let xmpObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.ducksort.duckdevelop.xmpUpdated"),
             object: nil,
             queue: .main
@@ -621,7 +626,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
         }
 
-        DistributedNotificationCenter.default().addObserver(
+        let revealObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.ducksort.duckdevelop.reveal"),
             object: nil,
             queue: .main
@@ -632,13 +637,14 @@ final class PhotoLibraryViewModel: ObservableObject {
                 self?.revealPhotoFromDuckDevelop(photoURL: URL(fileURLWithPath: photoPath))
             }
         }
+        self.distributedObservers = [editObserver, xmpObserver, revealObserver]
         
-        UserPreferences.shared.objectWillChange
+        preferences.objectWillChange
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if self.speedCullingEnabled != UserPreferences.shared.speedCullingEnabled {
-                        self.speedCullingEnabled = UserPreferences.shared.speedCullingEnabled
+                    if self.speedCullingEnabled != preferences.speedCullingEnabled {
+                        self.speedCullingEnabled = preferences.speedCullingEnabled
                     }
                     self.syncFolderWatcherState()
                     self.updateDerivedState()
@@ -646,6 +652,14 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
             .store(in: &cancellables)
         
+        self.ruleStore.objectWillChange
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.objectWillChange.send()
+                }
+            }
+            .store(in: &cancellables)
+
         self.tagStore.objectWillChange
             // Coalesce multiple `objectWillChange` fires from a batch tag
             // operation into a single MainActor pass per runloop cycle.
@@ -695,24 +709,24 @@ final class PhotoLibraryViewModel: ObservableObject {
         let isRunningTests = Self.isRunningUnitTests
 
         if !isRunningTests {
-            self.filterRule = UserPreferences.shared.lastFilterRule
-            self.isInspectorOpen = UserPreferences.shared.isInspectorOpen
-            self.speedCullingEnabled = UserPreferences.shared.speedCullingEnabled
+            self.filterRule = preferences.lastFilterRule
+            self.isInspectorOpen = preferences.isInspectorOpen
+            self.speedCullingEnabled = preferences.speedCullingEnabled
 
-            let urls = UserPreferences.shared.lastSourceDirectoryIDs.map { URL(fileURLWithPath: $0) }
+            let urls = preferences.lastSourceDirectoryIDs.map { URL(fileURLWithPath: $0) }
             self.sourceDirectories = urls
-            self.looseFiles = UserPreferences.shared.lastLooseFilePaths.map { URL(fileURLWithPath: $0) }
+            self.looseFiles = preferences.lastLooseFilePaths.map { URL(fileURLWithPath: $0) }
 
-            if let destID = UserPreferences.shared.lastDestinationDirectoryID {
+            if let destID = preferences.lastDestinationDirectoryID {
                 self.destinationDirectory = URL(fileURLWithPath: destID)
             }
         }
 
-        self.tagManagerHotkey = UserPreferences.shared.tagManagerHotkey
-        self.ruleEditorHotkey = UserPreferences.shared.ruleEditorHotkey
-        self.openSourceHotkey = UserPreferences.shared.openSourceHotkey
-        self.photomatorHotkey = UserPreferences.shared.photomatorHotkey
-        self.duckDevelopHotkey = UserPreferences.shared.duckDevelopHotkey
+        self.tagManagerHotkey = preferences.tagManagerHotkey
+        self.ruleEditorHotkey = preferences.ruleEditorHotkey
+        self.openSourceHotkey = preferences.openSourceHotkey
+        self.photomatorHotkey = preferences.photomatorHotkey
+        self.duckDevelopHotkey = preferences.duckDevelopHotkey
 
         self.isInitializing = false
 
@@ -754,6 +768,9 @@ final class PhotoLibraryViewModel: ObservableObject {
         metadataTask?.cancel()
         memoryPressureSource?.cancel()
         
+        for observer in distributedObservers {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
         // Clean up keyboard monitor if registered
         if let keyboardMonitor = keyboardMonitor {
             NSEvent.removeMonitor(keyboardMonitor)
@@ -943,9 +960,9 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     private func persistSources() {
-        UserPreferences.shared.lastSourceDirectoryIDs = sourceDirectories.map(\.path)
-        UserPreferences.shared.lastLooseFilePaths = looseFiles.map(\.path)
-        UserPreferences.shared.save()
+        preferences.lastSourceDirectoryIDs = sourceDirectories.map(\.path)
+        preferences.lastLooseFilePaths = looseFiles.map(\.path)
+        preferences.save()
     }
     
     func removeSourceDirectory(_ url: URL) {
@@ -990,8 +1007,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     
     func chooseDestinationDirectory() {
         guard let url = FolderPanel.chooseDirectory(title: "Choose Destination Folder") else { return }
-        UserPreferences.shared.lastDestinationDirectoryID = url.standardizedFileURL.path
-        UserPreferences.shared.save()
+        preferences.lastDestinationDirectoryID = url.standardizedFileURL.path
+        preferences.save()
         destinationDirectory = url
         statusMessage = "Destination set to \(url.lastPathComponent)."
     }
@@ -1078,7 +1095,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         let isRunningTests = Self.isRunningUnitTests
         guard !isRunningTests else { return }
 
-        guard UserPreferences.shared.liveFolderWatchingEnabled, !sourceDirectories.isEmpty else {
+        guard preferences.liveFolderWatchingEnabled, !sourceDirectories.isEmpty else {
             folderWatcher?.stop()
             return
         }
@@ -2296,7 +2313,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func triggerHapticFeedback(for action: CullingAction = .flag) {
-        let prefs = UserPreferences.shared
+        let prefs = preferences
         #if os(macOS)
         let profile: HapticProfile
         switch action {
@@ -2679,7 +2696,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                     : neighborSet.preferredPreviewURL
                 if let url = preloadURL {
                     LargeImageLoader.preload(url: url)
-                    if isLargeImageViewerOpen && visionSuggestionsCache[neighborSet.id] == nil && UserPreferences.shared.autoTaggingEnabled {
+                    if isLargeImageViewerOpen && visionSuggestionsCache[neighborSet.id] == nil && preferences.autoTaggingEnabled {
                         Task { @MainActor [weak self] in
                             guard let self, self.visionSuggestionsCache[neighborSet.id] == nil else { return }
                             let mlSuggestions = await AutoTagEngine.shared.visionSuggestions(for: url)
@@ -3068,7 +3085,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Returns auto-tag suggestions for the given photo set, based on
     /// the user's enabled rules, EXIF metadata, and Vision ML classifications.
     func suggestedTags(for photoSet: PhotoSet) -> [AutoTagSuggestion] {
-        guard UserPreferences.shared.autoTaggingEnabled else { return [] }
+        guard preferences.autoTaggingEnabled else { return [] }
         
         // Trigger background Vision ML classification once arrow-key scrubbing settles,
         // cancelling skipped frames so the photo you stop on classifies immediately.
@@ -3508,8 +3525,14 @@ final class PhotoLibraryViewModel: ObservableObject {
             baseDestination: destinationDirectory,
             rule: rule.components,
             photos: routedPhotos,
+            sortOriginals: rule.sortOriginals,
+            originalsFlatFolderSuffix: rule.originalsFlatFolderSuffix,
             exportDevelopedCompanion: rule.exportDevelopedCompanion,
+            exportDevelopedSorted: rule.exportDevelopedSorted,
+            exportDevelopedFlat: rule.exportDevelopedFlat,
             developedFolderSuffix: rule.developedFolderSuffix,
+            developedFlatFolderSuffix: rule.developedFlatFolderSuffix,
+            developedBaseSubfolder: rule.developedBaseSubfolder,
             developedFileSuffix: rule.developedFileSuffix,
             developedPlaceNextToOriginals: rule.developedPlaceNextToOriginals,
             developedFormat: rule.developedFormat,
@@ -3563,17 +3586,64 @@ final class PhotoLibraryViewModel: ObservableObject {
                     self.lastUndoableMove = self.transferUndoJournal.latest
                 }
 
-                if plan.exportDevelopedCompanion {
+                var combinedErrors: [String] = []
+                var devWarningSummary: String? = nil
+
+                if plan.hasDevelopedExports {
                     self.statusMessage = "Developing edited copies via DuckDevelop..."
-                    let devCount = await self.exportDevelopedCompanionCopies(
-                        for: plan,
-                        categoryNameProvider: categoryNameProvider
-                    )
-                    if devCount > 0 {
-                        let whereText = plan.developedPlaceNextToOriginals
-                            ? "next to originals"
-                            : "in \"\(plan.developedFolderSuffix.trimmingCharacters(in: .whitespaces))\" folder"
-                        finalStatus += " + \(devCount) developed \(plan.developedFormat.uppercased())(s) \(whereText)."
+                    if let execURL = self.duckDevelopExecutableURL() {
+                        let iptc = XMPTaggingService.iptcFromPreferences()
+                        let devResult = await self.duckDevelopExporter.export(
+                            plan: plan,
+                            executableURL: execURL,
+                            iptc: iptc,
+                            categoryNameProvider: categoryNameProvider
+                        )
+                        if devResult.wasCancelled {
+                            // Phase 1 already completed: rescan moved sources and surface
+                            // any Phase 1 failures before reporting cancellation so the
+                            // grid never shows stale moved photos.
+                            self.clearSelection()
+                            if operation == .moveOriginals {
+                                self.scanSourceDirectories(currentSources)
+                            }
+                            self.reportTransferFailures(
+                                sidecars: summary.sidecarFailures,
+                                reason: summary.firstSidecarFailureReason,
+                                cleanup: summary.cleanupFailures
+                            )
+                            throw CancellationError()
+                        }
+                        var devParts: [String] = []
+                        if devResult.sortedCount > 0 {
+                            let whereText = plan.developedPlaceNextToOriginals
+                                ? "next to originals"
+                                : "sorted"
+                            devParts.append("\(devResult.sortedCount) \(whereText)")
+                        }
+                        if devResult.flatCount > 0 {
+                            devParts.append("\(devResult.flatCount) flat")
+                        }
+                        if !devParts.isEmpty {
+                            finalStatus += " + \(devParts.joined(separator: " & ")) developed \(plan.developedFormat.uppercased())(s)."
+                        }
+
+                        if let launchError = devResult.launchError {
+                            combinedErrors.append("Could not run DuckDevelop export: \(launchError)")
+                        }
+                        if devResult.exitCode != 0 {
+                            let detail = devResult.stderr.isEmpty ? "exit code \(devResult.exitCode)" : devResult.stderr
+                            combinedErrors.append("DuckDevelop export reported errors: \(detail)")
+                        }
+                        if !devResult.failedFiles.isEmpty {
+                            let preview = devResult.failedFiles.prefix(5).joined(separator: "\n")
+                            combinedErrors.append("Failed to export \(devResult.failedFiles.count) developed file(s):\n\(preview)")
+                        }
+                        if let warning = devResult.warnings.first {
+                            devWarningSummary = "Developed export completed with \(devResult.warnings.count) warning(s).\n\(warning)"
+                        }
+                    } else {
+                        combinedErrors.append("DuckDevelop executable not found — skipped developed export.")
                     }
                 }
 
@@ -3587,8 +3657,17 @@ final class PhotoLibraryViewModel: ObservableObject {
                     reason: summary.firstSidecarFailureReason,
                     cleanup: summary.cleanupFailures
                 )
+                if let phase1Error = self.errorMessage {
+                    combinedErrors.insert(phase1Error, at: 0)
+                }
                 if let warning = summary.stampWarnings.first {
-                    self.errorMessage = "Copies exported with \(summary.stampWarnings.count) metadata warning(s).\n\(warning)"
+                    combinedErrors.append("Copies exported with \(summary.stampWarnings.count) metadata warning(s).\n\(warning)")
+                }
+                if let devWarningSummary {
+                    combinedErrors.append(devWarningSummary)
+                }
+                if !combinedErrors.isEmpty {
+                    self.errorMessage = combinedErrors.joined(separator: "\n\n")
                 }
             } catch is CancellationError {
                 self.statusMessage = "Operation cancelled."
@@ -3635,40 +3714,40 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var tagManagerHotkey: String? = "cmd+t" {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.tagManagerHotkey = tagManagerHotkey ?? ""
-            UserPreferences.shared.save()
+            preferences.tagManagerHotkey = tagManagerHotkey ?? ""
+            preferences.save()
         }
     }
 
     @Published var ruleEditorHotkey: String? = "cmd+r" {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.ruleEditorHotkey = ruleEditorHotkey ?? ""
-            UserPreferences.shared.save()
+            preferences.ruleEditorHotkey = ruleEditorHotkey ?? ""
+            preferences.save()
         }
     }
 
     @Published var openSourceHotkey: String? = "cmd+o" {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.openSourceHotkey = openSourceHotkey ?? ""
-            UserPreferences.shared.save()
+            preferences.openSourceHotkey = openSourceHotkey ?? ""
+            preferences.save()
         }
     }
 
     @Published var photomatorHotkey: String? = "e" {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.photomatorHotkey = photomatorHotkey ?? ""
-            UserPreferences.shared.save()
+            preferences.photomatorHotkey = photomatorHotkey ?? ""
+            preferences.save()
         }
     }
 
     @Published var duckDevelopHotkey: String? = "d" {
         didSet {
             guard !isInitializing else { return }
-            UserPreferences.shared.duckDevelopHotkey = duckDevelopHotkey ?? ""
-            UserPreferences.shared.save()
+            preferences.duckDevelopHotkey = duckDevelopHotkey ?? ""
+            preferences.save()
         }
     }
 
@@ -4346,179 +4425,6 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
         guard let destURL = outDir else { return }
         sendToDuckDevelop(action: "export", urls: urls, format: format, quality: 92, outDir: destURL)
-    }
-
-    private func exportDevelopedCompanionCopies(
-        for plan: RoutedPlan,
-        categoryNameProvider: @Sendable (UUID) -> String?
-    ) async -> Int {
-        guard let execURL = duckDevelopExecutableURL() else {
-            self.errorMessage = "DuckDevelop executable not found — skipped edited companion folder."
-            return 0
-        }
-
-        struct ManifestJob: Encodable {
-            let sourcePath: String
-            let recipePath: String?
-            let outputPath: String
-        }
-        struct Manifest: Encodable {
-            let quality: UInt8
-            let jobs: [ManifestJob]
-        }
-        struct StampItem {
-            let tempRendered: URL
-            let finalDest: URL
-            let sourceXMP: URL?
-            let tagNames: [String]
-            let metadata: MetadataSnapshot
-        }
-
-        let fm = FileManager.default
-        let stagingRoot = fm.temporaryDirectory.appendingPathComponent("duckdevelop-companion-\(UUID().uuidString)", isDirectory: true)
-        try? fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: stagingRoot) }
-
-        var jobs: [ManifestJob] = []
-        var stampItems: [StampItem] = []
-
-        for routed in plan.photos {
-            let folders = ExportPathRouter.destinationFolders(
-                base: plan.baseDestination,
-                rule: plan.rule,
-                metadata: routed.metadata,
-                assignedTags: routed.tags,
-                categoryNameProvider: categoryNameProvider
-            )
-            guard let firstOrigFolder = folders.first else { continue }
-
-            // Locate the untouched original RAW (or JPEG) & .duckdevelop & .xmp (check routed folder first in case of Move!)
-            let originalMedia = DuckDevelopLauncher.preferredDevelopURL(for: routed.photoSet)
-            guard let origURL = originalMedia else { continue }
-            let movedCandidate = firstOrigFolder.appendingPathComponent(origURL.lastPathComponent)
-            let sourceURL = fm.fileExists(atPath: movedCandidate.path) ? movedCandidate : origURL
-
-            let recipeName = "\(routed.photoSet.baseName).duckdevelop"
-            let movedRecipe = firstOrigFolder.appendingPathComponent(recipeName)
-            let origRecipe = origURL.deletingLastPathComponent().appendingPathComponent(recipeName)
-            let recipePath: String? = fm.fileExists(atPath: movedRecipe.path) ? movedRecipe.path
-                : (fm.fileExists(atPath: origRecipe.path) ? origRecipe.path : nil)
-
-            let movedXMP = firstOrigFolder.appendingPathComponent("\(routed.photoSet.baseName).xmp")
-            let origXMP = XMPTaggingService.exportSidecarURL(for: origURL)
-            let sourceXMP: URL? = fm.fileExists(atPath: movedXMP.path) ? movedXMP
-                : (fm.fileExists(atPath: origXMP.path) ? origXMP : nil)
-
-            let tagNames = routed.tags.map(\.name)
-
-            for origFolder in folders {
-                let editedFolder = ExportPathRouter.developedDestinationFolder(
-                    for: origFolder,
-                    relativeTo: plan.baseDestination,
-                    suffix: plan.developedFolderSuffix,
-                    placeNextToOriginals: plan.developedPlaceNextToOriginals
-                )
-                try? fm.createDirectory(at: editedFolder, withIntermediateDirectories: true)
-                let outName = ExportPathRouter.developedFilename(
-                    baseName: routed.photoSet.baseName,
-                    fileSuffix: plan.developedFileSuffix,
-                    format: plan.developedFormat
-                )
-                let finalDest = editedFolder.appendingPathComponent(outName)
-                let tempRendered = stagingRoot.appendingPathComponent("\(UUID().uuidString).\(plan.developedFormat)")
-
-                jobs.append(ManifestJob(
-                    sourcePath: sourceURL.path,
-                    recipePath: recipePath,
-                    outputPath: tempRendered.path
-                ))
-                stampItems.append(StampItem(
-                    tempRendered: tempRendered,
-                    finalDest: finalDest,
-                    sourceXMP: sourceXMP,
-                    tagNames: tagNames,
-                    metadata: routed.metadata
-                ))
-            }
-        }
-
-        guard !jobs.isEmpty else { return 0 }
-        let manifestURL = stagingRoot.appendingPathComponent("manifest.json")
-        let manifest = Manifest(quality: UInt8(clamping: plan.developedQuality), jobs: jobs)
-        guard let data = try? JSONEncoder().encode(manifest) else { return 0 }
-        try? data.write(to: manifestURL)
-
-        // Run DuckDevelop headlessly on background thread and capture stderr / exit code
-        let runResult: (exitCode: Int32, stderr: String, launchError: String?) = await Task.detached(priority: .userInitiated) {
-            let proc = Process()
-            let errPipe = Pipe()
-            proc.executableURL = execURL
-            proc.arguments = ["--export-job=\(manifestURL.path)"]
-            proc.standardError = errPipe
-            do {
-                try proc.run()
-            } catch {
-                return (-1, "", error.localizedDescription)
-            }
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            let errText = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return (proc.terminationStatus, errText, nil)
-        }.value
-
-        if let launchError = runResult.launchError {
-            self.errorMessage = "Could not launch DuckDevelop for headless export: \(launchError)"
-            return 0
-        }
-        if runResult.exitCode != 0 {
-            let detail = runResult.stderr.isEmpty ? "exit code \(runResult.exitCode)" : runResult.stderr
-            self.errorMessage = "DuckDevelop headless export reported errors:\n\(detail)"
-        }
-
-        // Embed full XMP metadata losslessly into each exported file (using DuckSort's MetadataStamper)
-        let stamper = MetadataStamper(root: nil)
-        let iptc = XMPTaggingService.iptcFromPreferences()
-        var exportedCount = 0
-
-        for item in stampItems {
-            guard fm.fileExists(atPath: item.tempRendered.path) else { continue }
-            if fm.fileExists(atPath: item.finalDest.path) {
-                try? fm.removeItem(at: item.finalDest)
-            }
-            if plan.embedXMPInDeveloped {
-                let planned = PlannedFile(
-                    source: item.tempRendered,
-                    destination: item.finalDest,
-                    resolution: .normal(item.finalDest),
-                    sourceSidecar: item.sourceXMP,
-                    writesSidecar: false
-                )
-                let payload = SidecarPayload(
-                    tagNames: Set(item.tagNames),
-                    capture: item.metadata,
-                    iptc: iptc
-                )
-                do {
-                    _ = try await stamper.export(planned, payload: payload)
-                    exportedCount += 1
-                    continue
-                } catch {
-                    // Fallback: move rendered file + write sidecar XMP beside it so zero data is lost
-                    try? fm.moveItem(at: item.tempRendered, to: item.finalDest)
-                    try? XMPTaggingService().writeExportSidecar(
-                        payload,
-                        besideDestinationFile: item.finalDest,
-                        mergingSourceSidecar: item.sourceXMP,
-                        exclusive: false
-                    )
-                    exportedCount += 1
-                }
-            } else {
-                try? fm.moveItem(at: item.tempRendered, to: item.finalDest)
-                exportedCount += 1
-            }
-        }
-        return exportedCount
     }
 }
 

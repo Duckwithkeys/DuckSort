@@ -73,6 +73,7 @@
 		6786FF5FB80A4329CAD65B70 /* AppLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CCF68C06B3C435A8DBC8888 /* AppLogger.swift */; };
 		67D5E34B66506271B2AA43E1 /* CaptionEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5B3FA2DB6518F2F35324E4C /* CaptionEditorView.swift */; };
 		67E6C7B9D0355C27ADB2E635 /* StampedCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D453499C131DE2D810285A74 /* StampedCopyTests.swift */; };
+		69249753E79C297E621AF300 /* DuckDevelopExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6A296D824760D4E6FE672AD /* DuckDevelopExportService.swift */; };
 		69B7A0758D37973ECA6590B0 /* MetadataStamper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FC679C455FF62B8C1FCDF64 /* MetadataStamper.swift */; };
 		6AF2950E99A1877B63B259D7 /* SettingsUpdatesPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19C17C40423B97660CEE82B /* SettingsUpdatesPaneView.swift */; };
 		6CA9ED2180E4AFB7CCC2D0F3 /* PeopleWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08FB83D7F10934FCA827512B /* PeopleWorkspaceTests.swift */; };
@@ -295,6 +296,7 @@
 		C1B385500F754DEA83E1C1FE /* XMPEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XMPEditor.swift; sourceTree = "<group>"; };
 		C33694B84956961FFD297D6E /* UserPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserPreferences.swift; sourceTree = "<group>"; };
 		C4F8614179323AB4E373A885 /* PhotoFilterRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoFilterRule.swift; sourceTree = "<group>"; };
+		C6A296D824760D4E6FE672AD /* DuckDevelopExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuckDevelopExportService.swift; sourceTree = "<group>"; };
 		C8797E26229C751E3E290B92 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		C8FFE947A4DFEC1DFB5038AF /* FilenameSanitizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilenameSanitizerTests.swift; sourceTree = "<group>"; };
 		C926C15F026D406124116D29 /* KeyboardShortcutInfoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardShortcutInfoTests.swift; sourceTree = "<group>"; };
@@ -636,6 +638,7 @@
 		D436CE7F60F427027E2248DF /* Transfers */ = {
 			isa = PBXGroup;
 			children = (
+				C6A296D824760D4E6FE672AD /* DuckDevelopExportService.swift */,
 				46692D62F0489B6E7671C3B6 /* FilenameSanitizer.swift */,
 				77C711587A2BD65A21C6363A /* FileNaming.swift */,
 				A79CE191B695B691C58706BF /* FileTransferService.swift */,
@@ -890,6 +893,7 @@
 				ED7A274F4061504D309C7604 /* CullingUndoManager.swift in Sources */,
 				1317C4B747D0EF6F570A7654 /* CustomTag.swift in Sources */,
 				02C7552AF38FBC4AE1426363 /* DiskThumbnailCache.swift in Sources */,
+				69249753E79C297E621AF300 /* DuckDevelopExportService.swift in Sources */,
 				B19B85DAB9EA4278D267AE9D /* DuckDevelopLauncher.swift in Sources */,
 				10C120D85802606ED79E2BFC /* DuckSortApp.swift in Sources */,
 				B4B2D8FFA80F0718D06EF1D7 /* EXIFSanitizer.swift in Sources */,

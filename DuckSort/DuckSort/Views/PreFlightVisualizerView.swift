@@ -26,8 +26,14 @@ struct PreFlightVisualizerView: View {
             rule: plan.rule,
             photos: plan.photos,
             embedMetadata: embedMetadata,
+            sortOriginals: plan.sortOriginals,
+            originalsFlatFolderSuffix: plan.originalsFlatFolderSuffix,
             exportDevelopedCompanion: plan.exportDevelopedCompanion,
+            exportDevelopedSorted: plan.exportDevelopedSorted,
+            exportDevelopedFlat: plan.exportDevelopedFlat,
             developedFolderSuffix: plan.developedFolderSuffix,
+            developedFlatFolderSuffix: plan.developedFlatFolderSuffix,
+            developedBaseSubfolder: plan.developedBaseSubfolder,
             developedFileSuffix: plan.developedFileSuffix,
             developedPlaceNextToOriginals: plan.developedPlaceNextToOriginals,
             developedFormat: plan.developedFormat,
@@ -241,15 +247,17 @@ struct PreFlightVisualizerView: View {
             var resolver = CollisionResolver()
 
             for routed in planCopy.photos {
-                let folders = ExportPathRouter.destinationFolders(
+                let originalFolders = ExportPathRouter.originalDestinationFolders(
                     base: planCopy.baseDestination,
                     rule: planCopy.rule,
+                    sortOriginals: planCopy.sortOriginals,
+                    originalsFlatFolderSuffix: planCopy.originalsFlatFolderSuffix,
                     metadata: routed.metadata,
                     assignedTags: routed.tags,
                     categoryNameProvider: categoryNameProvider
                 )
 
-                for folder in folders {
+                for folder in originalFolders {
                     for item in try resolver.plan(routed.photoSet, in: folder, embedMetadata: planCopy.embedMetadata) {
                         switch item.resolution {
                         case .skip:
@@ -292,27 +300,62 @@ struct PreFlightVisualizerView: View {
                             tree.insert(file: sidecarFile, relativeTo: planCopy.baseDestination)
                         }
                     }
+                }
 
-                    if planCopy.exportDevelopedCompanion {
-                        let editedFolder = ExportPathRouter.developedDestinationFolder(
-                            for: folder,
+                if planCopy.hasDevelopedExports {
+                    let ruleFolders = ExportPathRouter.destinationFolders(
+                        base: planCopy.baseDestination,
+                        rule: planCopy.rule,
+                        metadata: routed.metadata,
+                        assignedTags: routed.tags,
+                        categoryNameProvider: categoryNameProvider
+                    )
+                    let editedName = ExportPathRouter.developedFilename(
+                        baseName: routed.photoSet.baseName,
+                        fileSuffix: planCopy.developedFileSuffix,
+                        format: planCopy.developedFormat
+                    )
+
+                    if planCopy.exportDevelopedSorted {
+                        let sortedBaseFolders = planCopy.developedPlaceNextToOriginals ? originalFolders : ruleFolders
+                        var seenSortedFolders = Set<URL>()
+                        for folder in sortedBaseFolders {
+                            let editedFolder = ExportPathRouter.developedDestinationFolder(
+                                for: folder,
+                                relativeTo: planCopy.baseDestination,
+                                suffix: planCopy.developedFolderSuffix,
+                                placeNextToOriginals: planCopy.developedPlaceNextToOriginals,
+                                baseSubfolder: planCopy.developedBaseSubfolder
+                            ).standardizedFileURL
+                            guard seenSortedFolders.insert(editedFolder).inserted else { continue }
+                            let editedDest = editedFolder.appendingPathComponent(editedName)
+                            let srcMedia = routed.photoSet.preferredPreviewURL ?? editedDest
+                            let devFile = SimulatedFile(
+                                sourceURL: srcMedia,
+                                destinationURL: editedDest,
+                                resolution: .normal(editedDest)
+                            )
+                            tree.insert(file: devFile, relativeTo: planCopy.baseDestination)
+                            stats.totalFiles += 1
+                            stats.newFilesCount += 1
+                        }
+                    }
+
+                    if planCopy.exportDevelopedFlat, let firstFolder = ruleFolders.first {
+                        let flatFolder = ExportPathRouter.developedFlatFolder(
+                            for: firstFolder,
                             relativeTo: planCopy.baseDestination,
-                            suffix: planCopy.developedFolderSuffix,
-                            placeNextToOriginals: planCopy.developedPlaceNextToOriginals
+                            suffix: planCopy.developedFlatFolderSuffix,
+                            baseSubfolder: planCopy.developedBaseSubfolder
                         )
-                        let editedName = ExportPathRouter.developedFilename(
-                            baseName: routed.photoSet.baseName,
-                            fileSuffix: planCopy.developedFileSuffix,
-                            format: planCopy.developedFormat
-                        )
-                        let editedDest = editedFolder.appendingPathComponent(editedName)
-                        let srcMedia = routed.photoSet.preferredPreviewURL ?? editedDest
-                        let devFile = SimulatedFile(
+                        let flatDest = flatFolder.appendingPathComponent(editedName)
+                        let srcMedia = routed.photoSet.preferredPreviewURL ?? flatDest
+                        let flatFile = SimulatedFile(
                             sourceURL: srcMedia,
-                            destinationURL: editedDest,
-                            resolution: .normal(editedDest)
+                            destinationURL: flatDest,
+                            resolution: .normal(flatDest)
                         )
-                        tree.insert(file: devFile, relativeTo: planCopy.baseDestination)
+                        tree.insert(file: flatFile, relativeTo: planCopy.baseDestination)
                         stats.totalFiles += 1
                         stats.newFilesCount += 1
                     }

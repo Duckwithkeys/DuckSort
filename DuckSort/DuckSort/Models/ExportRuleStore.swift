@@ -21,19 +21,27 @@ final class ExportRuleStore: ObservableObject {
         var selectedRuleID: UUID?
     }
 
-    init() {
-        let appSupport = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first ?? FileManager.default.temporaryDirectory
-        let folder = appSupport.appendingPathComponent("DuckSort", isDirectory: true)
-        let oldFolder = appSupport.appendingPathComponent("PhotomatorSort", isDirectory: true)
-        
-        if !FileManager.default.fileExists(atPath: folder.path) && FileManager.default.fileExists(atPath: oldFolder.path) {
-            try? FileManager.default.moveItem(at: oldFolder, to: folder)
+    init(storeURL: URL? = nil) {
+        if let storeURL {
+            try? FileManager.default.createDirectory(
+                at: storeURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            self.storeURL = storeURL
+        } else {
+            let appSupport = FileManager.default
+                .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+                .first ?? FileManager.default.temporaryDirectory
+            let folder = appSupport.appendingPathComponent("DuckSort", isDirectory: true)
+            let oldFolder = appSupport.appendingPathComponent("PhotomatorSort", isDirectory: true)
+            
+            if !FileManager.default.fileExists(atPath: folder.path) && FileManager.default.fileExists(atPath: oldFolder.path) {
+                try? FileManager.default.moveItem(at: oldFolder, to: folder)
+            }
+            
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            self.storeURL = folder.appendingPathComponent("export-rules.json")
         }
-        
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.storeURL = folder.appendingPathComponent("export-rules.json")
         load()
         if rules.isEmpty {
             rules = [Self.makeDefaultRule()]

@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import CoreGraphics
 import UniformTypeIdentifiers
+@testable import DuckSort
 
 enum TempDir {
     static func make() throws -> URL {
@@ -9,6 +10,27 @@ enum TempDir {
             .appendingPathComponent("DuckSortTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+}
+
+extension PhotoLibraryViewModel {
+    /// Creates an isolated `PhotoLibraryViewModel` backed entirely by
+    /// temporary stores and a dedicated `UserDefaults` suite so unit tests
+    /// never read or mutate the user's real DuckSort data.
+    @MainActor
+    static func makeForTesting(in root: URL? = nil) -> PhotoLibraryViewModel {
+        let base = root ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("DuckSortTestStores-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let suiteName = "com.ducksort.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName) ?? UserDefaults()
+        return PhotoLibraryViewModel(
+            tagStore: TagStore(storeURL: base.appendingPathComponent("tags.json")),
+            ruleStore: ExportRuleStore(storeURL: base.appendingPathComponent("export-rules.json")),
+            packLibrary: TagPackLibrary(storeURL: base.appendingPathComponent("tag-packs.json")),
+            sqliteCache: SQLiteMetadataCache(databaseURL: base.appendingPathComponent("metadata.sqlite")),
+            preferences: UserPreferences(defaults: defaults)
+        )
     }
 }
 

@@ -6,7 +6,7 @@ import Foundation
 struct EXIFFilterTests {
     @Test
     func filterByCameraLensAndFocalLength() {
-        let vm = PhotoLibraryViewModel()
+        let vm = PhotoLibraryViewModel.makeForTesting()
         let p1 = PhotoSet(baseName: "IMG_001", mediaFiles: [], editPath: nil)
         let p2 = PhotoSet(baseName: "IMG_002", mediaFiles: [], editPath: nil)
         let p3 = PhotoSet(baseName: "IMG_003", mediaFiles: [], editPath: nil)
