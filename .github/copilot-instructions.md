@@ -2,34 +2,32 @@
 
 This document describes how DuckSort is used in production so contributors and AI agents can make design, UX, and engineering decisions that directly serve the core workflow. Repository layout, commands and coding rules are in [AGENTS.md](../AGENTS.md).
 
-## End-to-End Workflow (Photomator + DuckSort)
+## End-to-End Workflow (DuckSort + DuckDevelop)
 
-1. **Edit & Flag in Photomator (outside DuckSort)**
-   - Import the shoot into Photomator.
-   - Edit selected photos (generating Photomator `.photo-edit` sidecars) and flag keepers.
+1. **Cull & Flag in DuckSort**
+   - Open the full shoot in DuckSort.
+   - Scrub through every photo in the grid and large viewer, flagging keepers (and optionally rating them).
 
-2. **Isolate Flagged Edits in DuckSort**
-   - Open the edited Photomator library folder in DuckSort.
-   - Filter for photos that have **both a Photomator edit (`.photo-edit`) and a pick flag**.
-   - Move those complete photo sets into a separate working folder.
+2. **Develop Flagged Photos in DuckDevelop**
+   - Send the flagged keepers from DuckSort to DuckDevelop.
+   - Develop them in DuckDevelop (generating `.duckdevelop` and `.duckdevelop-fx` sidecars).
 
-3. **Export JPEGs in Photomator**
-   - Return to Photomator and batch-export the isolated folder to JPEGs.
+3. **Tag People & Subjects in DuckSort**
+   - Return to DuckSort (which refreshes live `.duckdevelop` edits).
+   - Identify and tag every person/subject in the shoot (using the People workspace / local face recognition and selective tagging).
 
-4. **Tag People on Exported JPEGs in DuckSort**
-   - Open the exported JPEG folder in DuckSort.
-   - Identify and tag every person in the shoot (using the People workspace / local face recognition and selective tagging).
+4. **Routed Export (Originals + Developed Sorted + Developed Flat)**
+   - Run an export rule under the chosen destination folder to produce:
+     - **Routed originals** (RAW/HEIF/JPEG + `.duckdevelop` / `.duckdevelop-fx` / `.xmp`).
+     - **Developed sorted folders** (per-person developed JPEGs/HEICs where multi-person photos appear in each tagged person's folder for delivery).
+     - **Developed flat folder** (optional single deduplicated copy of every developed photo with embedded XMP/IPTC keywords, ready for direct import into Apple Photos without duplicates).
 
-5. **Export Per-Person Delivery Folders**
-   - Run an export rule grouped by person to generate one folder per individual.
-   - **Multi-person photos must be copied into each tagged person's folder** so everyone receives every photo they appear in.
+5. **Deliver & Archive**
+   - Send each person's sorted folder directly to them, and import the flat developed folder into Apple Photos.
 
-6. **Deliver**
-   - Send each person's folder directly to them.
+## Photomator Support
 
-## DuckDevelop
-
-DuckSort can also open photos in DuckDevelop, its companion editor. DuckDevelop saves edits in `.duckdevelop` and `.duckdevelop-fx` sidecars. They follow the same pairing and safety rules as Photomator edits.
+DuckSort also preserves full pairing and safety for Photomator `.photo-edit` sidecars for photographers who edit in Photomator. They follow the same strict pairing and zero-data-loss rules as DuckDevelop sidecars.
 
 ## Non-Negotiable Priorities
 
