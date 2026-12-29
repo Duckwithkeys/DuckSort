@@ -258,4 +258,78 @@ struct DevelopedCompanionRuleTests {
         #expect(result.exitCode == 1)
         #expect(result.failedFiles.count == 1)
     }
+
+    @Test("Disabling sortOriginals keeps one flat original family while still routing developed copies per person")
+    func flatOriginalsNoDuplicateRawsWithSortedDeveloped() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let src = root.appendingPathComponent("Source", isDirectory: true)
+        let dest = root.appendingPathComponent("Soccer 2026", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let rawURL = src.appendingPathComponent("IMG_0099.RAF")
+        let recipeURL = src.appendingPathComponent("IMG_0099.duckdevelop")
+        try Data("RAW_BYTES".utf8).write(to: rawURL)
+        try Data("{\"exposure\":0.5}".utf8).write(to: recipeURL)
+
+        let peopleCatID = UUID()
+        let alex = CustomTag(name: "Alex", categoryID: peopleCatID)
+        let cash = CustomTag(name: "Cash", categoryID: peopleCatID)
+        let photoSet = PhotoSet(
+            baseName: "IMG_0099",
+            mediaFiles: [rawURL],
+            editPath: recipeURL
+        )
+
+        let plan = RoutedPlan(
+            operation: .moveOriginals,
+            baseDestination: dest,
+            rule: [.customText("Game One"), .tagCategory(peopleCatID)],
+            photos: [RoutedPhoto(photoSet: photoSet, metadata: MetadataSnapshot(), tags: [alex, cash])],
+            sortOriginals: false,
+            originalsFlatFolderSuffix: " RAWs",
+            exportDevelopedCompanion: true,
+            exportDevelopedSorted: true,
+            exportDevelopedFlat: true,
+            developedFolderSuffix: " Edited Sorted",
+            developedFlatFolderSuffix: " Edited",
+            developedFormat: "jpg",
+            embedXMPInDeveloped: false
+        )
+
+        // Phase 1: Move originals flat (1 copy of RAW + .duckdevelop + .xmp, zero duplicates!)
+        let transfer = RoutedTransferService()
+        let summary = try await transfer.execute(plan, categoryNameProvider: { $0 == peopleCatID ? "People" : nil })
+        #expect(summary.fileCount == 2) // 1 RAW + 1 .duckdevelop (not duplicated per person!)
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One RAWs/IMG_0099.RAF").path))
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One RAWs/IMG_0099.duckdevelop").path))
+        #expect(!FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One/Alex/IMG_0099.RAF").path))
+
+        // Phase 2: DuckDevelop finds the moved RAW + recipe in "Game One RAWs/" and outputs sorted + flat JPEGs
+        let devService = DuckDevelopExportService { _, manifestURL in
+            let data = try! Data(contentsOf: manifestURL)
+            let manifest = try! JSONDecoder().decode(DuckDevelopExportService.Manifest.self, from: data)
+            #expect(manifest.jobs.count == 1)
+            #expect(manifest.jobs[0].sourcePath.hasSuffix("Game One RAWs/IMG_0099.RAF"))
+            #expect(manifest.jobs[0].recipePath?.hasSuffix("Game One RAWs/IMG_0099.duckdevelop") == true)
+            try! Data("JPG_BYTES".utf8).write(to: URL(fileURLWithPath: manifest.jobs[0].outputPath))
+            return DuckDevelopExportService.RenderResult(exitCode: 0, stderr: "", launchError: nil)
+        }
+
+        let devResult = await devService.export(
+            plan: plan,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            iptc: IPTCMetadata(),
+            categoryNameProvider: { $0 == peopleCatID ? "People" : nil }
+        )
+
+        #expect(devResult.sortedCount == 2)
+        #expect(devResult.flatCount == 1)
+        #expect(devResult.failedFiles.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One Edited Sorted/Alex/IMG_0099.jpg").path))
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One Edited Sorted/Cash/IMG_0099.jpg").path))
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One Edited/IMG_0099.jpg").path))
+    }
 }

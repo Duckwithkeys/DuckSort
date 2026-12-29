@@ -967,6 +967,7 @@ private struct ToolbarExportRuleMenu: View {
         let pathDesc = ExportPathRouter.describe(rule.components) { tagStore.categoryName(id: $0) }
         var details: [String] = []
         if !pathDesc.isEmpty { details.append(pathDesc) }
+        if !rule.sortOriginals { details.append("(flat originals)") }
         if let dev = developedSummary(for: rule) { details.append(dev) }
         guard !details.isEmpty else { return rule.name }
         return "\(rule.name)  —  \(details.joined(separator: " "))"

@@ -215,6 +215,34 @@ private struct RuleEditorDetail: View {
 
             Section {
                 Toggle(isOn: Binding(
+                    get: { rule.sortOriginals },
+                    set: { on in
+                        var updated = rule
+                        updated.sortOriginals = on
+                        ruleStore.updateRule(updated)
+                    }
+                )) {
+                    Text("Sort originals into subfolders (RAWs, .duckdevelop, .photo-edit, .xmp)")
+                }
+
+                if !rule.sortOriginals {
+                    TextField("Flat Originals Folder Suffix / Name", text: Binding(
+                        get: { rule.originalsFlatFolderSuffix },
+                        set: { val in
+                            var updated = rule
+                            updated.originalsFlatFolderSuffix = val
+                            ruleStore.updateRule(updated)
+                        }
+                    ), prompt: Text("Optional (e.g. \" RAWs\" or leave blank)"))
+                }
+            } header: {
+                Text("Originals & Sidecars")
+            } footer: {
+                Text("Turn off sorting to keep a single flat copy of every RAW and edit sidecar without duplicating large originals across multiple tagged people.")
+            }
+
+            Section {
+                Toggle(isOn: Binding(
                     get: { rule.exportDevelopedCompanion },
                     set: { on in
                         var updated = rule
@@ -395,7 +423,15 @@ private struct RuleEditorDetail: View {
             return trimmed.isEmpty ? "Destination / \(file)" : "Destination / \(trimmed.replacingOccurrences(of: "/", with: " / ")) / \(file)"
         }
 
-        var lines = ["Originals: \(rel(sampleOrig, file: "DSCF0189.RAF"))"]
+        let effectiveOrig = rule.sortOriginals
+            ? sampleOrig
+            : ExportPathRouter.originalsFlatFolder(
+                for: sampleOrig,
+                relativeTo: base,
+                suffix: rule.originalsFlatFolderSuffix
+            )
+
+        var lines = ["Originals: \(rel(effectiveOrig, file: "DSCF0189.RAF"))"]
         if rule.exportDevelopedSorted {
             let sortedFolder = ExportPathRouter.developedDestinationFolder(
                 for: sampleOrig,

@@ -95,6 +95,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
     var id: UUID
     var name: String
     var components: [ExportPathComponent]
+    var sortOriginals: Bool
+    var originalsFlatFolderSuffix: String
     var exportDevelopedCompanion: Bool
     var exportDevelopedSorted: Bool
     var exportDevelopedFlat: Bool
@@ -111,6 +113,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         id: UUID = UUID(),
         name: String = "Untitled Rule",
         components: [ExportPathComponent] = [],
+        sortOriginals: Bool = true,
+        originalsFlatFolderSuffix: String = "",
         exportDevelopedCompanion: Bool = false,
         exportDevelopedSorted: Bool = true,
         exportDevelopedFlat: Bool = false,
@@ -126,6 +130,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         self.id = id
         self.name = name
         self.components = components
+        self.sortOriginals = sortOriginals
+        self.originalsFlatFolderSuffix = originalsFlatFolderSuffix
         self.exportDevelopedCompanion = exportDevelopedCompanion
         self.exportDevelopedSorted = exportDevelopedSorted
         self.exportDevelopedFlat = exportDevelopedFlat
@@ -140,7 +146,7 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, components
+        case id, name, components, sortOriginals, originalsFlatFolderSuffix
         case exportDevelopedCompanion, exportDevelopedSorted, exportDevelopedFlat
         case developedFolderSuffix, developedFlatFolderSuffix, developedBaseSubfolder
         case developedFileSuffix, developedPlaceNextToOriginals, developedFormat, developedQuality, embedXMPInDeveloped
@@ -151,6 +157,8 @@ struct ExportPathRule: Codable, Identifiable, Hashable, Sendable {
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         components = try c.decode([ExportPathComponent].self, forKey: .components)
+        sortOriginals = try c.decodeIfPresent(Bool.self, forKey: .sortOriginals) ?? true
+        originalsFlatFolderSuffix = try c.decodeIfPresent(String.self, forKey: .originalsFlatFolderSuffix) ?? ""
         exportDevelopedCompanion = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedCompanion) ?? false
         exportDevelopedSorted = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedSorted) ?? true
         exportDevelopedFlat = try c.decodeIfPresent(Bool.self, forKey: .exportDevelopedFlat) ?? false
@@ -294,6 +302,57 @@ enum ExportPathRouter {
             )
             return root.appendingPathComponent(folderName, isDirectory: true)
         }
+    }
+
+    /// Computes the flat originals folder when `sortOriginals == false`, keeping
+    /// one copy of each original family (RAW, JPEG, .duckdevelop, .photo-edit, .xmp)
+    /// inside `baseDestination` with zero multi-person duplicates.
+    static func originalsFlatFolder(
+        for firstRoutedFolder: URL,
+        relativeTo baseDestination: URL,
+        suffix: String
+    ) -> URL {
+        let relComps = relativeComponents(of: firstRoutedFolder, under: baseDestination)
+        let trimmedSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if relComps.count >= 2 {
+            let rawName = trimmedSuffix.isEmpty ? relComps[0] : (relComps[0] + suffix)
+            let topFolder = FilenameSanitizer.clean(rawName, fallback: relComps[0])
+            return baseDestination.appendingPathComponent(topFolder, isDirectory: true)
+        } else {
+            let folderName = FilenameSanitizer.clean(
+                trimmedSuffix.isEmpty ? "Originals" : trimmedSuffix,
+                fallback: "Originals"
+            )
+            return baseDestination.appendingPathComponent(folderName, isDirectory: true)
+        }
+    }
+
+    /// Computes destination folder(s) for originals (RAW, JPEG, sidecars).
+    /// When `sortOriginals` is `false`, collapses into a single flat folder per
+    /// photo so large RAWs and edit sidecars are never duplicated across people.
+    static func originalDestinationFolders(
+        base: URL,
+        rule: [ExportPathComponent],
+        sortOriginals: Bool,
+        originalsFlatFolderSuffix: String = "",
+        metadata: MetadataSnapshot,
+        assignedTags: [CustomTag],
+        categoryNameProvider: (UUID) -> String?,
+        dateFolderFormatter: (Date) -> String = defaultDateFolderFormatter
+    ) -> [URL] {
+        let routed = destinationFolders(
+            base: base,
+            rule: rule,
+            metadata: metadata,
+            assignedTags: assignedTags,
+            categoryNameProvider: categoryNameProvider,
+            dateFolderFormatter: dateFolderFormatter
+        )
+        guard !sortOriginals, let first = routed.first else {
+            return routed
+        }
+        return [originalsFlatFolder(for: first, relativeTo: base, suffix: originalsFlatFolderSuffix)]
     }
 
     /// Build a destination folder for a single photo by walking the rule's components.

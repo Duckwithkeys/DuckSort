@@ -59,6 +59,8 @@ struct RoutedPlan: Identifiable, Sendable {
     let rule: [ExportPathComponent]
     let photos: [RoutedPhoto]
     let embedMetadata: Bool
+    let sortOriginals: Bool
+    let originalsFlatFolderSuffix: String
     let exportDevelopedCompanion: Bool
     let exportDevelopedSorted: Bool
     let exportDevelopedFlat: Bool
@@ -81,6 +83,8 @@ struct RoutedPlan: Identifiable, Sendable {
         rule: [ExportPathComponent],
         photos: [RoutedPhoto],
         embedMetadata: Bool = false,
+        sortOriginals: Bool = true,
+        originalsFlatFolderSuffix: String = "",
         exportDevelopedCompanion: Bool = false,
         exportDevelopedSorted: Bool = true,
         exportDevelopedFlat: Bool = false,
@@ -101,6 +105,8 @@ struct RoutedPlan: Identifiable, Sendable {
         self.rule = rule
         self.photos = photos
         self.embedMetadata = operation == .copyOriginals && embedMetadata
+        self.sortOriginals = sortOriginals
+        self.originalsFlatFolderSuffix = originalsFlatFolderSuffix
         self.exportDevelopedCompanion = exportDevelopedCompanion
         self.exportDevelopedSorted = exportDevelopedSorted
         self.exportDevelopedFlat = exportDevelopedFlat

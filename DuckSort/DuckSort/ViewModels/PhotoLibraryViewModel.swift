@@ -3525,6 +3525,8 @@ final class PhotoLibraryViewModel: ObservableObject {
             baseDestination: destinationDirectory,
             rule: rule.components,
             photos: routedPhotos,
+            sortOriginals: rule.sortOriginals,
+            originalsFlatFolderSuffix: rule.originalsFlatFolderSuffix,
             exportDevelopedCompanion: rule.exportDevelopedCompanion,
             exportDevelopedSorted: rule.exportDevelopedSorted,
             exportDevelopedFlat: rule.exportDevelopedFlat,

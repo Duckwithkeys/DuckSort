@@ -180,6 +180,38 @@ struct ExportRuleEditorView: View {
 
             Divider()
 
+            // Originals & Sidecars Sorting Toggle
+            HStack(spacing: 12) {
+                Toggle("Sort originals into subfolders (RAWs, .duckdevelop, .xmp)", isOn: Binding(
+                    get: { rule.sortOriginals },
+                    set: { on in
+                        var updated = rule
+                        updated.sortOriginals = on
+                        ruleStore.updateRule(updated)
+                    }
+                ))
+                .font(.caption)
+
+                if !rule.sortOriginals {
+                    TextField("Suffix (e.g.  RAWs)", text: Binding(
+                        get: { rule.originalsFlatFolderSuffix },
+                        set: { val in
+                            var updated = rule
+                            updated.originalsFlatFolderSuffix = val
+                            ruleStore.updateRule(updated)
+                        }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 140)
+                }
+
+                Spacer()
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+
+            Divider()
+
             // DuckDevelop Edited Companion Folder Settings
             VStack(alignment: .leading, spacing: 10) {
                 Toggle(isOn: Binding(

@@ -73,9 +73,11 @@ actor RoutedTransferService {
             let folders: [URL]
         }
         let routingResults: [RoutingResult] = plan.photos.map { routed in
-            let folders = ExportPathRouter.destinationFolders(
+            let folders = ExportPathRouter.originalDestinationFolders(
                 base: plan.baseDestination,
                 rule: plan.rule,
+                sortOriginals: plan.sortOriginals,
+                originalsFlatFolderSuffix: plan.originalsFlatFolderSuffix,
                 metadata: routed.metadata,
                 assignedTags: routed.tags,
                 categoryNameProvider: categoryNameProvider

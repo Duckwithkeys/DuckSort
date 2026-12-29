@@ -119,21 +119,32 @@ actor DuckDevelopExportService {
                 assignedTags: routed.tags,
                 categoryNameProvider: categoryNameProvider
             ).map { $0.standardizedFileURL }
-            guard let firstOrigFolder = folders.first else { continue }
+            guard let firstRuleFolder = folders.first else { continue }
+
+            let originalFolders = ExportPathRouter.originalDestinationFolders(
+                base: plan.baseDestination,
+                rule: plan.rule,
+                sortOriginals: plan.sortOriginals,
+                originalsFlatFolderSuffix: plan.originalsFlatFolderSuffix,
+                metadata: routed.metadata,
+                assignedTags: routed.tags,
+                categoryNameProvider: categoryNameProvider
+            ).map { $0.standardizedFileURL }
+            let movedOrigFolder = originalFolders.first ?? firstRuleFolder
 
             guard let origURL = DuckDevelopLauncher.preferredDevelopURL(for: routed.photoSet) else {
                 continue
             }
-            let movedCandidate = firstOrigFolder.appendingPathComponent(origURL.lastPathComponent)
+            let movedCandidate = movedOrigFolder.appendingPathComponent(origURL.lastPathComponent)
             let sourceURL = fm.fileExists(atPath: movedCandidate.path) ? movedCandidate : origURL
 
             let recipeName = "\(routed.photoSet.baseName).duckdevelop"
-            let movedRecipe = firstOrigFolder.appendingPathComponent(recipeName)
+            let movedRecipe = movedOrigFolder.appendingPathComponent(recipeName)
             let origRecipe = origURL.deletingLastPathComponent().appendingPathComponent(recipeName)
             let recipePath: String? = fm.fileExists(atPath: movedRecipe.path) ? movedRecipe.path
                 : (fm.fileExists(atPath: origRecipe.path) ? origRecipe.path : nil)
 
-            let movedXMP = firstOrigFolder.appendingPathComponent("\(routed.photoSet.baseName).xmp")
+            let movedXMP = movedOrigFolder.appendingPathComponent("\(routed.photoSet.baseName).xmp")
             let origXMP = XMPTaggingService.exportSidecarURL(for: origURL)
             let sourceXMP: URL? = fm.fileExists(atPath: movedXMP.path) ? movedXMP
                 : (fm.fileExists(atPath: origXMP.path) ? origXMP : nil)
@@ -165,7 +176,7 @@ actor DuckDevelopExportService {
             var flatDests: [URL] = []
             if plan.exportDevelopedFlat {
                 let flatFolder = ExportPathRouter.developedFlatFolder(
-                    for: firstOrigFolder,
+                    for: firstRuleFolder,
                     relativeTo: plan.baseDestination,
                     suffix: plan.developedFlatFolderSuffix,
                     baseSubfolder: plan.developedBaseSubfolder
