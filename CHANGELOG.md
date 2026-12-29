@@ -394,6 +394,25 @@ Inspector UI polish, faster settled AI Vision suggestions during rapid arrow-key
 
 ---
 
+## [v2.3.0] — 2026-12-29
+
+Smarter DuckDevelop routed exports for Apple Photos and per-person delivery, flat originals without RAW duplication, live Grid toolbar rules, and transfer reliability hardening.
+
+### 📂 Configurable Exports & Apple Photos Workflow
+
+- **Flat Deduplicated Developed Folder:** Export rules can now generate a single deduplicated copy of every developed photo (with embedded XMP/IPTC keywords) ready to drag straight into Apple Photos alongside your per-person sorted delivery folders (e.g. `Game One Edited/` and `Game One Edited Sorted/Alex/`).
+- **Keep Originals Flat (Zero Duplicate RAWs):** Toggle **Sort originals into subfolders** off on any export rule to keep one flat copy of your RAWs and edit sidecars (`.duckdevelop`, `.duckdevelop-fx`, `.photo-edit`, `.xmp`) without duplicating large RAW files across multiple tagged people, while still routing developed JPEGs into each person's folder.
+- **All Exports Stay Inside Your Destination:** Developed folders (including optional custom subfolders) now always stay inside your chosen destination directory—even on single-level rules—with automatic clean spacing for folder suffixes (e.g. `RAW's` → `Game One RAW's`) and live previews in Settings and Pre-Flight.
+- **Live Grid Toolbar Export Rule Menu:** The top toolbar in Grid View now tracks export rule changes live and shows each rule's folder structure and developed outputs clearly.
+
+### 🛡️ Faster, Safer DuckDevelop Exports & Codebase Hardening
+
+- **Render-Once, Stamp-Once Export Engine:** Multi-person photos are now rendered by DuckDevelop and XMP-stamped **once** off the main thread, then distributed via collision-safe copies (never deleting or overwriting existing files).
+- **Responsive Cancellation & Honest Error Reporting:** Cancelling mid-export cleanly terminates the headless DuckDevelop process and refreshes moved source folders, and transfer + DuckDevelop warnings/errors are combined so nothing is hidden.
+- **Verified Test Suite & Concurrency Hardening:** Isolated unit tests from live user stores/preferences, tightened Swift 6 `@MainActor`/`Sendable` isolation, and verified all **281 tests across 42 suites**.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
