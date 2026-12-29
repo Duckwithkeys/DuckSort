@@ -314,6 +314,18 @@ struct ExportRuleEditorView: View {
                         }
                     }
 
+                    if rule.exportDevelopedSorted && rule.exportDevelopedFlat && !rule.developedPlaceNextToOriginals {
+                        let s = rule.developedFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let f = rule.developedFlatFolderSuffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let effectiveS = s.isEmpty ? "Edited" : s
+                        let effectiveF = f.isEmpty ? "Edited" : f
+                        if effectiveS.caseInsensitiveCompare(effectiveF) == .orderedSame {
+                            Label("Sorted and Flat folders have the same name; use distinct names to avoid _1 renames.", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
                     HStack(spacing: 14) {
                         HStack(spacing: 6) {
                             Text("Filename suffix:")

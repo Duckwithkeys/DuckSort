@@ -3586,6 +3586,9 @@ final class PhotoLibraryViewModel: ObservableObject {
                     self.lastUndoableMove = self.transferUndoJournal.latest
                 }
 
+                var combinedErrors: [String] = []
+                var devWarningSummary: String? = nil
+
                 if plan.hasDevelopedExports {
                     self.statusMessage = "Developing edited copies via DuckDevelop..."
                     if let execURL = self.duckDevelopExecutableURL() {
@@ -3597,6 +3600,18 @@ final class PhotoLibraryViewModel: ObservableObject {
                             categoryNameProvider: categoryNameProvider
                         )
                         if devResult.wasCancelled {
+                            // Phase 1 already completed: rescan moved sources and surface
+                            // any Phase 1 failures before reporting cancellation so the
+                            // grid never shows stale moved photos.
+                            self.clearSelection()
+                            if operation == .moveOriginals {
+                                self.scanSourceDirectories(currentSources)
+                            }
+                            self.reportTransferFailures(
+                                sidecars: summary.sidecarFailures,
+                                reason: summary.firstSidecarFailureReason,
+                                cleanup: summary.cleanupFailures
+                            )
                             throw CancellationError()
                         }
                         var devParts: [String] = []
@@ -3613,25 +3628,22 @@ final class PhotoLibraryViewModel: ObservableObject {
                             finalStatus += " + \(devParts.joined(separator: " & ")) developed \(plan.developedFormat.uppercased())(s)."
                         }
 
-                        var devErrors: [String] = []
                         if let launchError = devResult.launchError {
-                            devErrors.append("Could not run DuckDevelop export: \(launchError)")
+                            combinedErrors.append("Could not run DuckDevelop export: \(launchError)")
                         }
                         if devResult.exitCode != 0 {
                             let detail = devResult.stderr.isEmpty ? "exit code \(devResult.exitCode)" : devResult.stderr
-                            devErrors.append("DuckDevelop export reported errors: \(detail)")
+                            combinedErrors.append("DuckDevelop export reported errors: \(detail)")
                         }
                         if !devResult.failedFiles.isEmpty {
                             let preview = devResult.failedFiles.prefix(5).joined(separator: "\n")
-                            devErrors.append("Failed to export \(devResult.failedFiles.count) developed file(s):\n\(preview)")
+                            combinedErrors.append("Failed to export \(devResult.failedFiles.count) developed file(s):\n\(preview)")
                         }
-                        if !devErrors.isEmpty {
-                            self.errorMessage = devErrors.joined(separator: "\n\n")
-                        } else if let warning = devResult.warnings.first, self.errorMessage == nil {
-                            self.errorMessage = "Developed export completed with \(devResult.warnings.count) warning(s).\n\(warning)"
+                        if let warning = devResult.warnings.first {
+                            devWarningSummary = "Developed export completed with \(devResult.warnings.count) warning(s).\n\(warning)"
                         }
                     } else {
-                        self.errorMessage = "DuckDevelop executable not found — skipped developed export."
+                        combinedErrors.append("DuckDevelop executable not found — skipped developed export.")
                     }
                 }
 
@@ -3645,8 +3657,17 @@ final class PhotoLibraryViewModel: ObservableObject {
                     reason: summary.firstSidecarFailureReason,
                     cleanup: summary.cleanupFailures
                 )
+                if let phase1Error = self.errorMessage {
+                    combinedErrors.insert(phase1Error, at: 0)
+                }
                 if let warning = summary.stampWarnings.first {
-                    self.errorMessage = "Copies exported with \(summary.stampWarnings.count) metadata warning(s).\n\(warning)"
+                    combinedErrors.append("Copies exported with \(summary.stampWarnings.count) metadata warning(s).\n\(warning)")
+                }
+                if let devWarningSummary {
+                    combinedErrors.append(devWarningSummary)
+                }
+                if !combinedErrors.isEmpty {
+                    self.errorMessage = combinedErrors.joined(separator: "\n\n")
                 }
             } catch is CancellationError {
                 self.statusMessage = "Operation cancelled."

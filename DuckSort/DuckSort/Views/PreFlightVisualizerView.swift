@@ -318,6 +318,7 @@ struct PreFlightVisualizerView: View {
 
                     if planCopy.exportDevelopedSorted {
                         let sortedBaseFolders = planCopy.developedPlaceNextToOriginals ? originalFolders : ruleFolders
+                        var seenSortedFolders = Set<URL>()
                         for folder in sortedBaseFolders {
                             let editedFolder = ExportPathRouter.developedDestinationFolder(
                                 for: folder,
@@ -325,7 +326,8 @@ struct PreFlightVisualizerView: View {
                                 suffix: planCopy.developedFolderSuffix,
                                 placeNextToOriginals: planCopy.developedPlaceNextToOriginals,
                                 baseSubfolder: planCopy.developedBaseSubfolder
-                            )
+                            ).standardizedFileURL
+                            guard seenSortedFolders.insert(editedFolder).inserted else { continue }
                             let editedDest = editedFolder.appendingPathComponent(editedName)
                             let srcMedia = routed.photoSet.preferredPreviewURL ?? editedDest
                             let devFile = SimulatedFile(

@@ -58,9 +58,31 @@ actor DuckDevelopExportService {
         final class ProcessBox: @unchecked Sendable {
             private let lock = NSLock()
             private var process: Process?
-            func set(_ p: Process) { lock.lock(); process = p; lock.unlock() }
+            private var cancelled = false
+
+            /// Atomically checks cancellation, records `proc`, and starts it so
+            /// `terminate()` can never miss a process that hasn't started yet.
+            func runIfNotCancelled(_ proc: Process) throws -> Bool {
+                lock.lock()
+                if cancelled {
+                    lock.unlock()
+                    return false
+                }
+                process = proc
+                do {
+                    try proc.run()
+                } catch {
+                    process = nil
+                    lock.unlock()
+                    throw error
+                }
+                lock.unlock()
+                return true
+            }
+
             func terminate() {
                 lock.lock()
+                cancelled = true
                 let p = process
                 lock.unlock()
                 if let p, p.isRunning { p.terminate() }
@@ -74,12 +96,11 @@ actor DuckDevelopExportService {
                 proc.executableURL = executableURL
                 proc.arguments = ["--export-job=\(manifestURL.path)"]
                 proc.standardError = errPipe
-                box.set(proc)
-                if Task.isCancelled {
-                    return RenderResult(exitCode: -1, stderr: "", launchError: nil)
-                }
                 do {
-                    try proc.run()
+                    let started = try box.runIfNotCancelled(proc)
+                    guard started else {
+                        return RenderResult(exitCode: -1, stderr: "", launchError: nil)
+                    }
                 } catch {
                     return RenderResult(exitCode: -1, stderr: "", launchError: error.localizedDescription)
                 }

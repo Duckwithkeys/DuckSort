@@ -342,4 +342,102 @@ struct DevelopedCompanionRuleTests {
         #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: "-Edited") == "Test export-Edited")
         #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: "   ") == "Test export")
     }
+
+    @Test("Flat originals combined with next-to-originals places developed copy beside flat original")
+    func flatOriginalsWithNextToOriginalsPlacement() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let src = root.appendingPathComponent("Source", isDirectory: true)
+        let dest = root.appendingPathComponent("Soccer 2026", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let rawURL = src.appendingPathComponent("IMG_0100.RAF")
+        try Data("RAW".utf8).write(to: rawURL)
+
+        let peopleCatID = UUID()
+        let alex = CustomTag(name: "Alex", categoryID: peopleCatID)
+        let cash = CustomTag(name: "Cash", categoryID: peopleCatID)
+        let photoSet = PhotoSet(baseName: "IMG_0100", mediaFiles: [rawURL], editPath: nil)
+
+        let plan = RoutedPlan(
+            operation: .copyOriginals,
+            baseDestination: dest,
+            rule: [.customText("Game One"), .tagCategory(peopleCatID)],
+            photos: [RoutedPhoto(photoSet: photoSet, metadata: MetadataSnapshot(), tags: [alex, cash])],
+            sortOriginals: false,
+            originalsFlatFolderSuffix: "RAWs",
+            exportDevelopedCompanion: true,
+            exportDevelopedSorted: true,
+            exportDevelopedFlat: false,
+            developedPlaceNextToOriginals: true,
+            developedFormat: "jpg",
+            embedXMPInDeveloped: false
+        )
+
+        let service = DuckDevelopExportService { _, manifestURL in
+            let data = try! Data(contentsOf: manifestURL)
+            let manifest = try! JSONDecoder().decode(DuckDevelopExportService.Manifest.self, from: data)
+            try! Data("JPG".utf8).write(to: URL(fileURLWithPath: manifest.jobs[0].outputPath))
+            return DuckDevelopExportService.RenderResult(exitCode: 0, stderr: "", launchError: nil)
+        }
+
+        let result = await service.export(
+            plan: plan,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            iptc: IPTCMetadata(),
+            categoryNameProvider: { $0 == peopleCatID ? "People" : nil }
+        )
+
+        #expect(result.sortedCount == 1)
+        #expect(result.failedFiles.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One RAWs/IMG_0100.jpg").path))
+        #expect(!FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One/Alex/IMG_0100.jpg").path))
+    }
+
+    @Test("DuckDevelopExportService stops cleanly and marks wasCancelled when task is cancelled")
+    func exportServiceHonorsCancellation() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let src = root.appendingPathComponent("Source", isDirectory: true)
+        let dest = root.appendingPathComponent("Dest", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+
+        let rawURL = src.appendingPathComponent("IMG_0101.jpg")
+        try ImageFixture.writeJPEG(to: rawURL, cameraModel: "X-T5", lensModel: "50mm", iso: 400)
+        let photoSet = PhotoSet(baseName: "IMG_0101", mediaFiles: [rawURL], editPath: nil)
+
+        let plan = RoutedPlan(
+            operation: .copyOriginals,
+            baseDestination: dest,
+            rule: [.customText("Game One")],
+            photos: [RoutedPhoto(photoSet: photoSet, metadata: MetadataSnapshot(), tags: [])],
+            exportDevelopedCompanion: true,
+            exportDevelopedSorted: false,
+            exportDevelopedFlat: true,
+            embedXMPInDeveloped: false
+        )
+
+        let service = DuckDevelopExportService { _, _ in
+            // Should not even be called when task is already cancelled before render
+            Issue.record("Render runner should not execute after cancellation")
+            return DuckDevelopExportService.RenderResult(exitCode: 0, stderr: "", launchError: nil)
+        }
+
+        let task = Task {
+            await service.export(
+                plan: plan,
+                executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+                iptc: IPTCMetadata(),
+                categoryNameProvider: { _ in nil }
+            )
+        }
+        task.cancel()
+        let result = await task.value
+        #expect(result.wasCancelled == true)
+        #expect(result.totalExported == 0)
+    }
 }

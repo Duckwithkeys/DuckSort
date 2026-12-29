@@ -982,6 +982,9 @@ private struct ToolbarExportRuleMenu: View {
         if !pathDesc.isEmpty {
             text += " (\(pathDesc))"
         }
+        if !rule.sortOriginals {
+            text += " (flat originals)"
+        }
         if let dev = developedSummary(for: rule) {
             text += " \(dev) via DuckDevelop"
         }

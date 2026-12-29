@@ -446,7 +446,7 @@ private struct RuleEditorDetail: View {
         var lines = ["Originals: \(rel(effectiveOrig, file: "DSCF0189.RAF"))"]
         if rule.exportDevelopedSorted {
             let sortedFolder = ExportPathRouter.developedDestinationFolder(
-                for: sampleOrig,
+                for: rule.developedPlaceNextToOriginals ? effectiveOrig : sampleOrig,
                 relativeTo: base,
                 suffix: rule.developedFolderSuffix,
                 placeNextToOriginals: rule.developedPlaceNextToOriginals,
