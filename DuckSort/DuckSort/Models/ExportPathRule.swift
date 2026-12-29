@@ -239,6 +239,20 @@ enum ExportPathRouter {
         return []
     }
 
+    /// Combines a folder name and user-entered suffix cleanly. Automatically
+    /// inserts a single space when the suffix begins with a word character
+    /// (e.g. `"Test export"` + `"RAW's"` -> `"Test export RAW's"`), while
+    /// preserving explicit separators like `"_edited"` or `"-edited"` and
+    /// avoiding double spaces if the user typed a leading space.
+    static func appendFolderSuffix(_ base: String, suffix: String) -> String {
+        let trimmed = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return base }
+        if let first = trimmed.first, first.isLetter || first.isNumber {
+            return "\(base) \(trimmed)"
+        }
+        return "\(base)\(trimmed)"
+    }
+
     /// Computes the sorted developed folder for a routed original folder, ALWAYS
     /// staying inside `baseDestination`:
     /// - If `originalFolder` has 2+ levels beneath `baseDestination` (e.g. `Soccer 2026/Game One/Cash`),
@@ -252,12 +266,13 @@ enum ExportPathRouter {
         suffix: String,
         baseSubfolder: String = ""
     ) -> URL {
-        let cleanSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " Edited" : suffix
+        let cleanSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Edited" : suffix
         let root = developedRoot(baseDestination: baseDestination, baseSubfolder: baseSubfolder)
         let relComps = relativeComponents(of: originalFolder, under: baseDestination)
 
         if relComps.count >= 2 {
-            let topFolder = FilenameSanitizer.clean(relComps[0] + cleanSuffix, fallback: relComps[0] + " Edited")
+            let combined = appendFolderSuffix(relComps[0], suffix: cleanSuffix)
+            let topFolder = FilenameSanitizer.clean(combined, fallback: relComps[0] + " Edited")
             var url = root.appendingPathComponent(topFolder, isDirectory: true)
             for seg in relComps.dropFirst() {
                 url = url.appendingPathComponent(seg, isDirectory: true)
@@ -288,12 +303,13 @@ enum ExportPathRouter {
         suffix: String,
         baseSubfolder: String = ""
     ) -> URL {
-        let cleanSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " Edited" : suffix
+        let cleanSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Edited" : suffix
         let root = developedRoot(baseDestination: baseDestination, baseSubfolder: baseSubfolder)
         let relComps = relativeComponents(of: originalFolder, under: baseDestination)
 
         if relComps.count >= 2 {
-            let topFolder = FilenameSanitizer.clean(relComps[0] + cleanSuffix, fallback: relComps[0] + " Edited")
+            let combined = appendFolderSuffix(relComps[0], suffix: cleanSuffix)
+            let topFolder = FilenameSanitizer.clean(combined, fallback: relComps[0] + " Edited")
             return root.appendingPathComponent(topFolder, isDirectory: true)
         } else {
             let folderName = FilenameSanitizer.clean(
@@ -316,7 +332,7 @@ enum ExportPathRouter {
         let trimmedSuffix = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if relComps.count >= 2 {
-            let rawName = trimmedSuffix.isEmpty ? relComps[0] : (relComps[0] + suffix)
+            let rawName = trimmedSuffix.isEmpty ? relComps[0] : appendFolderSuffix(relComps[0], suffix: suffix)
             let topFolder = FilenameSanitizer.clean(rawName, fallback: relComps[0])
             return baseDestination.appendingPathComponent(topFolder, isDirectory: true)
         } else {

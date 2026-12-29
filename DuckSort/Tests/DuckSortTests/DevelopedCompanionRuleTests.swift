@@ -332,4 +332,14 @@ struct DevelopedCompanionRuleTests {
         #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One Edited Sorted/Cash/IMG_0099.jpg").path))
         #expect(FileManager.default.fileExists(atPath: dest.appendingPathComponent("Game One Edited/IMG_0099.jpg").path))
     }
+
+    @Test("Folder suffixes automatically insert a single space without double-spacing or breaking explicit separators")
+    func folderSuffixAutoSpacing() {
+        #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: "RAW's") == "Test export RAW's")
+        #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: " Edited") == "Test export Edited")
+        #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: "Edited Sorted") == "Test export Edited Sorted")
+        #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: "_RAWs") == "Test export_RAWs")
+        #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: "-Edited") == "Test export-Edited")
+        #expect(ExportPathRouter.appendFolderSuffix("Test export", suffix: "   ") == "Test export")
+    }
 }

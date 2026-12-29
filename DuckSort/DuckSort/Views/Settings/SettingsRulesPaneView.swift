@@ -233,7 +233,7 @@ private struct RuleEditorDetail: View {
                             updated.originalsFlatFolderSuffix = val
                             ruleStore.updateRule(updated)
                         }
-                    ), prompt: Text("Optional (e.g. \" RAWs\" or leave blank)"))
+                    ), prompt: Text("Optional (e.g. RAWs or leave blank)"))
                 }
             } header: {
                 Text("Originals & Sidecars")

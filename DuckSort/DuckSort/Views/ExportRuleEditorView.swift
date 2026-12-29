@@ -193,7 +193,7 @@ struct ExportRuleEditorView: View {
                 .font(.caption)
 
                 if !rule.sortOriginals {
-                    TextField("Suffix (e.g.  RAWs)", text: Binding(
+                    TextField("Suffix (e.g. RAWs)", text: Binding(
                         get: { rule.originalsFlatFolderSuffix },
                         set: { val in
                             var updated = rule
