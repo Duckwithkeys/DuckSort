@@ -152,7 +152,7 @@ struct PhotoGridView: View {
                 // (exifLoadProgress, statusMessage, cullingToast, photoMetadata,
                 // inspector state) skip LazyVGrid / ForEach diffing in O(1).
                 let sets = viewModel.filteredPhotoSets
-                let focusedID = (viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
+                let focusedID = (!viewModel.isLargeImageViewerOpen && viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
                     ? sets[viewModel.focusedPhotoIndex].id
                     : nil
                 ScrollView {

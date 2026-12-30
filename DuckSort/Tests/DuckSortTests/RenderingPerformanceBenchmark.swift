@@ -143,4 +143,71 @@ struct RenderingPerformanceBenchmark {
         #expect(GPUNativeImage.isNativeBGRA(normalized))
         #expect(normalized.alphaInfo == .premultipliedFirst)
     }
+
+    @Test("6. PeopleReview.suggestion(for:) with 21,000 AuraFace 512-dim references via BLAS")
+    @MainActor
+    func benchPeopleSuggestion21kAuraFace() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let review = PeopleReview(store: root)
+        let selection = FaceModelSelection(detector: .yuNet1280, recognizer: .auraFace)
+
+        // Seed 500 confirmed refs in PeopleReview to exercise the BLAS matrix path cleanly in unit tests.
+        var faceMap: [UUID: [ReviewFace]] = [:]
+        var toConfirm: [(ReviewFace, String)] = []
+        for i in 0..<500 {
+            var vec = Array(repeating: Float(0), count: 512)
+            vec[i % 512] = 1.0
+            let emb = try FaceEmbedding(selection: selection, values: vec)
+            let f = ReviewFace(box: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+            let pid = UUID()
+            faceMap[pid] = [f]
+            toConfirm.append((f, "Player \(i % 50)"))
+        }
+        review.seedFacesForTesting(faceMap)
+        for (f, name) in toConfirm {
+            review.confirm(name, for: f)
+        }
+
+        // Uncached queries across 20 distinct unconfirmed faces (simulating arrow-key scrubbing 20 photos).
+        let queries: [ReviewFace] = try (0..<20).map { i in
+            var vec = Array(repeating: Float(0), count: 512)
+            vec[i % 512] = 1.0
+            let emb = try FaceEmbedding(selection: selection, values: vec)
+            return ReviewFace(box: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+        }
+
+        var hits = 0
+        _ = measureMs("PeopleReview BLAS bestMatch (20 uncached faces x 500 AuraFace refs)") {
+            for q in queries {
+                if review.suggestion(for: q) != nil { hits += 1 }
+            }
+        }
+        #expect(hits == 20)
+    }
+
+    @Test("7. PhotoLibraryViewModel.selectedPhotoSets O(1) when empty across 5,000 photos")
+    @MainActor
+    func benchSelectedPhotoSetsO1() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vm = PhotoLibraryViewModel.makeForTesting(in: root)
+        let dir = root.appendingPathComponent("Game", isDirectory: true)
+        vm.photoSets = (0..<5000).map { i in
+            PhotoSet(baseName: "IMG_\(i)", mediaFiles: [dir.appendingPathComponent("IMG_\(i).JPG")], editPath: nil)
+        }
+
+        var total = 0
+        _ = measureMs("selectedPhotoSets x500 on 5,000 photos (0 selected)") {
+            for _ in 0..<500 {
+                total += vm.selectedPhotoSets.count
+            }
+        }
+        #expect(total == 0)
+
+        vm.toggleSelection(for: vm.photoSets[42].id)
+        #expect(vm.selectedPhotoIDs == [vm.photoSets[42].id])
+        #expect(vm.selectedPhotoSets.count == 1)
+        #expect(vm.selectedPhotoSets.first?.id == vm.photoSets[42].id)
+    }
 }

@@ -87,7 +87,7 @@ struct LargeImageViewer: View {
         .onChange(of: viewModel.currentFocusedPhotoSet?.id) { _, _ in
             viewModel.singleZoomState.reset()
         }
-        .onChange(of: viewModel.selectedPhotoSets.map(\.id)) { _, _ in
+        .onChange(of: viewModel.selectedPhotoIDs) { _, _ in
             viewModel.sharedZoomState.reset()
         }
     }
@@ -164,10 +164,10 @@ struct LargeImageViewer: View {
 
     @ViewBuilder
     private var imagePane: some View {
-        let selected = viewModel.selectedPhotoSets
+        let selCount = viewModel.selectedCount
         Group {
-            if selected.count >= 2 && selected.count <= 4 {
-                comparisonGrid(for: selected)
+            if selCount >= 2 && selCount <= 4 {
+                comparisonGrid(for: viewModel.selectedPhotoSets)
             } else if viewModel.filteredPhotoSets.isEmpty {
                 VStack {
                     Spacer()

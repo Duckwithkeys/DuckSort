@@ -444,6 +444,23 @@ final class PeopleReview: ObservableObject {
     private(set) var confirmationRevision: UInt64 = 0
     private var suggestionCacheRevision: UInt64 = 0
     private var suggestionCache: (revision: UInt64, entries: [UUID: (name: String, score: Float)?]) = (0, [:])
+    private struct BestMatchBucketKey: Hashable {
+        let selection: FaceModelSelection
+        let dim: Int
+    }
+    private struct BestMatchBucket {
+        let count: Int
+        let dim: Int
+        let matrix: [Float]
+        let names: [String]
+        let isMember: [Bool]
+    }
+    private struct BestMatchMatrixCache {
+        let revision: UInt64
+        let buckets: [BestMatchBucketKey: BestMatchBucket]
+    }
+    private var bestMatchMatrixCache: BestMatchMatrixCache?
+    private var bestMatchScratchScores: [Float] = []
     private var cachedConfirmedPersonNames: [String]?
     @Published var photoFilter: PeoplePhotoFilter = .allWithFaces
     var person: String? {
@@ -1239,20 +1256,73 @@ final class PeopleReview: ObservableObject {
         return computed
     }
 
-    private func bestMatch(for face: ReviewFace) -> (name: String, score: Float)? {
+    private func bestMatchBuckets() -> [BestMatchBucketKey: BestMatchBucket] {
+        if let cache = bestMatchMatrixCache, cache.revision == suggestionCacheRevision {
+            return cache.buckets
+        }
         let activeMembers: Set<UUID> = (scope == .global || activeGroups.isEmpty)
             ? []
             : Set(activeGroups.flatMap { roster.members[$0] ?? [] })
-        var member: (name: String, score: Float)?
-        var outsider: (name: String, score: Float)?
+        var raw: [BestMatchBucketKey: (matrix: [Float], names: [String], isMember: [Bool], count: Int)] = [:]
         for (id, reference) in references {
             let included = scope != .global && activeMembers.contains(id)
             if scope == .groupOnly && !included { continue }
-            guard let score = try? reference.embedding.similarity(to: face.embedding), score > 0 else { continue }
-            if included {
-                if score > (member?.score ?? 0) { member = (reference.name, score) }
+            let dim = reference.embedding.values.count
+            guard dim > 0 else { continue }
+            let key = BestMatchBucketKey(selection: reference.embedding.selection, dim: dim)
+            var entry = raw[key] ?? (matrix: [], names: [], isMember: [], count: 0)
+            entry.matrix.append(contentsOf: reference.embedding.values)
+            entry.names.append(reference.name)
+            entry.isMember.append(included)
+            entry.count += 1
+            raw[key] = entry
+        }
+        let buckets = raw.mapValues { v in
+            BestMatchBucket(count: v.count, dim: v.count > 0 ? v.matrix.count / v.count : 0, matrix: v.matrix, names: v.names, isMember: v.isMember)
+        }
+        bestMatchMatrixCache = BestMatchMatrixCache(revision: suggestionCacheRevision, buckets: buckets)
+        return buckets
+    }
+
+    private func bestMatch(for face: ReviewFace) -> (name: String, score: Float)? {
+        let dim = face.embedding.values.count
+        guard dim > 0 else { return nil }
+        let key = BestMatchBucketKey(selection: face.embedding.selection, dim: dim)
+        guard let bucket = bestMatchBuckets()[key], bucket.count > 0 else { return nil }
+
+        if bestMatchScratchScores.count < bucket.count {
+            bestMatchScratchScores = [Float](repeating: 0, count: max(bucket.count, 64))
+        }
+        face.embedding.values.withUnsafeBufferPointer { xBuf in
+            bucket.matrix.withUnsafeBufferPointer { mBuf in
+                bestMatchScratchScores.withUnsafeMutableBufferPointer { sBuf in
+                    cblas_sgemv(
+                        CblasRowMajor,
+                        CblasNoTrans,
+                        Int32(bucket.count),
+                        Int32(bucket.dim),
+                        1.0,
+                        mBuf.baseAddress,
+                        Int32(bucket.dim),
+                        xBuf.baseAddress,
+                        1,
+                        0.0,
+                        sBuf.baseAddress,
+                        1
+                    )
+                }
+            }
+        }
+
+        var member: (name: String, score: Float)?
+        var outsider: (name: String, score: Float)?
+        for r in 0..<bucket.count {
+            let score = bestMatchScratchScores[r]
+            guard score > 0 else { continue }
+            if bucket.isMember[r] {
+                if score > (member?.score ?? 0) { member = (bucket.names[r], score) }
             } else if score > (outsider?.score ?? 0) {
-                outsider = (reference.name, score)
+                outsider = (bucket.names[r], score)
             }
         }
         guard let member else { return outsider }

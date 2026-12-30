@@ -47,11 +47,10 @@ struct ThumbnailView: View {
         Color.clear
             .overlay {
                 if let image = displayedImage {
-                    CALayerThumbnailView(
-                        image: image,
-                        cornerRadius: cornerRadius,
-                        contentMode: contentMode
-                    )
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                 } else {
                     ZStack {
                         RoundedRectangle(cornerRadius: cornerRadius)

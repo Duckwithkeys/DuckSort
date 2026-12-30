@@ -1,3 +1,4 @@
+import Accelerate
 import CoreML
 import ImageIO
 import Vision
@@ -62,7 +63,7 @@ struct FaceEmbedding: Codable, Sendable {
         guard selection == other.selection, values.count == other.values.count else {
             throw FaceModelError.incompatible
         }
-        return zip(values, other.values).reduce(0) { $0 + $1.0 * $1.1 }
+        return vDSP.dot(values, other.values)
     }
 }
 
