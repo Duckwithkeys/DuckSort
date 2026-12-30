@@ -455,11 +455,13 @@ actor DuckDevelopExportService {
                 result.failedFiles.append(contentsOf: outcome.failedFiles)
                 result.warnings.append(contentsOf: outcome.warnings)
                 if outcome.wasCancelled || Task.isCancelled {
-                    result.wasCancelled = true
-                    group.cancelAll()
-                    break
+                    if !result.wasCancelled {
+                        result.wasCancelled = true
+                        group.cancelAll()
+                    }
+                    continue
                 }
-                if nextIdx < resolvedJobs.count {
+                if !result.wasCancelled && nextIdx < resolvedJobs.count {
                     enqueue(resolvedJobs[nextIdx], slot: outcome.slot)
                     nextIdx += 1
                 }
