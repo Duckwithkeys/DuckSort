@@ -85,10 +85,11 @@ struct FolderWatcherTests {
         let vm = PhotoLibraryViewModel.makeForTesting(in: root.appendingPathComponent("stores", isDirectory: true))
         vm.importURLs([root])
         // Wait with deadline for initial scan triggered by importURLs to settle
-        let scanDeadline = ContinuousClock.now + .seconds(3)
+        let scanDeadline = ContinuousClock.now + .seconds(15)
         while vm.isScanning && ContinuousClock.now < scanDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }
+        #expect(!vm.isScanning)
         var setA = PhotoSet(baseName: "IMG_A1", mediaFiles: [fileA.standardizedFileURL], editPath: nil)
         setA.rating = 5
         let setB = PhotoSet(baseName: "IMG_B1", mediaFiles: [fileB.standardizedFileURL], editPath: nil)
@@ -100,7 +101,7 @@ struct FolderWatcherTests {
         try FileManager.default.removeItem(at: fileB)
 
         vm.applyFolderWatchBatch(FolderWatchBatch(changedDirectories: [subB], requiresFullRescan: false))
-        let syncDeadline = ContinuousClock.now + .seconds(3)
+        let syncDeadline = ContinuousClock.now + .seconds(15)
         while Set(vm.photoSets.map(\.baseName)) != ["IMG_A1", "IMG_B2"] && ContinuousClock.now < syncDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }

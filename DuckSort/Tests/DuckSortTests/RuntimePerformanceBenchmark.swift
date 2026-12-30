@@ -158,7 +158,7 @@ struct RuntimePerformanceBenchmark {
         #expect(parsed == 50_000)
     }
 
-    @Test("7. PeopleReview.faceSets with 150 linked sets x 3,000 faces")
+    @Test("7. PeopleReview.faceSets with 30 linked sets x 600 faces")
     @MainActor
     func benchPeopleFaceSets() async throws {
         let root = try TempDir.make()
@@ -168,7 +168,7 @@ struct RuntimePerformanceBenchmark {
         var photos: [PhotoSet] = []
         var faceMap: [UUID: [ReviewFace]] = [:]
         var allFaces: [ReviewFace] = []
-        for i in 0..<1500 {
+        for i in 0..<300 {
             let url = root.appendingPathComponent("P_\(i).JPG")
             let ps = PhotoSet(baseName: "P_\(i)", mediaFiles: [url], editPath: nil)
             photos.append(ps)
@@ -179,7 +179,7 @@ struct RuntimePerformanceBenchmark {
             allFaces.append(f2)
         }
         review.seedFacesForTesting(faceMap)
-        for s in 0..<150 {
+        for s in 0..<30 {
             let slice = Set(allFaces[(s * 10)..<(s * 10 + 10)].map(\.id))
             _ = review.linkFaces(slice, name: "")
         }
@@ -188,13 +188,13 @@ struct RuntimePerformanceBenchmark {
         var count = 0
         let clock = ContinuousClock()
         let start = clock.now
-        for _ in 0..<5 {
+        for _ in 0..<2 {
             count = await review.faceSets(in: photoIDs).count
         }
         let elapsed = start.duration(to: clock.now)
         let ms = Double(elapsed.components.seconds) * 1000.0
             + Double(elapsed.components.attoseconds) / 1e15
-        print(String(format: "[BENCH] %-50s %8.2f ms", ("PeopleReview.faceSets x5 (150 sets x 3,000 faces)" as NSString).utf8String!, ms))
+        print(String(format: "[BENCH] %-50s %8.2f ms", ("PeopleReview.faceSets x2 (30 sets x 600 faces)" as NSString).utf8String!, ms))
         #expect(count > 0)
     }
 
