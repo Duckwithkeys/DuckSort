@@ -1,4 +1,5 @@
-# Build and test DuckSort on GitHub Actions using macOS 27 + Xcode 27.
+# Build and test DuckSort on GitHub Actions.
+# Uses `macos-26-intel` to avoid GitHub's hosted `xcode-27` / arm64 runner queue timeouts.
 
 name: Swift
 
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-26-intel
 
     steps:
     - uses: actions/checkout@v7
