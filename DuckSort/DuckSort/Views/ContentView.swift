@@ -166,6 +166,33 @@ struct ContentView: View {
                     .id(formatKey)
                 }
             }
+
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+
+            ToolbarItem(placement: .primaryAction) {
+                let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+                Button {
+                    viewModel.openSelectedInDuckDevelop()
+                } label: {
+                    Label("Open in DuckDevelop", systemImage: "camera.aperture")
+                }
+                .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        viewModel.isInspectorOpen.toggle()
+                    }
+                } label: {
+                    Label(
+                        viewModel.isInspectorOpen ? "Hide Inspector" : "Show Inspector",
+                        systemImage: "sidebar.right"
+                    )
+                    .foregroundStyle(viewModel.isInspectorOpen ? Theme.Color.accent : Theme.Color.textPrimary)
+                }
+                .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
+            }
         } else {
             ToolbarItem(placement: .navigation) {
                 Button {

@@ -226,7 +226,6 @@ struct LargeImagePane: View {
         }) {
             ZStack {
                 Color.clear
-                    .ignoresSafeArea()
 
                 let source = (imageLoader.loadError == nil) ? activeURL.flatMap { ThumbnailSource.peek(for: $0) } : nil
                 let loadedMatches = (imageLoader.loadedURL == activeURL && imageLoader.loadedRawDemosaic == forceRawDemosaic)

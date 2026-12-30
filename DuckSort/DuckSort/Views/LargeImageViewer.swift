@@ -12,32 +12,11 @@ import AppKit
 struct LargeImageViewer: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
     var isOverlayActive: Bool = false
-    @State private var isDevelopHovered = false
-    @State private var isInspectorHovered = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                // Clean 52pt titlebar band strictly inside the main viewer column:
-                // stays flush to the left of the inspector divider when open, and
-                // glides all the way to the right window edge when closed.
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    viewerActionButtons
-                        .padding(.trailing, Theme.Space.s12)
-                }
-                .frame(height: 52)
-                .frame(maxWidth: .infinity)
-                .background(Theme.Color.sidebarBackground)
-                .overlay(
-                    Rectangle()
-                        .fill(Theme.Color.separator)
-                        .frame(height: 1),
-                    alignment: .bottom
-                )
-
                 imagePane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.horizontal, Theme.Space.s12)
@@ -81,9 +60,14 @@ struct LargeImageViewer: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.Color.separator)
+                .frame(height: 1)
+        }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.isInspectorOpen)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea()
+        .background(Theme.Color.background.ignoresSafeArea())
         .onChange(of: viewModel.currentFocusedPhotoSet?.id) { _, _ in
             viewModel.singleZoomState.reset()
         }
@@ -93,64 +77,6 @@ struct LargeImageViewer: View {
     }
 
     // MARK: - Component Views
-
-    private var viewerActionButtons: some View {
-        let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
-
-        return HStack(spacing: 4) {
-            Button {
-                viewModel.openSelectedInDuckDevelop()
-            } label: {
-                Image(systemName: "camera.aperture")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(isDevelopHovered ? Theme.Color.accent : Theme.Color.textPrimary)
-                    .frame(width: 32, height: 26)
-                    .background(
-                        Capsule()
-                            .fill(isDevelopHovered ? Theme.Color.rowHoverFill : Color.clear)
-                    )
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(ViewerToolbarPressStyle())
-            .onHover { isDevelopHovered = $0 }
-            .accessibilityLabel("Open in DuckDevelop")
-            .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
-
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    viewModel.isInspectorOpen.toggle()
-                }
-            } label: {
-                Image(systemName: "sidebar.right")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(
-                        viewModel.isInspectorOpen
-                            ? Theme.Color.accent
-                            : Theme.Color.textPrimary
-                    )
-                    .frame(width: 32, height: 26)
-                    .background(
-                        Capsule()
-                            .fill(isInspectorHovered ? Theme.Color.rowHoverFill : Color.clear)
-                    )
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(ViewerToolbarPressStyle())
-            .onHover { isInspectorHovered = $0 }
-            .accessibilityLabel(viewModel.isInspectorOpen ? "Hide Inspector" : "Show Inspector")
-            .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 3)
-        .ifTrue(reduceTransparency) { view in
-            view
-                .background(Theme.Color.toolbarBackground, in: Capsule())
-                .overlay(Capsule().stroke(Theme.Color.separator, lineWidth: 1))
-        }
-        .ifTrue(!reduceTransparency) { view in
-            view.glassEffect(.regular.interactive(), in: Capsule())
-        }
-    }
 
     private func sensorPixelSize(for photo: PhotoSet) -> CGSize? {
         guard let meta = viewModel.photoMetadata[photo.id],
@@ -280,18 +206,6 @@ struct LargeImageViewer: View {
         default:
             EmptyView()
         }
-    }
-}
-
-private struct ViewerToolbarPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                Capsule()
-                    .fill(configuration.isPressed ? Color.white.opacity(0.32) : Color.clear)
-            )
-            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
