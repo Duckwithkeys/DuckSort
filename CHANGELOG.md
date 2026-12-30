@@ -432,6 +432,29 @@ Major runtime, People, Grid, and Large Image Viewer performance overhaul — del
 
 ---
 
+## [v2.4.1] — 2026-12-29
+
+Instant arrow-key filmstrip scrubbing on 5,000+ photo shoots, elimination of main-thread beach balls when tagging with large face libraries, and full-screen Large Image Viewer layout polish.
+
+### ⚡ Instant Filmstrip & Large Viewer Scrubbing
+
+- **Instant Preview + ~0.75 s Full-Res Upgrade:** Holding arrow keys in the Large Image Viewer now paints every photo immediately via a dedicated `.userInteractive` preview pipeline and 250-photo RAM preview cache (with rolling directional lookahead), then snaps smoothly to crisp 4096 px full resolution once you pause on a photo for ~0.75 s.
+- **Persistent GPU `CALayer` Canvas:** Keeps the viewer's `ZoomEventHostView` permanently mounted so stepping through uncached photos swaps only `imageLayer.contents` in 1 ns without recreating views or event monitors.
+- **O(1) Recycled `CALayer` Filmstrip:** Replaced SwiftUI's 5,000-item `LazyHStack` filmstrip with a fixed-stride recycled AppKit `CALayer` strip (at most ~30 live cells for any library size) that pauses Stage-2 Retina upgrades and disk writes while arrow-key scrubbing.
+
+### 🧠 People & Tagging Responsiveness
+
+- **No More Tag + Arrow Beach Ball:** Replaced the O(N²) Copy-on-Write matrix builder and scalar loop in `PeopleReview.bestMatch` and `FaceClusters.suggest` with a zero-CoW `BucketBuilder` + Apple Silicon `cblas_sgemv` (and `vDSP.dot` in `FaceEmbedding.similarity`), keeping face suggestions instantaneous even with 21,000+ AuraFace embeddings.
+- **Instant Tag + Next Photo:** Cached `selectedPhotoIDs` for O(1) `selectedPhotoSets`, froze the hidden 5,000-photo Grid while the Large Viewer is open, deferred `updateGlobalCounts()` during rapid viewer tagging, and allowed read-only arrow-key navigation while the previous photo's People XMP write finishes in the background.
+
+### 🖥️ Grid & Full-Screen Polish
+
+- **Full-Screen Viewer Toolbar & Inspector:** Keeps the `[DuckDevelop | Inspector]` pill flush left of the Inspector divider in windowed mode (never overlapping Quick Actions stars/flags), and uses macOS's native toolbar above the safe area with a clipped Inspector `ScrollView` in full screen so nothing gets cut off.
+- **Clean Grid Cell Clipping:** Moved `ThumbnailView` corner clipping outside `.overlay` so aspect-filled thumbnails always stay cleanly inside their rounded cells.
+- **Verified Test Suite:** All **299 tests across 44 suites** passing.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
