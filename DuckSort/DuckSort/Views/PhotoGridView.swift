@@ -152,17 +152,18 @@ struct PhotoGridView: View {
                 // (exifLoadProgress, statusMessage, cullingToast, photoMetadata,
                 // inspector state) skip LazyVGrid / ForEach diffing in O(1).
                 let sets = viewModel.filteredPhotoSets
-                let focusedID = (!viewModel.isLargeImageViewerOpen && viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
+                let viewerOpen = viewModel.isLargeImageViewerOpen
+                let focusedID = (!viewerOpen && viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
                     ? sets[viewModel.focusedPhotoIndex].id
                     : nil
                 ScrollView {
                     EquatableView(content: PhotoGridContent(
                         sets: sets,
-                        setsRevision: viewModel.filteredSetsRevision,
+                        setsRevision: viewerOpen ? 0 : viewModel.filteredSetsRevision,
                         focusedID: focusedID,
                         itemWidth: itemWidth,
                         isScanning: viewModel.isScanning,
-                        tagRevision: viewModel.tagRevision,
+                        tagRevision: viewerOpen ? 0 : viewModel.tagRevision,
                         gridSpacing: Self.gridSpacing,
                         horizontalPadding: Self.horizontalPadding,
                         topPadding: Self.topPadding,

@@ -152,10 +152,10 @@ struct RenderingPerformanceBenchmark {
         let review = PeopleReview(store: root)
         let selection = FaceModelSelection(detector: .yuNet1280, recognizer: .auraFace)
 
-        // Seed 500 confirmed refs in PeopleReview to exercise the BLAS matrix path cleanly in unit tests.
+        // Seed 2,000 confirmed 512-dim AuraFace refs to catch any O(N^2) CoW matrix build regression.
         var faceMap: [UUID: [ReviewFace]] = [:]
         var toConfirm: [(ReviewFace, String)] = []
-        for i in 0..<500 {
+        for i in 0..<2000 {
             var vec = Array(repeating: Float(0), count: 512)
             vec[i % 512] = 1.0
             let emb = try FaceEmbedding(selection: selection, values: vec)
@@ -178,12 +178,13 @@ struct RenderingPerformanceBenchmark {
         }
 
         var hits = 0
-        _ = measureMs("PeopleReview BLAS bestMatch (20 uncached faces x 500 AuraFace refs)") {
+        let ms = measureMs("PeopleReview BLAS bestMatch (20 uncached faces x 2,000 AuraFace refs)") {
             for q in queries {
                 if review.suggestion(for: q) != nil { hits += 1 }
             }
         }
         #expect(hits == 20)
+        #expect(ms < 1000.0)
     }
 
     @Test("7. PhotoLibraryViewModel.selectedPhotoSets O(1) when empty across 5,000 photos")

@@ -537,6 +537,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     private var transferUndoJournal = TransferUndoJournal(maxDepth: 5)
     private let transferUndoService = TransferUndoService()
     private var pendingTagStoreRefresh = false
+    private var deferredGlobalCountsTask: Task<Void, Never>?
+    private var needsDeferredGlobalCounts = false
 
     @Published var cachedSubfolders: [URL: [URL]] = [:]
     @Published var cachedSubfolderCounts: [URL: Int] = [:]
@@ -709,9 +711,15 @@ final class PhotoLibraryViewModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.pendingTagStoreRefresh = false
-                    self.updateGlobalCounts()
-                    if !self.selectedTagFilters.isEmpty {
-                        self.updateDerivedState()
+                    if self.isLargeImageViewerOpen && self.selectedTagFilters.isEmpty {
+                        // Sidebar tag counts are hidden while the Large Viewer is open;
+                        // defer the O(N) global count scan until tagging pauses or the viewer closes.
+                        self.scheduleDeferredGlobalCounts()
+                    } else {
+                        self.updateGlobalCounts()
+                        if !self.selectedTagFilters.isEmpty {
+                            self.updateDerivedState()
+                        }
                     }
                     self.tagRevision &+= 1
                     self.objectWillChange.send()
@@ -2726,7 +2734,26 @@ final class PhotoLibraryViewModel: ObservableObject {
     
     func closeLargeImageViewer() {
         isLargeImageViewerOpen = false
+        flushDeferredGlobalCountsIfNeeded()
         statusMessage = "Exited viewer mode."
+    }
+
+    private func scheduleDeferredGlobalCounts() {
+        needsDeferredGlobalCounts = true
+        deferredGlobalCountsTask?.cancel()
+        deferredGlobalCountsTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            self.flushDeferredGlobalCountsIfNeeded()
+        }
+    }
+
+    private func flushDeferredGlobalCountsIfNeeded() {
+        deferredGlobalCountsTask?.cancel()
+        deferredGlobalCountsTask = nil
+        guard needsDeferredGlobalCounts else { return }
+        needsDeferredGlobalCounts = false
+        updateGlobalCounts()
     }
     
     private var lastNavDirection: Int = 1

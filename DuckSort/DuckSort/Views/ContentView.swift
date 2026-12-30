@@ -39,7 +39,7 @@ struct ContentView: View {
     var body: some View {
         ErrorBoundaryView(errorMessage: nil) {
             MainLayout(viewModel: viewModel)
-                .disabled(viewModel.isApplyingPeople)
+                .disabled(viewModel.isApplyingPeople && !viewModel.isLargeImageViewerOpen)
         }
         .tint(preferences.customAccent.color)
         .background(WindowConfigurator(
@@ -482,7 +482,24 @@ struct PhotoKeyboardShortcuts {
     func handle(_ event: NSEvent, firstResponder: NSResponder?,
                 toggleShortcut: String? = nil, editorShortcut: String? = nil,
                 duckDevelopShortcut: String? = nil) -> Bool {
-        guard !viewModel.isApplyingPeople else { return false }
+        if viewModel.isApplyingPeople {
+            // Allow read-only arrow navigation in Viewer mode while the previous
+            // photo's People XMP write finishes in the background so rapid tag +
+            // arrow-key culling never stalls or drops keypresses.
+            if viewModel.isLargeImageViewerOpen && !isEditingText(firstResponder) {
+                switch event.keyCode {
+                case 123, 126:
+                    viewModel.navigateFocusedPhoto(delta: -1)
+                    return true
+                case 124, 125:
+                    viewModel.navigateFocusedPhoto(delta: 1)
+                    return true
+                default:
+                    break
+                }
+            }
+            return false
+        }
         guard !isEditingText(firstResponder) else { return false }
 
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
