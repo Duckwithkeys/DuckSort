@@ -13,85 +13,92 @@ struct LargeImageViewer: View {
     @ObservedObject var viewModel: PhotoLibraryViewModel
     var isOverlayActive: Bool = false
     var isFullScreen: Bool = false
-    @State private var isCloseHovered = false
     @State private var isDevelopHovered = false
     @State private var isInspectorHovered = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                // Clean 52pt titlebar band strictly inside the main viewer column:
-                // stays flush to the left of the inspector divider when open, and
-                // glides all the way to the right window edge when closed.
-                // In full screen the window toolbar is hidden and the left navigation
-                // controls render here so windowed and full screen look identical.
-                HStack(spacing: Theme.Space.s10) {
-                    if isFullScreen {
-                        fullScreenLeadingControls
-                            .padding(.leading, Theme.Space.s12)
-                    }
-                    Spacer(minLength: 0)
-                    viewerActionButtons
-                        .padding(.trailing, Theme.Space.s12)
-                }
-                .frame(height: 52)
-                .frame(maxWidth: .infinity)
-                .background(Theme.Color.sidebarBackground)
-                .overlay(
-                    Rectangle()
-                        .fill(Theme.Color.separator)
-                        .frame(height: 1),
-                    alignment: .bottom
-                )
-
-                imagePane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, Theme.Space.s12)
-                    .padding(.bottom, Theme.Space.s12)
-                    .padding(.top, Theme.Space.s12)
-                    .contentShape(Rectangle())
-                    .overlay(alignment: .bottom) {
-                        if let toast = viewModel.cullingToast {
-                            HStack(spacing: Theme.Space.s6) {
-                                Image(systemName: toast.icon)
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(
-                                        toast.isWarning ? Theme.Color.warning
-                                            : (toast.isPositive ? Theme.Color.success : Theme.Color.textPrimary)
-                                    )
-                                Text(toast.text)
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(Theme.Color.textPrimary)
-                            }
-                            .padding(.horizontal, Theme.Space.s14)
-                            .padding(.vertical, Theme.Space.s8)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(
-                                Capsule().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
-                            )
-                            .shadow(color: Theme.Color.overlayScrim, radius: 10, y: 4)
-                            .padding(.bottom, Theme.Space.s20)
-                            .allowsHitTesting(false)
-                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                        }
-                    }
-                    .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.85), value: viewModel.cullingToast?.id)
-
-                FilmstripView(viewModel: viewModel)
+        VStack(spacing: 0) {
+            if isFullScreen {
+                // Non-overlay separator sits at the top of the safe area below macOS's
+                // full-screen toolbar so the Inspector ScrollView cannot bleed upward
+                // behind the toolbar and clip Quick Actions / star ratings.
+                Rectangle()
+                    .fill(Theme.Color.separator)
+                    .frame(height: 1)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.Color.background)
 
-            if viewModel.isInspectorOpen {
-                LargeImageViewerSidebar(viewModel: viewModel)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if !isFullScreen {
+                        // Clean 52pt titlebar band strictly inside the main viewer column:
+                        // stays flush to the left of the inspector divider when open, and
+                        // glides all the way to the right window edge when closed.
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            viewerActionButtons
+                                .padding(.trailing, Theme.Space.s12)
+                        }
+                        .frame(height: 52)
+                        .frame(maxWidth: .infinity)
+                        .background(Theme.Color.sidebarBackground)
+                        .overlay(
+                            Rectangle()
+                                .fill(Theme.Color.separator)
+                                .frame(height: 1),
+                            alignment: .bottom
+                        )
+                    }
+
+                    imagePane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, Theme.Space.s12)
+                        .padding(.bottom, Theme.Space.s12)
+                        .padding(.top, Theme.Space.s12)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .bottom) {
+                            if let toast = viewModel.cullingToast {
+                                HStack(spacing: Theme.Space.s6) {
+                                    Image(systemName: toast.icon)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(
+                                            toast.isWarning ? Theme.Color.warning
+                                                : (toast.isPositive ? Theme.Color.success : Theme.Color.textPrimary)
+                                        )
+                                    Text(toast.text)
+                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(Theme.Color.textPrimary)
+                                }
+                                .padding(.horizontal, Theme.Space.s14)
+                                .padding(.vertical, Theme.Space.s8)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay(
+                                    Capsule().stroke(.white.opacity(0.22), lineWidth: Theme.Stroke.hairline)
+                                )
+                                .shadow(color: Theme.Color.overlayScrim, radius: 10, y: 4)
+                                .padding(.bottom, Theme.Space.s20)
+                                .allowsHitTesting(false)
+                                .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                            }
+                        }
+                        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.85), value: viewModel.cullingToast?.id)
+
+                    FilmstripView(viewModel: viewModel)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.Color.background)
+
+                if viewModel.isInspectorOpen {
+                    LargeImageViewerSidebar(viewModel: viewModel)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.isInspectorOpen)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea()
+        .background(Theme.Color.background.ignoresSafeArea())
+        .ignoresSafeArea(edges: isFullScreen ? .bottom : .all)
         .onChange(of: viewModel.currentFocusedPhotoSet?.id) { _, _ in
             viewModel.singleZoomState.reset()
         }
@@ -101,74 +108,6 @@ struct LargeImageViewer: View {
     }
 
     // MARK: - Component Views
-
-    @ViewBuilder
-    private var fullScreenLeadingControls: some View {
-        HStack(spacing: Theme.Space.s8) {
-            Button {
-                viewModel.closeLargeImageViewer()
-            } label: {
-                Image(systemName: "rectangle.grid.3x3")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isCloseHovered ? Theme.Color.accent : Theme.Color.textPrimary)
-                    .frame(width: 30, height: 26)
-                    .background(
-                        Capsule()
-                            .fill(isCloseHovered ? Theme.Color.rowHoverFill : Color.clear)
-                    )
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(ViewerToolbarPressStyle())
-            .onHover { isCloseHovered = $0 }
-            .accessibilityLabel("Close Viewer")
-            .help("Close viewer (Esc)")
-            .padding(.horizontal, 3)
-            .padding(.vertical, 3)
-            .ifTrue(reduceTransparency) { view in
-                view
-                    .background(Theme.Color.toolbarBackground, in: Capsule())
-                    .overlay(Capsule().stroke(Theme.Color.separator, lineWidth: 1))
-            }
-            .ifTrue(!reduceTransparency) { view in
-                view.glassEffect(.regular.interactive(), in: Capsule())
-            }
-
-            if let photo = viewModel.currentFocusedPhotoSet {
-                let mediaOptions = viewModel.viewerMediaOptions(for: photo)
-
-                Text(photo.baseName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.Color.textPrimary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.leading, 4)
-                    .padding(.trailing, 8)
-
-                let formatKey = mediaOptions.map(\.label).joined(separator: "-")
-                Group {
-                    if mediaOptions.count > 1 {
-                        Picker("Source Format", selection: $viewModel.viewerPreferredFormat) {
-                            ForEach(mediaOptions, id: \.label) { opt in
-                                Text(opt.label).tag(opt.isRaw ? "RAW" : "COMPANION")
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .fixedSize()
-                        .help("Switch between RAW and companion preview")
-                    } else if let only = mediaOptions.first {
-                        Text(only.label)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(only.isRaw ? Color.blue : Color.green)
-                            .fixedSize()
-                            .padding(.leading, 4)
-                            .padding(.trailing, 6)
-                    }
-                }
-                .id(formatKey)
-            }
-        }
-    }
 
     private var viewerActionButtons: some View {
         let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()

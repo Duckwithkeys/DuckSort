@@ -465,6 +465,7 @@ struct LargeImageViewerSidebar: View {
                 }
                 .padding(Theme.Space.s14)
             }
+            .clipped()
         }
         .frame(width: 290)
         .background(.regularMaterial)
