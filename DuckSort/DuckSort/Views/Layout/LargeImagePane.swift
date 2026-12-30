@@ -91,7 +91,8 @@ final class SynchronizedZoomState: ObservableObject {
         anchorInCanvas: CGPoint,
         canvasSize: CGSize,
         fittedSize: CGSize,
-        allowRubberBandBelowFit: Bool = false
+        allowRubberBandBelowFit: Bool = false,
+        animated: Bool = false
     ) {
         let newScale: CGFloat
         if rawTargetScale < Self.minZoom {
@@ -123,7 +124,7 @@ final class SynchronizedZoomState: ObservableObject {
         currentAmount = 0
         panOffset = finalPan
         accumulatedPan = finalPan
-        notifyTransformChanged(animated: false)
+        notifyTransformChanged(animated: animated)
     }
 
     @MainActor
@@ -187,9 +188,9 @@ final class SynchronizedZoomState: ObservableObject {
                 anchorInCanvas: anchorInCanvas,
                 canvasSize: canvasSize,
                 fittedSize: fittedSize,
-                allowRubberBandBelowFit: false
+                allowRubberBandBelowFit: false,
+                animated: true
             )
-            notifyTransformChanged(animated: true)
         }
     }
 }
@@ -420,14 +421,13 @@ private final class ZoomEventHostView: NSView {
         pixelSize: CGSize?,
         isInteractive: Bool
     ) {
-        if self.zoomState !== zoomState {
+        if self.zoomState !== zoomState || transformObserverID == nil {
             if let oldID = transformObserverID, let oldState = self.zoomState {
                 oldState.removeTransformObserver(oldID)
+                transformObserverID = nil
             }
             self.zoomState = zoomState
-            self.transformObserverID = zoomState.addTransformObserver { [weak self] scale, pan, animated in
-                self?.applyTransform(scale: scale, pan: pan, animated: animated)
-            }
+            registerZoomObserverIfNeeded()
         }
         self.canvasSize = canvasSize
         self.fittedSize = fittedSize
@@ -457,9 +457,17 @@ private final class ZoomEventHostView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
+            registerZoomObserverIfNeeded()
             installMonitorIfNeeded()
         } else {
             teardownMonitor()
+        }
+    }
+
+    private func registerZoomObserverIfNeeded() {
+        guard transformObserverID == nil, let zoomState else { return }
+        transformObserverID = zoomState.addTransformObserver { [weak self] scale, pan, animated in
+            self?.applyTransform(scale: scale, pan: pan, animated: animated)
         }
     }
 
@@ -1062,9 +1070,7 @@ final class LargeImageLoader: ObservableObject {
                     continuation.resume(returning: nil)
                     return
                 }
-                let oriented = FileExtension.heifLikeExtensions.contains(ext)
-                    ? Self.ensureOrientedIfNeeded(from: imageSource, thumbnail: result)
-                    : result
+                let oriented = Self.ensureOrientedIfNeeded(from: imageSource, thumbnail: result)
                 continuation.resume(returning: oriented)
             }
         }

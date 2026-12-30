@@ -45,6 +45,7 @@ struct RenderingPerformanceBenchmark {
             }
         }
         print("[RENDER] SynchronizedZoomState objectWillChange fires (600 frames): \(swiftUIInvalidations)")
+        #expect(swiftUIInvalidations <= 10)
         #expect(zoomState.zoomScale >= 1.0)
     }
 
@@ -95,5 +96,51 @@ struct RenderingPerformanceBenchmark {
         #expect(normalized.height == rawCG.height)
         // Idempotent: already-native BGRA returns the exact same instance in O(1)
         #expect(GPUNativeImage.normalize(normalized) === normalized)
+    }
+
+    @Test("4. SynchronizedZoomState.toggleDoubleClickZoom animates zoom-in once")
+    @MainActor
+    func testDoubleClickZoomInAnimatesOnce() {
+        let zoomState = SynchronizedZoomState()
+        var events: [(scale: CGFloat, animated: Bool)] = []
+        let observerID = zoomState.addTransformObserver { scale, _, animated in
+            events.append((scale, animated))
+        }
+        defer { zoomState.removeTransformObserver(observerID) }
+        // Ignore the initial state sync emitted upon observer registration.
+        events.removeAll()
+
+        zoomState.toggleDoubleClickZoom(
+            at: CGPoint(x: 720, y: 450),
+            canvasSize: CGSize(width: 1440, height: 900),
+            fittedSize: CGSize(width: 1350, height: 900),
+            pixelSize: CGSize(width: 6000, height: 4000),
+            backingScale: 2.0
+        )
+
+        #expect(events.count == 1)
+        #expect(events.first?.animated == true)
+        #expect((events.first?.scale ?? 0) > 1.0)
+    }
+
+    @Test("5. GPUNativeImage.normalize preserves alpha channel on transparent images")
+    func testGPUNativeImagePreservesAlpha() throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 8,
+            height: 8,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ))
+        ctx.clear(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let transparentCG = try #require(ctx.makeImage())
+
+        let normalized = GPUNativeImage.normalize(transparentCG)
+        #expect(GPUNativeImage.isNativeBGRA(normalized))
+        #expect(normalized.alphaInfo == .premultipliedFirst)
     }
 }

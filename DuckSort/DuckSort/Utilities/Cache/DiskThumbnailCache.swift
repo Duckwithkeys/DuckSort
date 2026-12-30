@@ -129,11 +129,12 @@ actor DiskThumbnailCache {
             kCGImageSourceTypeIdentifierHint: "public.jpeg" as CFString,
             kCGImageSourceShouldCache: false
         ] as CFDictionary),
-              let cgImage = CGImageSourceCreateImageAtIndex(jpeg, 0, [
+              let rawCGImage = CGImageSourceCreateImageAtIndex(jpeg, 0, [
                   kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else {
             return nil
         }
+        let cgImage = GPUNativeImage.normalize(rawCGImage)
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 

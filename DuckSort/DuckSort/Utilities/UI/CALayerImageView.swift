@@ -40,7 +40,16 @@ enum GPUNativeImage {
         let colorSpace = (cgImage.colorSpace?.model == .rgb ? cgImage.colorSpace : nil)
             ?? CGColorSpace(name: CGColorSpace.displayP3)
             ?? CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        let hasAlpha: Bool = {
+            switch cgImage.alphaInfo {
+            case .none, .noneSkipFirst, .noneSkipLast:
+                return false
+            default:
+                return true
+            }
+        }()
+        let alphaInfo: CGImageAlphaInfo = hasAlpha ? .premultipliedFirst : .noneSkipFirst
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | alphaInfo.rawValue
 
         guard let ctx = CGContext(
             data: nil,
