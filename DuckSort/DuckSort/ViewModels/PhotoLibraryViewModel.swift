@@ -40,10 +40,20 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var photoSets: [PhotoSet] = [] {
         didSet {
             guard !isMutatingSelectionOnly else { return }
+            photoLibraryRevision &+= 1
             rebuildPhotoSetIndex()
             updateGlobalCounts()
             setNeedsDerivedUpdate()
         }
+    }
+    private var photoLibraryRevision: UInt64 = 0
+    private var cachedPendingConfirmed: (photoRev: UInt64, peopleRev: UInt64, tagRev: UInt64, count: Int)?
+    private var directPhotoIDsByFolderPath: [String: [UUID]] = [:]
+
+    /// O(1) lookup of a photo set by ID using `photoSetIndex`.
+    func photoSet(id: UUID?) -> PhotoSet? {
+        guard let id, let index = photoSetIndex[id], index < photoSets.count else { return nil }
+        return photoSets[index]
     }
 
     /// O(1) lookup of a photo set's index in `photoSets` by its ID. Rebuilt
@@ -647,7 +657,6 @@ final class PhotoLibraryViewModel: ObservableObject {
                         self.speedCullingEnabled = preferences.speedCullingEnabled
                     }
                     self.syncFolderWatcherState()
-                    self.updateDerivedState()
                 }
             }
             .store(in: &cancellables)
@@ -787,8 +796,14 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// allowing `Equatable` grid wrappers to skip body evaluation on unrelated publishes.
     private(set) var tagRevision: UInt64 = 0
 
+    /// Monotonic counter bumped whenever `filteredPhotoSets` is replaced or
+    /// mutated in place, enabling O(1) `Equatable` checks in `PhotoGridView`
+    /// and `FilmstripView` instead of O(N) deep array comparisons.
+    private(set) var filteredSetsRevision: UInt64 = 0
+
     @Published private(set) var filteredPhotoSets: [PhotoSet] = [] {
         didSet {
+            filteredSetsRevision &+= 1
             guard !isMutatingFilteredInPlace else { return }
             filteredPhotoSetIndex = Dictionary(
                 uniqueKeysWithValues: filteredPhotoSets.enumerated().map { ($1.id, $0) }
@@ -2918,21 +2933,36 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func pendingConfirmedTagCount() -> Int {
         guard !peopleReview.confirmed.isEmpty else { return 0 }
+        let pRev = photoLibraryRevision
+        let cRev = peopleReview.confirmationRevision
+        let tRev = tagStore.assignmentsRevision
+        if let cached = cachedPendingConfirmed,
+           cached.photoRev == pRev,
+           cached.peopleRev == cRev,
+           cached.tagRev == tRev {
+            return cached.count
+        }
         var count = 0
         for photo in photoSets {
             guard let faces = peopleReview.faces[photo.id] else { continue }
-            var assignedTags: [CustomTag]?
+            var assignedLowercased: Set<String>?
             for face in faces {
                 guard let name = peopleReview.confirmed[face.id] else { continue }
-                let tags = assignedTags ?? tagStore.assignedTags(for: photo.id)
-                assignedTags = tags
-                let normalized = name.lowercased()
-                if !tags.contains(where: { $0.name.lowercased() == normalized }) {
+                let assigned: Set<String>
+                if let existing = assignedLowercased {
+                    assigned = existing
+                } else {
+                    let built = Set(tagStore.assignedTags(for: photo.id).map { $0.name.lowercased() })
+                    assignedLowercased = built
+                    assigned = built
+                }
+                if !assigned.contains(name.lowercased()) {
                     count += 1
                     break
                 }
             }
         }
+        cachedPendingConfirmed = (pRev, cRev, tRev, count)
         return count
     }
 
@@ -2968,23 +2998,45 @@ final class PhotoLibraryViewModel: ObservableObject {
             defer { isApplyingPeople = false }
             await previous?.value
             var result = PeopleApplyResult()
-            var before: [CullingState] = []
             let total = selected.count
             var processed = 0
             onProgress?(0, total)
+
+            struct KeywordWriteJob: Sendable {
+                let id: UUID
+                let photo: PhotoSet
+                let metadata: MetadataSnapshot
+                let existing: Set<String>
+                let additions: Set<String>
+            }
+
+            // Build canonical tag-name map once (O(T)) instead of linear search per photo.
+            var canonicalTagName: [String: String] = [:]
+            canonicalTagName.reserveCapacity(tagStore.tags.count)
+            for tag in tagStore.tags {
+                let key = tag.name.lowercased()
+                if canonicalTagName[key] == nil { canonicalTagName[key] = tag.name }
+            }
+
+            var jobs: [KeywordWriteJob] = []
+            jobs.reserveCapacity(selected.count)
             for id in selected {
-                defer {
+                guard let requested = names[id], !requested.isEmpty else {
                     processed += 1
                     onProgress?(processed, total)
+                    continue
                 }
-                guard let requested = names[id], !requested.isEmpty else { continue }
                 if requireConfirmation && !requested.isSubset(of: confirmedNames(for: id)) {
                     result.failures[id] = "Face confirmations changed. Review this photo again."
+                    processed += 1
+                    onProgress?(processed, total)
                     continue
                 }
                 guard !isScanning, !isTransferring, hasEditableSidecars(id), let index = photoSetIndex[id],
                       let metadata = photoMetadata[id] else {
                     result.failures[id] = "Photo unavailable, still loading or has conflicting sidecars."
+                    processed += 1
+                    onProgress?(processed, total)
                     continue
                 }
                 let photo = photoSets[index]
@@ -2993,41 +3045,110 @@ final class PhotoLibraryViewModel: ObservableObject {
                 var additions = Set<String>()
                 for name in requested.sorted() {
                     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
-                    let tag = tagStore.tags.first { $0.name.lowercased() == trimmed.lowercased() }
-                    additions.insert(tag?.name ?? trimmed)
+                    let lower = trimmed.lowercased()
+                    guard !trimmed.isEmpty, seen.insert(lower).inserted else { continue }
+                    additions.insert(canonicalTagName[lower] ?? trimmed)
                 }
-                guard !additions.isEmpty else { continue }
-                do {
-                    try await Task.detached(priority: .utility) { [xmpTagging, additions] in
-                        try xmpTagging.addPeopleKeywords(additions, existing: existing, to: photo, metadata: metadata)
-                    }.value
-                } catch {
-                    result.failures[id] = error.localizedDescription
+                guard !additions.isEmpty else {
+                    processed += 1
+                    onProgress?(processed, total)
                     continue
                 }
-                guard hasEditableSidecars(id) else {
-                    result.failures[id] = "The library changed while saving. Rescan to refresh keywords."
-                    continue
-                }
-                before += captureState(for: [id])
-                var tags = tagStore.assignedTagIDs(for: id)
-                let people = tagStore.categories.first { $0.name.lowercased() == "people" }
-                    ?? tagStore.addCategory(name: "People")
-                for name in additions {
-                    if let tag = tagStore.tags.first(where: {
-                        $0.categoryID == people.id
-                            && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-                    }) {
-                        tags.insert(tag.id)
-                    } else {
-                        tags.insert(tagStore.addTag(name: name, categoryID: people.id).id)
+                jobs.append(KeywordWriteJob(
+                    id: id,
+                    photo: photo,
+                    metadata: metadata,
+                    existing: existing,
+                    additions: additions
+                ))
+            }
+
+            // Execute XMP keyword writes concurrently (bounded to 12 workers) off @MainActor.
+            let xmpService = self.xmpTagging
+            var succeeded: [(id: UUID, additions: Set<String>)] = []
+            succeeded.reserveCapacity(jobs.count)
+
+            if !jobs.isEmpty {
+                let concurrency = min(12, jobs.count)
+                await withTaskGroup(of: (UUID, Set<String>, String?).self) { group in
+                    var nextIdx = 0
+                    func enqueue(_ job: KeywordWriteJob) {
+                        group.addTask(priority: .utility) {
+                            do {
+                                try xmpService.addPeopleKeywords(
+                                    job.additions,
+                                    existing: job.existing,
+                                    to: job.photo,
+                                    metadata: job.metadata
+                                )
+                                return (job.id, job.additions, nil)
+                            } catch {
+                                return (job.id, job.additions, error.localizedDescription)
+                            }
+                        }
+                    }
+                    while nextIdx < concurrency {
+                        enqueue(jobs[nextIdx])
+                        nextIdx += 1
+                    }
+                    for await (id, additions, failure) in group {
+                        processed += 1
+                        onProgress?(processed, total)
+                        if let failure {
+                            result.failures[id] = failure
+                        } else {
+                            succeeded.append((id, additions))
+                        }
+                        if nextIdx < jobs.count {
+                            enqueue(jobs[nextIdx])
+                            nextIdx += 1
+                        }
                     }
                 }
-                tagStore.setTags(tags, for: id)
-                result.changed.insert(id)
             }
-            registerUndo(beforeStates: before, actionName: "Apply People Keywords")
+
+            // Commit all succeeded tag assignments in a single batched TagStore update
+            // (1 @Published emit + 1 updateGlobalCounts pass instead of N).
+            var editableSucceeded: [(id: UUID, additions: Set<String>)] = []
+            editableSucceeded.reserveCapacity(succeeded.count)
+            for item in succeeded {
+                guard hasEditableSidecars(item.id) else {
+                    result.failures[item.id] = "The library changed while saving. Rescan to refresh keywords."
+                    continue
+                }
+                editableSucceeded.append(item)
+            }
+
+            if !editableSucceeded.isEmpty {
+                let before = captureState(for: editableSucceeded.map(\.id))
+                let people = tagStore.categories.first { $0.name.lowercased() == "people" }
+                    ?? tagStore.addCategory(name: "People")
+                var peopleTagsByLower: [String: UUID] = [:]
+                for tag in tagStore.tags where tag.categoryID == people.id {
+                    let lower = tag.name.lowercased()
+                    if peopleTagsByLower[lower] == nil { peopleTagsByLower[lower] = tag.id }
+                }
+
+                var tagBatch: [UUID: Set<UUID>] = [:]
+                tagBatch.reserveCapacity(editableSucceeded.count)
+                for item in editableSucceeded {
+                    var tags = tagStore.assignedTagIDs(for: item.id)
+                    for name in item.additions {
+                        let lower = name.lowercased()
+                        if let existingID = peopleTagsByLower[lower] {
+                            tags.insert(existingID)
+                        } else {
+                            let created = tagStore.addTag(name: name, categoryID: people.id)
+                            peopleTagsByLower[lower] = created.id
+                            tags.insert(created.id)
+                        }
+                    }
+                    tagBatch[item.id] = tags
+                    result.changed.insert(item.id)
+                }
+                tagStore.setTagsBatch(tagBatch)
+                registerUndo(beforeStates: before, actionName: "Apply People Keywords")
+            }
             return result
         }
         tagTask = Task { _ = await operation.value }
@@ -3190,8 +3311,9 @@ final class PhotoLibraryViewModel: ObservableObject {
         guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
         let targets: [PhotoSet] = ids.compactMap { photoSetIndex[$0].map { photoSets[$0] } }
-        for photo in targets {
-            commitTagChange([], for: photo, remove: true)
+        let batch = targets.map { (photo: $0, tagIDs: Set<UUID>(), remove: true) }
+        if !batch.isEmpty {
+            commitTagChanges(batch)
         }
         statusMessage = "Cleared tags on \(ids.count) photo set\(ids.count == 1 ? "" : "s")."
         registerUndo(beforeStates: before, actionName: "Clear Tags")
@@ -4191,6 +4313,24 @@ final class PhotoLibraryViewModel: ObservableObject {
 
         if needsFolderRebuild {
             lastFolderIndexKey = currentFolderKey
+            var directByPath: [String: [UUID]] = [:]
+            directByPath.reserveCapacity(photoSetsBySubfolder.count)
+            for set in photoSets {
+                let path = set.parentDirectoryPath
+                if let path, !path.isEmpty {
+                    directByPath[path, default: []].append(set.id)
+                }
+                if set.mediaFiles.count > 1 {
+                    var seenExtraPaths: Set<String> = []
+                    for file in set.mediaFiles {
+                        let p = file.deletingLastPathComponent().standardizedFileURL.path
+                        if p != path && seenExtraPaths.insert(p).inserted {
+                            directByPath[p, default: []].append(set.id)
+                        }
+                    }
+                }
+            }
+            self.directPhotoIDsByFolderPath = directByPath
             let folderIndex = FolderTreeIndex.build(
                 from: photoSetsBySubfolder,
                 sourceDirectories: sourceDirectories
@@ -4239,35 +4379,20 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     /// True if `folder` contains any photo set directly (the photo set's
-    /// parent directory equals `folder`). O(n) but typically only called
-    /// once per row when first expanding; cheap because the typical
-    /// sub-tree size is small.
+    /// parent directory equals `folder`). Backed by `directPhotoIDsByFolderPath`
+    /// for O(1) lookup without re-scanning all photo sets or canonicalizing URLs.
     func hasPhotosDirectly(in folder: URL) -> Bool {
         let folderPath = folder.standardizedFileURL.path
-        for set in photoSets {
-            for file in set.mediaFiles {
-                if file.deletingLastPathComponent().standardizedFileURL.path == folderPath {
-                    return true
-                }
-            }
-        }
-        return false
+        return !(directPhotoIDsByFolderPath[folderPath]?.isEmpty ?? true)
     }
 
     /// Returns photo sets whose media files are directly inside `folder`
-    /// (not inside a subfolder of `folder`). Used by the file-level tree
-    /// leaf nodes so users can drill down to individual photos.
-    ///
-    /// When a folder is expanded in the sidebar, this method is called once
-    /// and the result is cached in `@State` so expanding/collapsing doesn't
-    /// re-scan on every render.
+    /// (not inside a subfolder of `folder`). O(K) in the number of photos
+    /// directly in `folder` instead of O(N) over the entire library.
     func photoSetsDirectlyIn(folder: URL) -> [PhotoSet] {
         let folderPath = folder.standardizedFileURL.path
-        return photoSets.filter { set in
-            set.mediaFiles.contains { file in
-                file.deletingLastPathComponent().standardizedFileURL.path == folderPath
-            }
-        }
+        guard let ids = directPhotoIDsByFolderPath[folderPath] else { return [] }
+        return ids.compactMap { photoSetIndex[$0].map { photoSets[$0] } }
     }
 
     // MARK: - Insights

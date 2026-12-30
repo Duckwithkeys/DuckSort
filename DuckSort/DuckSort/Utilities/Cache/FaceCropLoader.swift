@@ -23,7 +23,7 @@ actor FaceCropLoader {
     }()
 
     private let decoder: @Sendable (URL) throws -> CGImage
-    private let cropCache = NSCache<NSString, CGImage>()
+    nonisolated(unsafe) private let cropCache = NSCache<NSString, CGImage>()
     private var recentSources: [(key: String, image: CGImage)] = []
 
     init(decoder: @escaping @Sendable (URL) throws -> CGImage = { try FacePipeline.orientedImage(at: $0) }) {
@@ -32,8 +32,8 @@ actor FaceCropLoader {
         cropCache.totalCostLimit = 120 * 1024 * 1024
     }
 
-    func cachedCrop(_ box: CGRect, at url: URL) -> CGImage? {
-        guard let source = ThumbnailSource(url) else { return nil }
+    nonisolated func cachedCrop(_ box: CGRect, at url: URL) -> CGImage? {
+        guard let source = ThumbnailSource.peek(for: url) else { return nil }
         let key = "\(source.key(size: Self.cropSize))_\(box.origin.x)_\(box.origin.y)_\(box.width)_\(box.height)" as NSString
         return cropCache.object(forKey: key)
     }
@@ -44,6 +44,7 @@ actor FaceCropLoader {
     static func fastCrop(_ box: CGRect, at url: URL) async -> CGImage? {
         await Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled, let source = ThumbnailSource(url) else { return nil }
+            ThumbnailSource.record(source)
             let fastSize = CGSize(width: fastCropSide, height: fastCropSide)
             let key = "\(source.key(size: fastSize))_\(box.origin.x)_\(box.origin.y)_\(box.width)_\(box.height)" as NSString
             if let cached = fastCropCache.object(forKey: key) {
@@ -95,6 +96,7 @@ actor FaceCropLoader {
     func crop(_ box: CGRect, at url: URL) throws -> CGImage {
         try Task.checkCancellation()
         guard let source = ThumbnailSource(url) else { throw FaceModelError.unreadable }
+        ThumbnailSource.record(source)
         let key = "\(source.key(size: Self.cropSize))_\(box.origin.x)_\(box.origin.y)_\(box.width)_\(box.height)" as NSString
         if let cached = cropCache.object(forKey: key) {
             return cached

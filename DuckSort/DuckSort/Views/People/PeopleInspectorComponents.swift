@@ -137,8 +137,8 @@ struct PeoplePhotoCanvas: View {
     var body: some View {
         let previewURL = photo.preferredPreviewURL
         let highResImage = (imageLoader.loadedURL == previewURL ? imageLoader.image : nil)
-            ?? LargeImageLoader.cachedImage(for: previewURL)
-        let lowResImage = previewURL.flatMap { ThumbnailCache.global.anyCachedImage(for: $0) }
+            ?? previewURL.flatMap { ThumbnailSource.peek(for: $0) }.flatMap { LargeImageLoader.cachedImage(for: $0) }
+        let lowResImage = previewURL.flatMap { ThumbnailCache.global.peekAnyCachedImage(for: $0) }
         let displayedImage = highResImage ?? lowResImage
         let previewState = PeopleCanvasPreviewState.resolve(
             previewURL: previewURL,

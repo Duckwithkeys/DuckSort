@@ -158,6 +158,7 @@ struct PhotoGridView: View {
                 ScrollView {
                     EquatableView(content: PhotoGridContent(
                         sets: sets,
+                        setsRevision: viewModel.filteredSetsRevision,
                         focusedID: focusedID,
                         itemWidth: itemWidth,
                         isScanning: viewModel.isScanning,
@@ -177,6 +178,7 @@ struct PhotoGridView: View {
                 .onScrollGeometryChange(for: ScrollGeo.self) { geo in
                     ScrollGeo(offsetY: geo.contentOffset.y, viewportHeight: geo.containerSize.height)
                 } action: { oldGeo, newGeo in
+                    guard !viewModel.isLargeImageViewerOpen else { return }
                     let delta = abs(newGeo.offsetY - oldGeo.offsetY)
                     if delta > 0.5 {
                         ScrollStateObserver.shared.notifyScrollActivity()
@@ -216,9 +218,21 @@ struct PhotoGridView: View {
                     }
                 })
                 .onChange(of: viewModel.focusedPhotoIndex) { _, newIndex in
+                    guard !viewModel.isLargeImageViewerOpen else { return }
                     if newIndex >= 0 && newIndex < viewModel.filteredPhotoSets.count {
                         let targetID = viewModel.filteredPhotoSets[newIndex].id
                         scrollProxy.scrollTo(targetID)
+                    }
+                }
+                .onChange(of: viewModel.isLargeImageViewerOpen) { _, isOpen in
+                    if !isOpen {
+                        let idx = viewModel.focusedPhotoIndex
+                        if idx >= 0 && idx < viewModel.filteredPhotoSets.count {
+                            scrollProxy.scrollTo(viewModel.filteredPhotoSets[idx].id)
+                        }
+                    } else {
+                        scrollOffsetBox.prefetchTask?.cancel()
+                        scrollOffsetBox.retinaPrefetchTask?.cancel()
                     }
                 }
 
@@ -347,6 +361,7 @@ struct PhotoGridView: View {
 
 private struct PhotoGridContent: View, Equatable {
     let sets: [PhotoSet]
+    let setsRevision: UInt64
     let focusedID: UUID?
     let itemWidth: Double
     let isScanning: Bool
@@ -359,7 +374,7 @@ private struct PhotoGridContent: View, Equatable {
     let openInViewer: (UUID) -> Void
 
     nonisolated static func == (lhs: PhotoGridContent, rhs: PhotoGridContent) -> Bool {
-        lhs.sets == rhs.sets &&
+        lhs.setsRevision == rhs.setsRevision &&
         lhs.focusedID == rhs.focusedID &&
         lhs.itemWidth == rhs.itemWidth &&
         lhs.isScanning == rhs.isScanning &&

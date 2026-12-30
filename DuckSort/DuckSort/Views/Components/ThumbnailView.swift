@@ -46,31 +46,33 @@ struct ThumbnailView: View {
 
         Color.clear
             .overlay {
-                ZStack {
-                    // Placeholder / skeleton
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Theme.Color.cellBackground,
-                                    Theme.Color.separator.opacity(0.6)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+                if let image = displayedImage {
+                    CALayerThumbnailView(
+                        image: image,
+                        cornerRadius: cornerRadius,
+                        contentMode: contentMode
+                    )
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: cornerRadius)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Theme.Color.cellBackground,
+                                        Theme.Color.separator.opacity(0.6)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
                             )
-                        )
 
-                    if let image = displayedImage {
-                        Image(nsImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: contentMode)
-                    } else if showSpinner {
-                        ProgressView()
-                            .controlSize(.small)
-                            .opacity(0.75)
+                        if showSpinner {
+                            ProgressView()
+                                .controlSize(.small)
+                                .opacity(0.75)
+                        }
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
             let initialPeek = url.flatMap {
@@ -227,7 +229,8 @@ final class ThumbnailService: @unchecked Sendable {
     nonisolated func embeddedPreview(for source: ThumbnailSource, maxPixels: CGFloat = 320) async -> NSImage? {
         guard !Task.isCancelled else { return nil }
         let url = source.url
-        let previewSize = CGSize(width: 160, height: 160)
+        let previewSide = max(160, (maxPixels / 2.0).rounded())
+        let previewSize = CGSize(width: previewSide, height: previewSide)
         if let hit = ThumbnailCache.global.image(for: source, size: previewSize) {
             return hit
         }
@@ -262,7 +265,8 @@ final class ThumbnailService: @unchecked Sendable {
         await self.previewSemaphore.release()
 
         guard !Task.isCancelled, let finalCG = resolvedCG else { return nil }
-        let ns = NSImage(cgImage: finalCG, size: NSSize(width: finalCG.width, height: finalCG.height))
+        let gpuCG = GPUNativeImage.normalize(finalCG)
+        let ns = NSImage(cgImage: gpuCG, size: NSSize(width: gpuCG.width, height: gpuCG.height))
         ThumbnailCache.global.insert(ns, for: source, size: previewSize)
         return ns
     }
@@ -410,7 +414,8 @@ final class ThumbnailService: @unchecked Sendable {
             }
             if let fastCG {
                 try Task.checkCancellation()
-                let ns = NSImage(cgImage: fastCG, size: NSSize(width: fastCG.width, height: fastCG.height))
+                let gpuCG = GPUNativeImage.normalize(fastCG)
+                let ns = NSImage(cgImage: gpuCG, size: NSSize(width: gpuCG.width, height: gpuCG.height))
                 ThumbnailCache.global.insert(ns, for: source, size: bucketSize)
                 return ns
             }
@@ -419,7 +424,8 @@ final class ThumbnailService: @unchecked Sendable {
         // 1. Fast path: ImageIO (hardware JPEG / HEIF / RAW fallback)
         if let cgImage = await decodeWithImageIO(url: url, maxPixels: maxPixels, alwaysCreate: true) {
             try Task.checkCancellation()
-            let ns = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            let gpuCG = GPUNativeImage.normalize(cgImage)
+            let ns = NSImage(cgImage: gpuCG, size: NSSize(width: gpuCG.width, height: gpuCG.height))
             ThumbnailCache.global.insert(ns, for: source, size: bucketSize)
             if persistToDisk {
                 Task(priority: .background) {

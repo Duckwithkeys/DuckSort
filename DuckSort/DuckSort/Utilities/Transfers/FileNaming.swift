@@ -37,24 +37,45 @@ struct PlannedFile: Sendable {
 /// Each distinct sidecar gets one writer, even when siblings share it.
 struct CollisionResolver {
     private var occupied: [URL: Set<String>] = [:]
+    private var resolvedFolders: [URL: (standardizedPath: String, resolved: URL)] = [:]
 
     mutating func plan(_ photo: PhotoSet, in folder: URL, skipIdentical: Bool = true,
                        embedMetadata: Bool = false) throws -> [PlannedFile] {
         let sources = photo.allFiles
         guard let first = sources.first else { return [] }
-        let directory = folder.standardizedFileURL.resolvingSymlinksInPath()
+        let folderPath: String
+        let directory: URL
+        if let cached = resolvedFolders[folder] {
+            folderPath = cached.standardizedPath
+            directory = cached.resolved
+        } else {
+            let standardized = folder.standardizedFileURL
+            let resolved = standardized.resolvingSymlinksInPath()
+            folderPath = standardized.path
+            directory = resolved
+            resolvedFolders[folder] = (folderPath, resolved)
+        }
         let base = first.deletingPathExtension().lastPathComponent
         let fm = FileManager.default
-        let sameLocation = sources.allSatisfy {
-            $0.standardizedFileURL == folder.appendingPathComponent($0.lastPathComponent).standardizedFileURL
+        let sameLocation: Bool
+        if let parentPath = photo.parentDirectoryPath, sources.count == 1 {
+            sameLocation = (parentPath == folderPath)
+        } else {
+            sameLocation = sources.allSatisfy {
+                $0.deletingLastPathComponent().standardizedFileURL.path == folderPath
+            }
         }
         if occupied[directory] == nil {
             let entries = fm.fileExists(atPath: directory.path)
                 ? try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) : []
             occupied[directory] = Set(entries.map { $0.deletingPathExtension().lastPathComponent.lowercased() })
         }
-        let names = occupied[directory, default: []]
-        func conflicts(_ stem: String) -> Bool {
+
+        // Check against `occupied[directory]` without holding a separate local
+        // copy of the Set across the `.insert` below — holding a copy raises
+        // refcount to 2 and forces Swift CoW to clone the entire Set on every
+        // photo (O(N²) for large single-folder transfers).
+        func conflicts(_ stem: String, in names: Set<String>) -> Bool {
             names.contains(stem.lowercased()) || photo.mediaFiles.contains {
                 names.contains("\(stem).\($0.pathExtension)".lowercased())
             }
@@ -62,7 +83,8 @@ struct CollisionResolver {
 
         var stem = base
         var skip = sameLocation && skipIdentical
-        if !sameLocation && conflicts(base) {
+        let baseConflicts = occupied[directory].map { conflicts(base, in: $0) } ?? false
+        if !sameLocation && baseConflicts {
             // A byte-identical destination still lacks the requested edits.
             if skipIdentical && !embedMetadata {
                 skip = try sources.allSatisfy { source in
@@ -74,7 +96,7 @@ struct CollisionResolver {
                 repeat {
                     stem = "\(base)-\(suffix)"
                     suffix += 1
-                } while conflicts(stem)
+                } while occupied[directory].map { conflicts(stem, in: $0) } ?? false
             }
         }
         occupied[directory, default: []].insert(stem.lowercased())

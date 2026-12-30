@@ -17,16 +17,46 @@ final class SynchronizedZoomState: ObservableObject {
     static let minZoom: CGFloat = 1.0
     static let maxZoom: CGFloat = 10.0
 
-    @Published var zoomScale: CGFloat = 1.0
-    @Published var currentAmount: CGFloat = 0.0
-    @Published var panOffset: CGSize = .zero
-    @Published var accumulatedPan: CGSize = .zero
+    var zoomScale: CGFloat = 1.0
+    var currentAmount: CGFloat = 0.0
+    var panOffset: CGSize = .zero
+    var accumulatedPan: CGSize = .zero
+
+    /// Only publishes when crossing the 1.75× ultra-resolution threshold so
+    /// 120 Hz zoom/pan gestures cause ZERO SwiftUI body evaluations.
+    @Published private(set) var needsUltraRes: Bool = false
+
+    private var transformObservers: [UUID: @MainActor (CGFloat, CGSize, Bool) -> Void] = [:]
+
+    func addTransformObserver(_ handler: @escaping @MainActor (CGFloat, CGSize, Bool) -> Void) -> UUID {
+        let id = UUID()
+        transformObservers[id] = handler
+        handler(zoomScale + currentAmount, panOffset, false)
+        return id
+    }
+
+    func removeTransformObserver(_ id: UUID) {
+        transformObservers.removeValue(forKey: id)
+    }
+
+    private func notifyTransformChanged(animated: Bool = false) {
+        let wantUltra = zoomScale > 1.75
+        if needsUltraRes != wantUltra {
+            needsUltraRes = wantUltra
+        }
+        let effectiveScale = zoomScale + currentAmount
+        let pan = panOffset
+        for observer in transformObservers.values {
+            observer(effectiveScale, pan, animated)
+        }
+    }
 
     func reset() {
         zoomScale = 1.0
         currentAmount = 0.0
         panOffset = .zero
         accumulatedPan = .zero
+        notifyTransformChanged(animated: false)
     }
 
     static func fittedImageSize(imageSize: CGSize, in canvasSize: CGSize) -> CGSize {
@@ -61,7 +91,8 @@ final class SynchronizedZoomState: ObservableObject {
         anchorInCanvas: CGPoint,
         canvasSize: CGSize,
         fittedSize: CGSize,
-        allowRubberBandBelowFit: Bool = false
+        allowRubberBandBelowFit: Bool = false,
+        animated: Bool = false
     ) {
         let newScale: CGFloat
         if rawTargetScale < Self.minZoom {
@@ -93,6 +124,7 @@ final class SynchronizedZoomState: ObservableObject {
         currentAmount = 0
         panOffset = finalPan
         accumulatedPan = finalPan
+        notifyTransformChanged(animated: animated)
     }
 
     @MainActor
@@ -106,6 +138,7 @@ final class SynchronizedZoomState: ObservableObject {
             if panOffset != .zero {
                 panOffset = .zero
                 accumulatedPan = .zero
+                notifyTransformChanged(animated: false)
             }
             return
         }
@@ -113,14 +146,17 @@ final class SynchronizedZoomState: ObservableObject {
         let clamped = Self.clampedPan(rawPan, scale: zoomScale, canvasSize: canvasSize, fittedSize: fittedSize)
         panOffset = clamped
         accumulatedPan = clamped
+        notifyTransformChanged(animated: false)
     }
 
     @MainActor
     func snapBackToFitIfNeeded() {
         if zoomScale < 1.005 {
-            withAnimation(.spring(response: 0.18, dampingFraction: 0.94)) {
-                reset()
-            }
+            zoomScale = 1.0
+            currentAmount = 0.0
+            panOffset = .zero
+            accumulatedPan = .zero
+            notifyTransformChanged(animated: true)
         }
     }
 
@@ -132,26 +168,29 @@ final class SynchronizedZoomState: ObservableObject {
         pixelSize: CGSize?,
         backingScale: CGFloat? = nil
     ) {
-        withAnimation(.spring(response: 0.18, dampingFraction: 0.94)) {
-            if zoomScale > 1.02 {
-                reset()
+        if zoomScale > 1.02 {
+            zoomScale = 1.0
+            currentAmount = 0.0
+            panOffset = .zero
+            accumulatedPan = .zero
+            notifyTransformChanged(animated: true)
+        } else {
+            let effectiveBacking = backingScale ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            let oneToOneScale: CGFloat
+            if let px = pixelSize, px.width > 0, fittedSize.width > 0 {
+                oneToOneScale = (px.width / effectiveBacking) / fittedSize.width
             } else {
-                let effectiveBacking = backingScale ?? NSScreen.main?.backingScaleFactor ?? 2.0
-                let oneToOneScale: CGFloat
-                if let px = pixelSize, px.width > 0, fittedSize.width > 0 {
-                    oneToOneScale = (px.width / effectiveBacking) / fittedSize.width
-                } else {
-                    oneToOneScale = 2.5
-                }
-                let targetScale = min(5.0, max(2.5, oneToOneScale))
-                applyZoom(
-                    to: targetScale,
-                    anchorInCanvas: anchorInCanvas,
-                    canvasSize: canvasSize,
-                    fittedSize: fittedSize,
-                    allowRubberBandBelowFit: false
-                )
+                oneToOneScale = 2.5
             }
+            let targetScale = min(5.0, max(2.5, oneToOneScale))
+            applyZoom(
+                to: targetScale,
+                anchorInCanvas: anchorInCanvas,
+                canvasSize: canvasSize,
+                fittedSize: fittedSize,
+                allowRubberBandBelowFit: false,
+                animated: true
+            )
         }
     }
 }
@@ -212,66 +251,27 @@ struct LargeImagePane: View {
                     return nil
                 }()
 
-                if highResCG != nil || highResImage != nil || lowResCG != nil || lowResImage != nil {
+                let displayCG: CGImage? = highResCG
+                    ?? highResImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    ?? lowResCG
+
+                if let displayCG {
                     GeometryReader { geometry in
                         let fittedSize = SynchronizedZoomState.fittedImageSize(
                             imageSize: referencePixelSize ?? geometry.size,
                             in: geometry.size
                         )
-                        let effectiveScale = zoomState.zoomScale + zoomState.currentAmount
 
-                        ZStack {
-                            Color.clear
-
-                            if highResCG == nil && highResImage == nil {
-                                if let lowCG = lowResCG {
-                                    Image(decorative: lowCG, scale: 1.0)
-                                        .resizable()
-                                        .interpolation(.medium)
-                                        .scaledToFit()
-                                        .scaleEffect(effectiveScale)
-                                        .offset(zoomState.panOffset)
-                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                                } else if let lowRes = lowResImage {
-                                    Image(nsImage: lowRes)
-                                        .resizable()
-                                        .interpolation(.medium)
-                                        .scaledToFit()
-                                        .scaleEffect(effectiveScale)
-                                        .offset(zoomState.panOffset)
-                                        .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                                }
-                            }
-
-                            if let highCG = highResCG {
-                                Image(decorative: highCG, scale: 1.0)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .scaledToFit()
-                                    .scaleEffect(effectiveScale)
-                                    .offset(zoomState.panOffset)
-                                    .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                            } else if let highRes = highResImage {
-                                Image(nsImage: highRes)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .scaledToFit()
-                                    .scaleEffect(effectiveScale)
-                                    .offset(zoomState.panOffset)
-                                    .grayscale(photoSet.pick == -1 ? 0.8 : 0)
-                            }
-                        }
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .background(
-                            ZoomCanvasEventBridge(
-                                zoomState: zoomState,
-                                canvasSize: geometry.size,
-                                fittedSize: fittedSize,
-                                pixelSize: sensorPixelSize ?? referencePixelSize,
-                                isInteractive: isInteractive
-                            )
-                            .allowsHitTesting(false)
+                        ZoomCanvasEventBridge(
+                            cgImage: displayCG,
+                            isRejected: photoSet.pick == -1,
+                            zoomState: zoomState,
+                            canvasSize: geometry.size,
+                            fittedSize: fittedSize,
+                            pixelSize: sensorPixelSize ?? referencePixelSize,
+                            isInteractive: isInteractive
                         )
+                        .frame(width: geometry.size.width, height: geometry.size.height)
                         .contextMenu {
                             Button {
                                 DuckDevelopLauncher.open(photoSet: photoSet)
@@ -300,16 +300,18 @@ struct LargeImagePane: View {
         .task(id: LoadKey(url: activeURL, forceRawDemosaic: forceRawDemosaic)) {
             await imageLoader.load(url: activeURL, forceRawDemosaic: forceRawDemosaic)
         }
-        .task(id: UltraZoomKey(url: activeURL, forceRawDemosaic: forceRawDemosaic, needsUltraRes: zoomState.zoomScale > 1.75)) {
-            guard zoomState.zoomScale > 1.75 else { return }
+        .task(id: UltraZoomKey(url: activeURL, forceRawDemosaic: forceRawDemosaic, needsUltraRes: zoomState.needsUltraRes)) {
+            guard zoomState.needsUltraRes else { return }
             await imageLoader.upgradeToFullSensorIfNeeded(url: activeURL, forceRawDemosaic: forceRawDemosaic)
         }
     }
 }
 
-// MARK: - Direct 120 Hz AppKit Trackpad / Mouse Zoom & Pan Bridge
+// MARK: - Direct 120 Hz GPU CALayer Image Renderer + Trackpad / Mouse Zoom & Pan Bridge
 
 private struct ZoomCanvasEventBridge: NSViewRepresentable {
+    let cgImage: CGImage
+    let isRejected: Bool
     let zoomState: SynchronizedZoomState
     let canvasSize: CGSize
     let fittedSize: CGSize
@@ -319,6 +321,8 @@ private struct ZoomCanvasEventBridge: NSViewRepresentable {
     func makeNSView(context: Context) -> ZoomEventHostView {
         let view = ZoomEventHostView()
         view.configure(
+            cgImage: cgImage,
+            isRejected: isRejected,
             zoomState: zoomState,
             canvasSize: canvasSize,
             fittedSize: fittedSize,
@@ -330,6 +334,8 @@ private struct ZoomCanvasEventBridge: NSViewRepresentable {
 
     func updateNSView(_ nsView: ZoomEventHostView, context: Context) {
         nsView.configure(
+            cgImage: cgImage,
+            isRejected: isRejected,
             zoomState: zoomState,
             canvasSize: canvasSize,
             fittedSize: fittedSize,
@@ -346,7 +352,11 @@ private struct ZoomCanvasEventBridge: NSViewRepresentable {
 private final class ZoomEventHostView: NSView {
     override var isFlipped: Bool { true }
 
+    private let imageLayer = CALayer()
+    private var currentCGImage: CGImage?
+    private var currentRejected: Bool?
     private weak var zoomState: SynchronizedZoomState?
+    private var transformObserverID: UUID?
     private var canvasSize: CGSize = .zero
     private var fittedSize: CGSize = .zero
     private var pixelSize: CGSize?
@@ -355,18 +365,89 @@ private final class ZoomEventHostView: NSView {
     nonisolated(unsafe) private var isDragging = false
     private var lastDragPoint: CGPoint = .zero
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        if let rootLayer = self.layer {
+            rootLayer.masksToBounds = true
+            imageLayer.contentsGravity = .resizeAspect
+            imageLayer.minificationFilter = .trilinear
+            imageLayer.magnificationFilter = .linear
+            imageLayer.frame = bounds
+            rootLayer.addSublayer(imageLayer)
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.transform = CATransform3DIdentity
+        imageLayer.frame = bounds
+        if let state = zoomState {
+            applyTransform(scale: state.zoomScale + state.currentAmount, pan: state.panOffset, animated: false)
+        }
+        CATransaction.commit()
+    }
+
+    private func applyTransform(scale: CGFloat, pan: CGSize, animated: Bool) {
+        let s = max(0.5, scale)
+        let transform = CATransform3DConcat(
+            CATransform3DMakeScale(s, s, 1),
+            CATransform3DMakeTranslation(pan.width, pan.height, 0)
+        )
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(0.18)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        imageLayer.transform = transform
+        CATransaction.commit()
+    }
+
     func configure(
+        cgImage: CGImage,
+        isRejected: Bool,
         zoomState: SynchronizedZoomState,
         canvasSize: CGSize,
         fittedSize: CGSize,
         pixelSize: CGSize?,
         isInteractive: Bool
     ) {
-        self.zoomState = zoomState
+        if self.zoomState !== zoomState || transformObserverID == nil {
+            if let oldID = transformObserverID, let oldState = self.zoomState {
+                oldState.removeTransformObserver(oldID)
+                transformObserverID = nil
+            }
+            self.zoomState = zoomState
+            registerZoomObserverIfNeeded()
+        }
         self.canvasSize = canvasSize
         self.fittedSize = fittedSize
         self.pixelSize = pixelSize
         self.isInteractive = isInteractive
+
+        if currentCGImage !== cgImage || currentRejected != isRejected {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if currentCGImage !== cgImage {
+                currentCGImage = cgImage
+                imageLayer.contents = cgImage
+            }
+            if currentRejected != isRejected {
+                currentRejected = isRejected
+                imageLayer.opacity = isRejected ? 0.55 : 1.0
+            }
+            CATransaction.commit()
+        }
+
         if !isInteractive {
             endDragIfNeeded()
         }
@@ -376,9 +457,17 @@ private final class ZoomEventHostView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
+            registerZoomObserverIfNeeded()
             installMonitorIfNeeded()
         } else {
             teardownMonitor()
+        }
+    }
+
+    private func registerZoomObserverIfNeeded() {
+        guard transformObserverID == nil, let zoomState else { return }
+        transformObserverID = zoomState.addTransformObserver { [weak self] scale, pan, animated in
+            self?.applyTransform(scale: scale, pan: pan, animated: animated)
         }
     }
 
@@ -397,6 +486,10 @@ private final class ZoomEventHostView: NSView {
     }
 
     func teardownMonitor() {
+        if let oldID = transformObserverID, let oldState = zoomState {
+            oldState.removeTransformObserver(oldID)
+            transformObserverID = nil
+        }
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
