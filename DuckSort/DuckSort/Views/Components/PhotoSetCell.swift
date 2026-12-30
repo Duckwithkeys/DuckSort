@@ -22,7 +22,6 @@ struct PhotoSetCell: View, Equatable {
     var isCompact: Bool = false
     let handleClick: (MouseClick) -> Void
     let openInViewer: () -> Void
-    @State private var isHovered = false
 
     nonisolated static func == (lhs: PhotoSetCell, rhs: PhotoSetCell) -> Bool {
         lhs.photoSet == rhs.photoSet &&
@@ -124,14 +123,6 @@ struct PhotoSetCell: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.responsive(scale: 0.98))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.xl + 2)
-                .strokeBorder(isHovered ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1.5)
-                .allowsHitTesting(false)
-        )
-        .onHover { hovering in
-            isHovered = hovering
-        }
         .onTapGesture(count: 2) { openInViewer() }
         .contextMenu {
             Button {

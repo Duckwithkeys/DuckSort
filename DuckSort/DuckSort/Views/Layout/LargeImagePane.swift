@@ -861,12 +861,11 @@ final class LargeImageLoader: ObservableObject {
                 if isRaw && !forceRawDemosaic {
                     let fastCG: CGImage? = await withCheckedContinuation { continuation in
                         decodeQueue.async {
-                            let decoded = FastRAWPreviewExtractor.decodePreviewCGImage(
+                            continuation.resume(returning: FastRAWPreviewExtractor.decodePreviewCGImage(
                                 from: url,
                                 maxPixels: maxPixels,
                                 minLongEdge: minRawPreview
-                            )
-                            continuation.resume(returning: decoded.map { GPUNativeImage.normalize($0) })
+                            ))
                         }
                     }
                     if Task.isCancelled { return nil }
@@ -1066,8 +1065,7 @@ final class LargeImageLoader: ObservableObject {
                 let oriented = FileExtension.heifLikeExtensions.contains(ext)
                     ? Self.ensureOrientedIfNeeded(from: imageSource, thumbnail: result)
                     : result
-                let gpuReady = GPUNativeImage.normalize(oriented)
-                continuation.resume(returning: gpuReady)
+                continuation.resume(returning: oriented)
             }
         }
     }
