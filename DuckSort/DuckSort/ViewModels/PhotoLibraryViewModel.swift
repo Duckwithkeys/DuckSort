@@ -469,6 +469,10 @@ final class PhotoLibraryViewModel: ObservableObject {
                 dismissedSuggestions.removeAll()
             }
             LargeImageLoader.noteNavigation()
+            if isLargeImageViewerOpen {
+                ScrollStateObserver.shared.notifyKeyScrubActivity()
+                preloadScrubPreviews(around: focusedPhotoIndex)
+            }
             scheduleSettledPreload(around: focusedPhotoIndex)
         }
     }
@@ -476,12 +480,39 @@ final class PhotoLibraryViewModel: ObservableObject {
     private func scheduleSettledPreload(around index: Int) {
         settlePreloadTask?.cancel()
         settlePreloadTask = Task { @MainActor [weak self] in
-            // Wait until rapid arrow-key scrubbing settles AND the active photo's
-            // own full-res decode has already claimed CPU/SSD bandwidth first.
-            try? await Task.sleep(for: .milliseconds(200))
+            // Wait until after the active photo's 0.75s full-res settle completes
+            // so neighbor 4096 px preloads never compete with the focused photo.
+            try? await Task.sleep(for: .milliseconds(850))
             guard !Task.isCancelled, let self else { return }
             self.preloadNeighbors(around: self.focusedPhotoIndex)
         }
+    }
+
+    /// Rolling directional Stage-1 preview lookahead while scrubbing in the
+    /// Large Image Viewer so upcoming photos paint in 0 ms from RAM even when
+    /// holding arrow keys across thousands of photos.
+    private func preloadScrubPreviews(around index: Int) {
+        let sets = filteredPhotoSets
+        guard !sets.isEmpty else { return }
+        let dir = lastNavDirection
+        var urls: [URL] = []
+        urls.reserveCapacity(12)
+        for step in 1...10 {
+            let idx = index + dir * step
+            guard idx >= 0 && idx < sets.count else { break }
+            if let url = activeViewerURL(for: sets[idx]) ?? sets[idx].preferredPreviewURL {
+                urls.append(url)
+            }
+        }
+        // Also warm 2 frames behind so quick back-steps are 0 ms.
+        for step in 1...2 {
+            let idx = index - dir * step
+            guard idx >= 0 && idx < sets.count else { break }
+            if let url = activeViewerURL(for: sets[idx]) ?? sets[idx].preferredPreviewURL {
+                urls.append(url)
+            }
+        }
+        LargeImageLoader.prefetchPreviews(urls: urls)
     }
     @Published var isLargeImageViewerOpen: Bool = false
     @Published var currentTagCategoryID: UUID? = nil
@@ -506,6 +537,8 @@ final class PhotoLibraryViewModel: ObservableObject {
     private var transferUndoJournal = TransferUndoJournal(maxDepth: 5)
     private let transferUndoService = TransferUndoService()
     private var pendingTagStoreRefresh = false
+    private var deferredGlobalCountsTask: Task<Void, Never>?
+    private var needsDeferredGlobalCounts = false
 
     @Published var cachedSubfolders: [URL: [URL]] = [:]
     @Published var cachedSubfolderCounts: [URL: Int] = [:]
@@ -678,9 +711,15 @@ final class PhotoLibraryViewModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.pendingTagStoreRefresh = false
-                    self.updateGlobalCounts()
-                    if !self.selectedTagFilters.isEmpty {
-                        self.updateDerivedState()
+                    if self.isLargeImageViewerOpen && self.selectedTagFilters.isEmpty {
+                        // Sidebar tag counts are hidden while the Large Viewer is open;
+                        // defer the O(N) global count scan until tagging pauses or the viewer closes.
+                        self.scheduleDeferredGlobalCounts()
+                    } else {
+                        self.updateGlobalCounts()
+                        if !self.selectedTagFilters.isEmpty {
+                            self.updateDerivedState()
+                        }
                     }
                     self.tagRevision &+= 1
                     self.objectWillChange.send()
@@ -811,8 +850,17 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
     
+    /// O(1) read of the cached selected photo IDs.
+    var selectedPhotoIDs: [UUID] { cachedSelectedPhotoIDs }
+
+    /// O(K) lookup of selected photo sets using `cachedSelectedPhotoIDs` +
+    /// `photoSetIndex` (O(1) empty return during normal arrow-key culling).
     var selectedPhotoSets: [PhotoSet] {
-        photoSets.filter(\.isSelected)
+        guard !cachedSelectedPhotoIDs.isEmpty else { return [] }
+        return cachedSelectedPhotoIDs.compactMap { id in
+            guard let idx = photoSetIndex[id], idx < photoSets.count else { return nil }
+            return photoSets[idx]
+        }
     }
 
     /// O(1) read of the cached selection count. Updated inside
@@ -826,6 +874,7 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     private var cachedSelectedCount: Int = 0
     private var cachedSelectedFileCount: Int = 0
+    private var cachedSelectedPhotoIDs: [UUID] = []
 
     var editedCount: Int { cachedEditedCount }
     var uneditedCount: Int { cachedUneditedCount }
@@ -1758,9 +1807,13 @@ final class PhotoLibraryViewModel: ObservableObject {
         if newValue {
             cachedSelectedCount += 1
             cachedSelectedFileCount += deltaFiles
+            if !cachedSelectedPhotoIDs.contains(id) {
+                cachedSelectedPhotoIDs.append(id)
+            }
         } else {
             cachedSelectedCount = max(0, cachedSelectedCount - 1)
             cachedSelectedFileCount = max(0, cachedSelectedFileCount - deltaFiles)
+            cachedSelectedPhotoIDs.removeAll { $0 == id }
         }
 
         if let filteredIndex = filteredPhotoSetIndex[id],
@@ -1781,6 +1834,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         var selectedCount = 0
         var selectedFiles = 0
         var selectedIDs = Set<UUID>()
+        var orderedSelectedIDs: [UUID] = []
         for i in updated.indices {
             let sel = shouldSelect(updated[i])
             updated[i].isSelected = sel
@@ -1788,6 +1842,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 selectedCount += 1
                 selectedFiles += fileCount(for: updated[i])
                 selectedIDs.insert(updated[i].id)
+                orderedSelectedIDs.append(updated[i].id)
             }
         }
         isMutatingSelectionOnly = true
@@ -1795,6 +1850,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         isMutatingSelectionOnly = false
         cachedSelectedCount = selectedCount
         cachedSelectedFileCount = selectedFiles
+        cachedSelectedPhotoIDs = orderedSelectedIDs
 
         var updatedFiltered = filteredPhotoSets
         for i in updatedFiltered.indices {
@@ -2678,7 +2734,26 @@ final class PhotoLibraryViewModel: ObservableObject {
     
     func closeLargeImageViewer() {
         isLargeImageViewerOpen = false
+        flushDeferredGlobalCountsIfNeeded()
         statusMessage = "Exited viewer mode."
+    }
+
+    private func scheduleDeferredGlobalCounts() {
+        needsDeferredGlobalCounts = true
+        deferredGlobalCountsTask?.cancel()
+        deferredGlobalCountsTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            self.flushDeferredGlobalCountsIfNeeded()
+        }
+    }
+
+    private func flushDeferredGlobalCountsIfNeeded() {
+        deferredGlobalCountsTask?.cancel()
+        deferredGlobalCountsTask = nil
+        guard needsDeferredGlobalCounts else { return }
+        needsDeferredGlobalCounts = false
+        updateGlobalCounts()
     }
     
     private var lastNavDirection: Int = 1
@@ -3222,7 +3297,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                         self?.activeVisionSuggestionPhotoID = nil
                     }
                 }
-                try? await Task.sleep(for: .milliseconds(95))
+                try? await Task.sleep(for: .milliseconds(700))
                 guard !Task.isCancelled, let self, self.visionSuggestionsCache[targetID] == nil else { return }
                 let mlSuggestions = await AutoTagEngine.shared.visionSuggestions(for: previewURL)
                 guard !Task.isCancelled else { return }
@@ -4266,6 +4341,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         // (which they don't, but the invariant is easier to reason about).
         cachedSelectedCount = 0
         cachedSelectedFileCount = 0
+        cachedSelectedPhotoIDs.removeAll(keepingCapacity: true)
 
         for photoSet in photoSets {
             if photoSet.hasEdit {
@@ -4275,6 +4351,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             if photoSet.isSelected {
                 cachedSelectedCount += 1
                 cachedSelectedFileCount += photoSet.allFiles.count
+                cachedSelectedPhotoIDs.append(photoSet.id)
             }
             
             let pick = photoSet.pick ?? 0

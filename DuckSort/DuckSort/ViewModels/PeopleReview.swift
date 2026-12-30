@@ -74,28 +74,47 @@ enum FaceClusters {
             var isMember: [Bool] = []
         }
 
+        // Use a reference-type builder so `matrix.append(contentsOf:)` always
+        // mutates a uniquely-referenced buffer (zero O(N²) CoW cloning!).
+        final class BucketBuilder {
+            var matrix: [Float] = []
+            var names: [String] = []
+            var isMember: [Bool] = []
+            var count: Int = 0
+            init(capacity: Int, dim: Int) {
+                matrix.reserveCapacity(capacity * dim)
+                names.reserveCapacity(capacity)
+                isMember.reserveCapacity(capacity)
+            }
+        }
+
         // Pack confirmed references once per (model, dim) into contiguous row-major
         // matrices so every candidate face evaluates all references in one AMX/SIMD
         // `cblas_sgemv` call instead of `O(faces * references)` scalar `vDSP.dot` calls.
-        var rawBuckets: [ReferenceBucketKey: (matrix: [Float], names: [String], isMember: [Bool], count: Int)] = [:]
+        var rawBuckets: [ReferenceBucketKey: BucketBuilder] = [:]
         for (id, ref) in eligible {
             let dim = ref.embedding.values.count
             guard dim > 0 else { continue }
             let key = ReferenceBucketKey(selection: ref.embedding.selection, dim: dim)
-            var entry = rawBuckets[key] ?? (matrix: [], names: [], isMember: [], count: 0)
-            entry.matrix.append(contentsOf: ref.embedding.values)
-            entry.names.append(ref.name)
-            entry.isMember.append(members.contains(id))
-            entry.count += 1
-            rawBuckets[key] = entry
+            let builder: BucketBuilder
+            if let existing = rawBuckets[key] {
+                builder = existing
+            } else {
+                builder = BucketBuilder(capacity: eligible.count, dim: dim)
+                rawBuckets[key] = builder
+            }
+            builder.matrix.append(contentsOf: ref.embedding.values)
+            builder.names.append(ref.name)
+            builder.isMember.append(members.contains(id))
+            builder.count += 1
         }
-        let buckets: [ReferenceBucketKey: ReferenceBucket] = rawBuckets.mapValues { keyVal in
+        let buckets: [ReferenceBucketKey: ReferenceBucket] = rawBuckets.mapValues { b in
             ReferenceBucket(
-                count: keyVal.count,
-                dim: keyVal.count > 0 ? keyVal.matrix.count / keyVal.count : 0,
-                matrix: keyVal.matrix,
-                names: keyVal.names,
-                isMember: keyVal.isMember
+                count: b.count,
+                dim: b.count > 0 ? b.matrix.count / b.count : 0,
+                matrix: b.matrix,
+                names: b.names,
+                isMember: b.isMember
             )
         }
 
@@ -444,6 +463,23 @@ final class PeopleReview: ObservableObject {
     private(set) var confirmationRevision: UInt64 = 0
     private var suggestionCacheRevision: UInt64 = 0
     private var suggestionCache: (revision: UInt64, entries: [UUID: (name: String, score: Float)?]) = (0, [:])
+    private struct BestMatchBucketKey: Hashable {
+        let selection: FaceModelSelection
+        let dim: Int
+    }
+    private struct BestMatchBucket {
+        let count: Int
+        let dim: Int
+        let matrix: [Float]
+        let names: [String]
+        let isMember: [Bool]
+    }
+    private struct BestMatchMatrixCache {
+        let revision: UInt64
+        let buckets: [BestMatchBucketKey: BestMatchBucket]
+    }
+    private var bestMatchMatrixCache: BestMatchMatrixCache?
+    private var bestMatchScratchScores: [Float] = []
     private var cachedConfirmedPersonNames: [String]?
     @Published var photoFilter: PeoplePhotoFilter = .allWithFaces
     var person: String? {
@@ -1239,20 +1275,93 @@ final class PeopleReview: ObservableObject {
         return computed
     }
 
-    private func bestMatch(for face: ReviewFace) -> (name: String, score: Float)? {
+    private func bestMatchBuckets() -> [BestMatchBucketKey: BestMatchBucket] {
+        if let cache = bestMatchMatrixCache, cache.revision == suggestionCacheRevision {
+            return cache.buckets
+        }
         let activeMembers: Set<UUID> = (scope == .global || activeGroups.isEmpty)
             ? []
             : Set(activeGroups.flatMap { roster.members[$0] ?? [] })
-        var member: (name: String, score: Float)?
-        var outsider: (name: String, score: Float)?
+
+        // Reference-type builder prevents Swift value-type CoW from cloning the
+        // entire 43 MB matrix on every single iteration (which was O(N²) = 450 GB!).
+        final class BucketBuilder {
+            var matrix: [Float] = []
+            var names: [String] = []
+            var isMember: [Bool] = []
+            var count: Int = 0
+            init(capacity: Int, dim: Int) {
+                matrix.reserveCapacity(capacity * dim)
+                names.reserveCapacity(capacity)
+                isMember.reserveCapacity(capacity)
+            }
+        }
+
+        var raw: [BestMatchBucketKey: BucketBuilder] = [:]
         for (id, reference) in references {
             let included = scope != .global && activeMembers.contains(id)
             if scope == .groupOnly && !included { continue }
-            guard let score = try? reference.embedding.similarity(to: face.embedding), score > 0 else { continue }
-            if included {
-                if score > (member?.score ?? 0) { member = (reference.name, score) }
+            let dim = reference.embedding.values.count
+            guard dim > 0 else { continue }
+            let key = BestMatchBucketKey(selection: reference.embedding.selection, dim: dim)
+            let builder: BucketBuilder
+            if let existing = raw[key] {
+                builder = existing
+            } else {
+                builder = BucketBuilder(capacity: references.count, dim: dim)
+                raw[key] = builder
+            }
+            builder.matrix.append(contentsOf: reference.embedding.values)
+            builder.names.append(reference.name)
+            builder.isMember.append(included)
+            builder.count += 1
+        }
+        let buckets = raw.mapValues { b in
+            BestMatchBucket(count: b.count, dim: b.count > 0 ? b.matrix.count / b.count : 0, matrix: b.matrix, names: b.names, isMember: b.isMember)
+        }
+        bestMatchMatrixCache = BestMatchMatrixCache(revision: suggestionCacheRevision, buckets: buckets)
+        return buckets
+    }
+
+    private func bestMatch(for face: ReviewFace) -> (name: String, score: Float)? {
+        let dim = face.embedding.values.count
+        guard dim > 0 else { return nil }
+        let key = BestMatchBucketKey(selection: face.embedding.selection, dim: dim)
+        guard let bucket = bestMatchBuckets()[key], bucket.count > 0 else { return nil }
+
+        if bestMatchScratchScores.count < bucket.count {
+            bestMatchScratchScores = [Float](repeating: 0, count: max(bucket.count, 64))
+        }
+        face.embedding.values.withUnsafeBufferPointer { xBuf in
+            bucket.matrix.withUnsafeBufferPointer { mBuf in
+                bestMatchScratchScores.withUnsafeMutableBufferPointer { sBuf in
+                    cblas_sgemv(
+                        CblasRowMajor,
+                        CblasNoTrans,
+                        Int32(bucket.count),
+                        Int32(bucket.dim),
+                        1.0,
+                        mBuf.baseAddress,
+                        Int32(bucket.dim),
+                        xBuf.baseAddress,
+                        1,
+                        0.0,
+                        sBuf.baseAddress,
+                        1
+                    )
+                }
+            }
+        }
+
+        var member: (name: String, score: Float)?
+        var outsider: (name: String, score: Float)?
+        for r in 0..<bucket.count {
+            let score = bestMatchScratchScores[r]
+            guard score > 0 else { continue }
+            if bucket.isMember[r] {
+                if score > (member?.score ?? 0) { member = (bucket.names[r], score) }
             } else if score > (outsider?.score ?? 0) {
-                outsider = (reference.name, score)
+                outsider = (bucket.names[r], score)
             }
         }
         guard let member else { return outsider }

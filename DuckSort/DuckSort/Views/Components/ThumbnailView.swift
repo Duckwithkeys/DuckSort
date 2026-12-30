@@ -47,11 +47,9 @@ struct ThumbnailView: View {
         Color.clear
             .overlay {
                 if let image = displayedImage {
-                    CALayerThumbnailView(
-                        image: image,
-                        cornerRadius: cornerRadius,
-                        contentMode: contentMode
-                    )
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
                 } else {
                     ZStack {
                         RoundedRectangle(cornerRadius: cornerRadius)
@@ -74,6 +72,7 @@ struct ThumbnailView: View {
                     }
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
             let initialPeek = url.flatMap {
                 ThumbnailCache.global.peekImage(for: $0, size: bucketed)

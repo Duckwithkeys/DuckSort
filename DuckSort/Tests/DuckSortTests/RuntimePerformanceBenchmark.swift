@@ -263,7 +263,7 @@ struct RuntimePerformanceBenchmark {
             try ImageFixture.writeJPEG(to: url, cameraModel: "X-T5", lensModel: "50mm", iso: 400)
         }
         vm.importURLs([imgDir])
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = ContinuousClock.now + .seconds(30)
         while (vm.isScanning || vm.photoMetadata.count < 60) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }

@@ -32,18 +32,26 @@ struct ContentView: View {
     @State private var hoverToolbarRating: Int? = nil
     @State private var hoverEdit: Bool = false
     @State private var hoverFlag: Bool = false
+    @State private var isWindowFullScreen: Bool = false
 
 
 
     var body: some View {
         ErrorBoundaryView(errorMessage: nil) {
             MainLayout(viewModel: viewModel)
-                .disabled(viewModel.isApplyingPeople)
+                .disabled(viewModel.isApplyingPeople && !viewModel.isLargeImageViewerOpen)
         }
         .tint(preferences.customAccent.color)
-        .background(WindowConfigurator { window in
-            FloatingWindowManager.shared.registerMainWindow(window, for: viewModel)
-        })
+        .background(WindowConfigurator(
+            onAttach: { window in
+                FloatingWindowManager.shared.registerMainWindow(window, for: viewModel)
+            },
+            onFullScreenChange: { fullScreen in
+                if isWindowFullScreen != fullScreen {
+                    isWindowFullScreen = fullScreen
+                }
+            }
+        ))
         .background(PeopleAnalysis(library: viewModel))
         .focusedSceneObject(viewModel)
         .frame(minWidth: 920, minHeight: 640)
@@ -51,7 +59,11 @@ struct ContentView: View {
         .toolbar { mainToolbar }
         .overlay {
             if viewModel.isLargeImageViewerOpen {
-                LargeImageViewer(viewModel: viewModel, isOverlayActive: showOnboarding)
+                LargeImageViewer(
+                    viewModel: viewModel,
+                    isOverlayActive: showOnboarding,
+                    isFullScreen: isWindowFullScreen
+                )
                     .transition(.opacity)
             }
         }
@@ -164,6 +176,35 @@ struct ContentView: View {
                         }
                     }
                     .id(formatKey)
+                }
+            }
+
+            if isWindowFullScreen {
+                ToolbarSpacer(.flexible, placement: .primaryAction)
+
+                ToolbarItem(placement: .primaryAction) {
+                    let ddShortcut = (viewModel.duckDevelopHotkey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+                    Button {
+                        viewModel.openSelectedInDuckDevelop()
+                    } label: {
+                        Label("Open in DuckDevelop", systemImage: "camera.aperture")
+                    }
+                    .help(ddShortcut.isEmpty ? "Open in DuckDevelop" : "Open in DuckDevelop (\(ddShortcut))")
+                }
+
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            viewModel.isInspectorOpen.toggle()
+                        }
+                    } label: {
+                        Label(
+                            viewModel.isInspectorOpen ? "Hide Inspector" : "Show Inspector",
+                            systemImage: "sidebar.right"
+                        )
+                        .foregroundStyle(viewModel.isInspectorOpen ? Theme.Color.accent : Theme.Color.textPrimary)
+                    }
+                    .help(viewModel.isInspectorOpen ? "Hide Inspector (I)" : "Show Inspector (I)")
                 }
             }
         } else {
@@ -441,7 +482,24 @@ struct PhotoKeyboardShortcuts {
     func handle(_ event: NSEvent, firstResponder: NSResponder?,
                 toggleShortcut: String? = nil, editorShortcut: String? = nil,
                 duckDevelopShortcut: String? = nil) -> Bool {
-        guard !viewModel.isApplyingPeople else { return false }
+        if viewModel.isApplyingPeople {
+            // Allow read-only arrow navigation in Viewer mode while the previous
+            // photo's People XMP write finishes in the background so rapid tag +
+            // arrow-key culling never stalls or drops keypresses.
+            if viewModel.isLargeImageViewerOpen && !isEditingText(firstResponder) {
+                switch event.keyCode {
+                case 123, 126:
+                    viewModel.navigateFocusedPhoto(delta: -1)
+                    return true
+                case 124, 125:
+                    viewModel.navigateFocusedPhoto(delta: 1)
+                    return true
+                default:
+                    break
+                }
+            }
+            return false
+        }
         guard !isEditingText(firstResponder) else { return false }
 
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -874,27 +932,80 @@ private struct PeopleToolbarMenu: View {
 // MARK: - Window Configurator
 struct WindowConfigurator: NSViewRepresentable {
     var onAttach: ((NSWindow) -> Void)? = nil
+    var onFullScreenChange: ((Bool) -> Void)? = nil
+
+    @MainActor
+    final class Coordinator {
+        private weak var observedWindow: NSWindow?
+        nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+        var onFullScreenChange: ((Bool) -> Void)?
+
+        func observe(_ window: NSWindow) {
+            guard observedWindow !== window else { return }
+            teardown()
+            observedWindow = window
+            let initial = window.styleMask.contains(.fullScreen)
+            onFullScreenChange?(initial)
+
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.onFullScreenChange?(true) }
+            })
+            observers.append(nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.onFullScreenChange?(true) }
+            })
+            observers.append(nc.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.onFullScreenChange?(false) }
+            })
+            observers.append(nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.onFullScreenChange?(false) }
+            })
+        }
+
+        func teardown() {
+            let nc = NotificationCenter.default
+            for obs in observers { nc.removeObserver(obs) }
+            observers.removeAll()
+            observedWindow = nil
+        }
+
+        deinit {
+            let nc = NotificationCenter.default
+            for obs in observers { nc.removeObserver(obs) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        context.coordinator.onFullScreenChange = onFullScreenChange
         DispatchQueue.main.async {
-            configure(view.window)
+            configure(view.window, coordinator: context.coordinator)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onFullScreenChange = onFullScreenChange
         DispatchQueue.main.async {
-            configure(nsView.window)
+            configure(nsView.window, coordinator: context.coordinator)
         }
     }
 
-    private func configure(_ window: NSWindow?) {
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
+
+    private func configure(_ window: NSWindow?, coordinator: Coordinator) {
         guard let window else { return }
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.styleMask.insert(.fullSizeContentView)
         window.backgroundColor = NSColor(Theme.Color.background)
+        coordinator.observe(window)
         onAttach?(window)
     }
 }

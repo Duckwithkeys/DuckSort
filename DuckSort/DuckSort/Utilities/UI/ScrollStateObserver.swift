@@ -37,12 +37,20 @@ final class ScrollStateObserver: ObservableObject {
     /// live-scroll notifications so `isScrolling` is always exact on macOS.
     func notifyScrollActivity() {
         if !isScrolling { isScrolling = true }
-        scheduleScrollEnd()
+        scheduleScrollEnd(delay: 0.12)
     }
 
-    private func scheduleScrollEnd() {
+    /// Called when stepping through photos with arrow keys so filmstrip/grid
+    /// cells pause heavy Stage-2 Retina upgrades and disk-cache writes while
+    /// scrubbing, then upgrade cleanly once navigation settles.
+    func notifyKeyScrubActivity() {
+        if !isScrolling { isScrolling = true }
+        scheduleScrollEnd(delay: 0.35)
+    }
+
+    private func scheduleScrollEnd(delay: TimeInterval = 0.12) {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: false) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isScrolling else { return }
                 self.isScrolling = false
