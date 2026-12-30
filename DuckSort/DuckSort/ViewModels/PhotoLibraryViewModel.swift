@@ -4321,9 +4321,10 @@ final class PhotoLibraryViewModel: ObservableObject {
                     directByPath[path, default: []].append(set.id)
                 }
                 if set.mediaFiles.count > 1 {
+                    var seenExtraPaths: Set<String> = []
                     for file in set.mediaFiles {
                         let p = file.deletingLastPathComponent().standardizedFileURL.path
-                        if p != path {
+                        if p != path && seenExtraPaths.insert(p).inserted {
                             directByPath[p, default: []].append(set.id)
                         }
                     }

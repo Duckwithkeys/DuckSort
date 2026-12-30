@@ -117,6 +117,7 @@ struct RuntimePerformanceBenchmark {
             store.setTagsBatch(batch)
         }
         print("[BENCH] TagStore.setTagsBatch objectWillChange fires: \(publishCount)")
+        #expect(publishCount == 1)
         #expect(store.assignments.count == 3000)
     }
 
@@ -262,10 +263,11 @@ struct RuntimePerformanceBenchmark {
             try ImageFixture.writeJPEG(to: url, cameraModel: "X-T5", lensModel: "50mm", iso: 400)
         }
         vm.importURLs([imgDir])
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(20)
         while (vm.isScanning || vm.photoMetadata.count < 60) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }
+        #expect(vm.photoMetadata.count == 60)
         let sets = vm.photoSets
         for (i, ps) in sets.enumerated() {
             let f = ReviewFace(box: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
@@ -289,5 +291,48 @@ struct RuntimePerformanceBenchmark {
         print(String(format: "[BENCH] %-50s %8.2f ms", ("applyConfirmedTags (60 real JPEGs + XMP)" as NSString).utf8String!, ms))
         #expect(result.changed.count == 60)
         #expect(result.failures.isEmpty)
+    }
+
+    @Test("12. pendingConfirmedTagCount invalidates when a tag is renamed")
+    @MainActor
+    func testPendingConfirmedTagCountInvalidatesOnTagRename() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vm = PhotoLibraryViewModel.makeForTesting(in: root)
+        let photoURL = root.appendingPathComponent("IMG_0001.jpg")
+        let set = PhotoSet(baseName: "IMG_0001", mediaFiles: [photoURL], editPath: nil)
+        vm.photoSets = [set]
+
+        let emb = try FaceEmbedding(selection: .init(), values: [1] + Array(repeating: 0, count: 127))
+        let face = ReviewFace(box: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+        vm.peopleReview.seedFacesForTesting([set.id: [face]])
+        vm.peopleReview.confirm("Alex", for: face)
+
+        let tag = vm.tagStore.ensureTag(named: "Alex")
+        vm.tagStore.setTags([tag.id], for: set.id)
+        #expect(vm.pendingConfirmedTagCount() == 0)
+
+        var renamed = tag
+        renamed.name = "Alexander"
+        vm.tagStore.updateTag(renamed)
+        #expect(vm.pendingConfirmedTagCount() == 1)
+    }
+
+    @Test("13. FaceCropLoader.cachedCrop uses ThumbnailSource.peek and hits after crop")
+    func testFaceCropLoaderCachedCropUsesPeek() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("face.jpg")
+        try ImageFixture.writeJPEG(to: url, cameraModel: "X-T5", lensModel: "50mm", iso: 400)
+
+        let loader = FaceCropLoader()
+        let box = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4)
+        #expect(loader.cachedCrop(box, at: url) == nil)
+
+        let cropped = try await loader.crop(box, at: url)
+        let cached = loader.cachedCrop(box, at: url)
+        #expect(cached != nil)
+        #expect(cached?.width == cropped.width)
+        #expect(cached?.height == cropped.height)
     }
 }

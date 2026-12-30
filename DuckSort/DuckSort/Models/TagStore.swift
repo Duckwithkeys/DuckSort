@@ -13,7 +13,9 @@ import SwiftUI
 final class TagStore: ObservableObject {
 
     @Published private(set) var categories: [TagCategory] = []
-    @Published private(set) var tags: [CustomTag] = []
+    @Published private(set) var tags: [CustomTag] = [] {
+        didSet { assignmentsRevision &+= 1 }
+    }
     @Published private(set) var assignments: [UUID: PhotoTagAssignment] = [:] {
         didSet { assignmentsRevision &+= 1 }
     }
@@ -297,8 +299,15 @@ final class TagStore: ObservableObject {
 
     func deleteTag(id: UUID) {
         tags.removeAll { $0.id == id }
-        for key in assignments.keys {
-            assignments[key]?.tagIDs.remove(id)
+        var next = assignments
+        var didMutateAssignments = false
+        for key in next.keys {
+            if next[key]?.tagIDs.remove(id) != nil {
+                didMutateAssignments = true
+            }
+        }
+        if didMutateAssignments {
+            assignments = next
         }
         updateIndexes()
         save()
