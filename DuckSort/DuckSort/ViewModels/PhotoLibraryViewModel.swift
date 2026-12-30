@@ -40,11 +40,15 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var photoSets: [PhotoSet] = [] {
         didSet {
             guard !isMutatingSelectionOnly else { return }
+            photoLibraryRevision &+= 1
             rebuildPhotoSetIndex()
             updateGlobalCounts()
             setNeedsDerivedUpdate()
         }
     }
+    private var photoLibraryRevision: UInt64 = 0
+    private var cachedPendingConfirmed: (photoRev: UInt64, peopleRev: UInt64, tagRev: UInt64, count: Int)?
+    private var directPhotoIDsByFolderPath: [String: [UUID]] = [:]
 
     /// O(1) lookup of a photo set's index in `photoSets` by its ID. Rebuilt
     /// inside the `photoSets` didSet so it stays in sync with the published
@@ -647,7 +651,6 @@ final class PhotoLibraryViewModel: ObservableObject {
                         self.speedCullingEnabled = preferences.speedCullingEnabled
                     }
                     self.syncFolderWatcherState()
-                    self.updateDerivedState()
                 }
             }
             .store(in: &cancellables)
@@ -2918,21 +2921,36 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func pendingConfirmedTagCount() -> Int {
         guard !peopleReview.confirmed.isEmpty else { return 0 }
+        let pRev = photoLibraryRevision
+        let cRev = peopleReview.confirmationRevision
+        let tRev = tagStore.assignmentsRevision
+        if let cached = cachedPendingConfirmed,
+           cached.photoRev == pRev,
+           cached.peopleRev == cRev,
+           cached.tagRev == tRev {
+            return cached.count
+        }
         var count = 0
         for photo in photoSets {
             guard let faces = peopleReview.faces[photo.id] else { continue }
-            var assignedTags: [CustomTag]?
+            var assignedLowercased: Set<String>?
             for face in faces {
                 guard let name = peopleReview.confirmed[face.id] else { continue }
-                let tags = assignedTags ?? tagStore.assignedTags(for: photo.id)
-                assignedTags = tags
-                let normalized = name.lowercased()
-                if !tags.contains(where: { $0.name.lowercased() == normalized }) {
+                let assigned: Set<String>
+                if let existing = assignedLowercased {
+                    assigned = existing
+                } else {
+                    let built = Set(tagStore.assignedTags(for: photo.id).map { $0.name.lowercased() })
+                    assignedLowercased = built
+                    assigned = built
+                }
+                if !assigned.contains(name.lowercased()) {
                     count += 1
                     break
                 }
             }
         }
+        cachedPendingConfirmed = (pRev, cRev, tRev, count)
         return count
     }
 
@@ -3190,8 +3208,9 @@ final class PhotoLibraryViewModel: ObservableObject {
         guard !ids.isEmpty else { return }
         let before = captureState(for: ids)
         let targets: [PhotoSet] = ids.compactMap { photoSetIndex[$0].map { photoSets[$0] } }
-        for photo in targets {
-            commitTagChange([], for: photo, remove: true)
+        let batch = targets.map { (photo: $0, tagIDs: Set<UUID>(), remove: true) }
+        if !batch.isEmpty {
+            commitTagChanges(batch)
         }
         statusMessage = "Cleared tags on \(ids.count) photo set\(ids.count == 1 ? "" : "s")."
         registerUndo(beforeStates: before, actionName: "Clear Tags")
@@ -4191,6 +4210,23 @@ final class PhotoLibraryViewModel: ObservableObject {
 
         if needsFolderRebuild {
             lastFolderIndexKey = currentFolderKey
+            var directByPath: [String: [UUID]] = [:]
+            directByPath.reserveCapacity(photoSetsBySubfolder.count)
+            for set in photoSets {
+                let path = set.parentDirectoryPath
+                if let path, !path.isEmpty {
+                    directByPath[path, default: []].append(set.id)
+                }
+                if set.mediaFiles.count > 1 {
+                    for file in set.mediaFiles {
+                        let p = file.deletingLastPathComponent().standardizedFileURL.path
+                        if p != path {
+                            directByPath[p, default: []].append(set.id)
+                        }
+                    }
+                }
+            }
+            self.directPhotoIDsByFolderPath = directByPath
             let folderIndex = FolderTreeIndex.build(
                 from: photoSetsBySubfolder,
                 sourceDirectories: sourceDirectories
@@ -4239,35 +4275,20 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     /// True if `folder` contains any photo set directly (the photo set's
-    /// parent directory equals `folder`). O(n) but typically only called
-    /// once per row when first expanding; cheap because the typical
-    /// sub-tree size is small.
+    /// parent directory equals `folder`). Backed by `directPhotoIDsByFolderPath`
+    /// for O(1) lookup without re-scanning all photo sets or canonicalizing URLs.
     func hasPhotosDirectly(in folder: URL) -> Bool {
         let folderPath = folder.standardizedFileURL.path
-        for set in photoSets {
-            for file in set.mediaFiles {
-                if file.deletingLastPathComponent().standardizedFileURL.path == folderPath {
-                    return true
-                }
-            }
-        }
-        return false
+        return !(directPhotoIDsByFolderPath[folderPath]?.isEmpty ?? true)
     }
 
     /// Returns photo sets whose media files are directly inside `folder`
-    /// (not inside a subfolder of `folder`). Used by the file-level tree
-    /// leaf nodes so users can drill down to individual photos.
-    ///
-    /// When a folder is expanded in the sidebar, this method is called once
-    /// and the result is cached in `@State` so expanding/collapsing doesn't
-    /// re-scan on every render.
+    /// (not inside a subfolder of `folder`). O(K) in the number of photos
+    /// directly in `folder` instead of O(N) over the entire library.
     func photoSetsDirectlyIn(folder: URL) -> [PhotoSet] {
         let folderPath = folder.standardizedFileURL.path
-        return photoSets.filter { set in
-            set.mediaFiles.contains { file in
-                file.deletingLastPathComponent().standardizedFileURL.path == folderPath
-            }
-        }
+        guard let ids = directPhotoIDsByFolderPath[folderPath] else { return [] }
+        return ids.compactMap { photoSetIndex[$0].map { photoSets[$0] } }
     }
 
     // MARK: - Insights

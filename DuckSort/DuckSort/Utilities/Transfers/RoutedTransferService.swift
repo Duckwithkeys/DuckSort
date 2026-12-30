@@ -93,8 +93,8 @@ actor RoutedTransferService {
         // regardless of what produced the folder. `executeJob` re-checks the
         // sidecar folder separately, since it's derived from CollisionResolver's
         // resolved `dest`, not directly from one of these folders.
-        let allRoutedFolders = routingResults.flatMap(\.folders)
-        try Self.verifyContained(allRoutedFolders, under: plan.baseDestination)
+        let uniqueRoutedFolders = Array(Set(routingResults.flatMap(\.folders)))
+        try Self.verifyContained(uniqueRoutedFolders, under: plan.baseDestination)
 
         // 1. Pre-walk & compute multipliers
         var walkItems: [FileWalkItem] = []
@@ -112,7 +112,7 @@ actor RoutedTransferService {
         //    stat() syscalls into chunks sized to activeProcessorCount.
         let totalBytes = await Self.chunkedTotalBytes(items: walkItems)
 
-        try Self.verifyExistingAncestorContainment(allRoutedFolders, under: plan.baseDestination, fileManager: fm)
+        try Self.verifyExistingAncestorContainment(uniqueRoutedFolders, under: plan.baseDestination, fileManager: fm)
         var resolver = CollisionResolver()
         var jobs: [RoutedJob] = []
         jobs.reserveCapacity(routingResults.reduce(0) { $0 + $1.folders.count * $1.routed.photoSet.allFiles.count })
@@ -140,29 +140,27 @@ actor RoutedTransferService {
         }
 
         var createdDirectories: [URL] = []
-        for result in routingResults {
-            for folder in result.folders {
-                // Walk up while directories don't exist yet (guaranteed to stop
-                // at or below `plan.baseDestination`, which already exists).
-                var pendingNew: [URL] = []
-                var cursor = folder.standardizedFileURL
-                while !fm.fileExists(atPath: cursor.path) && cursor.path != "/" {
-                    pendingNew.append(cursor)
-                    cursor = cursor.deletingLastPathComponent().standardizedFileURL
-                }
-                let existed = fm.fileExists(atPath: folder.path)
-                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                if !existed { foldersCreated += 1 }
-                // Now that they exist on disk, resolve symlinks uniformly so
-                // `/var` vs `/private/var` matches `plan.baseDestination`.
-                for dir in pendingNew {
-                    createdDirectories.append(dir.resolvingSymlinksInPath().standardizedFileURL)
-                }
+        for folder in uniqueRoutedFolders {
+            // Walk up while directories don't exist yet (guaranteed to stop
+            // at or below `plan.baseDestination`, which already exists).
+            var pendingNew: [URL] = []
+            var cursor = folder.standardizedFileURL
+            while !fm.fileExists(atPath: cursor.path) && cursor.path != "/" {
+                pendingNew.append(cursor)
+                cursor = cursor.deletingLastPathComponent().standardizedFileURL
+            }
+            let existed = fm.fileExists(atPath: folder.path)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            if !existed { foldersCreated += 1 }
+            // Now that they exist on disk, resolve symlinks uniformly so
+            // `/var` vs `/private/var` matches `plan.baseDestination`.
+            for dir in pendingNew {
+                createdDirectories.append(dir.resolvingSymlinksInPath().standardizedFileURL)
             }
         }
 
         // 5b. Re-verify with symlinks resolved after creation as defense-in-depth.
-        try Self.verifyResolvedContainment(allRoutedFolders, under: plan.baseDestination)
+        try Self.verifyResolvedContainment(uniqueRoutedFolders, under: plan.baseDestination)
 
         // 6. Execute jobs in bounded concurrent task group
         let limit = plan.embedMetadata ? 3 : min(8, ProcessInfo.processInfo.activeProcessorCount)
@@ -396,8 +394,12 @@ actor RoutedTransferService {
     /// see `verifyResolvedContainment` for that.
     static func verifyContained(_ folders: [URL], under base: URL) throws {
         let basePath = base.standardizedFileURL.path
+        var seenURLs = Set<URL>()
+        var seenPaths = Set<String>()
         for folder in folders {
+            guard seenURLs.insert(folder).inserted else { continue }
             let folderPath = folder.standardizedFileURL.path
+            guard seenPaths.insert(folderPath).inserted else { continue }
             guard Self.isContained(folderPath, under: basePath) else {
                 throw TransferError.destinationEscapesBase(folder)
             }
@@ -425,8 +427,13 @@ actor RoutedTransferService {
         fileManager fm: FileManager = .default
     ) throws {
         let basePath = base.resolvingSymlinksInPath().path
+        var seenURLs = Set<URL>()
+        var seenPaths = Set<String>()
         for folder in folders {
-            var probe = folder.standardizedFileURL
+            guard seenURLs.insert(folder).inserted else { continue }
+            let standardized = folder.standardizedFileURL
+            guard seenPaths.insert(standardized.path).inserted else { continue }
+            var probe = standardized
             while !fm.fileExists(atPath: probe.path) && probe.path != "/" {
                 let parent = probe.deletingLastPathComponent()
                 if parent.path == probe.path { break }
@@ -441,8 +448,13 @@ actor RoutedTransferService {
 
     static func verifyResolvedContainment(_ folders: [URL], under base: URL) throws {
         let basePath = base.resolvingSymlinksInPath().path
+        var seenURLs = Set<URL>()
+        var seenPaths = Set<String>()
         for folder in folders {
-            let real = folder.resolvingSymlinksInPath().path
+            guard seenURLs.insert(folder).inserted else { continue }
+            let standardized = folder.standardizedFileURL
+            guard seenPaths.insert(standardized.path).inserted else { continue }
+            let real = standardized.resolvingSymlinksInPath().path
             guard Self.isContained(real, under: basePath) else {
                 throw TransferError.destinationEscapesBase(folder)
             }

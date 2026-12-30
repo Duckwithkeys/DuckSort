@@ -430,9 +430,14 @@ enum PeoplePhotoFilter: Hashable, Sendable {
 
 @MainActor
 final class PeopleReview: ObservableObject {
-    @Published private(set) var faces: [UUID: [ReviewFace]] = [:]
+    @Published private(set) var faces: [UUID: [ReviewFace]] = [:] {
+        didSet { confirmationRevision &+= 1 }
+    }
     @Published private(set) var failures: [UUID: String] = [:]
-    @Published private(set) var confirmed: [UUID: String] = [:]
+    @Published private(set) var confirmed: [UUID: String] = [:] {
+        didSet { confirmationRevision &+= 1 }
+    }
+    private(set) var confirmationRevision: UInt64 = 0
     @Published var photoFilter: PeoplePhotoFilter = .allWithFaces
     var person: String? {
         get {
@@ -614,10 +619,15 @@ final class PeopleReview: ObservableObject {
         }
         let linked = Set(linkedFaces.values.joined())
         let available = unresolved.flatMap { $0.map(\.id) }
-        let visible = Set(available)
+        var orderIndex: [UUID: Int] = [:]
+        orderIndex.reserveCapacity(available.count)
+        for (idx, id) in available.enumerated() {
+            orderIndex[id] = idx
+        }
         let saved = linkedFaces.compactMap { person, ids -> FaceSet? in
-            guard ids.count > 1, ids.isSubset(of: visible) else { return nil }
-            return FaceSet(person: person, ids: available.filter(ids.contains))
+            guard ids.count > 1, ids.allSatisfy({ orderIndex[$0] != nil }) else { return nil }
+            let ordered = ids.sorted { (orderIndex[$0] ?? Int.max) < (orderIndex[$1] ?? Int.max) }
+            return FaceSet(person: person, ids: ordered)
         }.sorted { $0.ids.count > $1.ids.count }
         let occupied = order.map { photo in Set((faces[photo] ?? []).compactMap { confirmed[$0.id] }) }
         let candidates = unresolved.map { $0.filter { !linked.contains($0.id) } }
@@ -1284,10 +1294,17 @@ final class PeopleReview: ObservableObject {
                 let restored = try await worker.restoreAll(batchInput, in: store, selection: selection, directory: directory)
                 guard !Task.isCancelled, token == generation else { return }
                 AppLogger.vision.info("People scan restored \(restored.saved.count)/\(batchInput.count) photos (\(restored.failures.count) failures)")
+                // Batch-apply restored dictionaries into local copies first so
+                // `@Published` properties fire once instead of O(N * F) times.
+                var nextFailures = failures
                 for (id, failure) in restored.failures {
-                    failures[id] = failure
+                    nextFailures[id] = failure
                     AppLogger.vision.warning("People restore failed for \(id): \(failure)")
                 }
+                var nextFaces = faces
+                var nextConfirmed = confirmed
+                var nextReferences = references
+                var nextIgnored = ignored
                 for (id, file) in restored.records {
                     records[id] = file
                     let saved = restored.saved[id]
@@ -1296,16 +1313,21 @@ final class PeopleReview: ObservableObject {
                     }
                     guard let saved else { continue }
                     completedPasses[id] = saved.completed ?? [.yuNet]
-                    faces[id] = saved.faces
+                    nextFaces[id] = saved.faces
                     for face in saved.faces {
                         if let name = saved.confirmed[face.id] {
-                            confirmed[face.id] = name
-                            references[face.id] = FaceReference(name: name, embedding: face.embedding)
+                            nextConfirmed[face.id] = name
+                            nextReferences[face.id] = FaceReference(name: name, embedding: face.embedding)
                         } else if saved.ignored.contains(face.id) {
-                            ignored.insert(face.id)
+                            nextIgnored.insert(face.id)
                         }
                     }
                 }
+                if !restored.failures.isEmpty { failures = nextFailures }
+                faces = nextFaces
+                confirmed = nextConfirmed
+                references = nextReferences
+                ignored = nextIgnored
                 if let currentFocused = focused {
                     if currentFocused != inspectedPhotoID && !hasDetectedFaces(for: currentFocused) {
                         focused = autoFocusCandidate(in: photos)

@@ -251,13 +251,14 @@ actor DuckDevelopExportService {
         guard !manifestJobs.isEmpty else { return result }
 
         // Enforce strict containment inside baseDestination before creating any directories.
+        let uniqueTargetFolders = Array(Set(allTargetFolders))
         do {
-            try RoutedTransferService.verifyContained(allTargetFolders, under: plan.baseDestination)
-            try RoutedTransferService.verifyExistingAncestorContainment(allTargetFolders, under: plan.baseDestination, fileManager: fm)
-            for folder in Set(allTargetFolders) {
+            try RoutedTransferService.verifyContained(uniqueTargetFolders, under: plan.baseDestination)
+            try RoutedTransferService.verifyExistingAncestorContainment(uniqueTargetFolders, under: plan.baseDestination, fileManager: fm)
+            for folder in uniqueTargetFolders {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             }
-            try RoutedTransferService.verifyResolvedContainment(allTargetFolders, under: plan.baseDestination)
+            try RoutedTransferService.verifyResolvedContainment(uniqueTargetFolders, under: plan.baseDestination)
         } catch {
             result.launchError = error.localizedDescription
             return result

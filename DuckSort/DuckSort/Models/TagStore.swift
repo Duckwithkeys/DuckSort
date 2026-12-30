@@ -14,7 +14,10 @@ final class TagStore: ObservableObject {
 
     @Published private(set) var categories: [TagCategory] = []
     @Published private(set) var tags: [CustomTag] = []
-    @Published private(set) var assignments: [UUID: PhotoTagAssignment] = [:]
+    @Published private(set) var assignments: [UUID: PhotoTagAssignment] = [:] {
+        didSet { assignmentsRevision &+= 1 }
+    }
+    private(set) var assignmentsRevision: UInt64 = 0
 
 
     private let storeURL: URL
@@ -158,8 +161,12 @@ final class TagStore: ObservableObject {
         let removedTagIDs = Set(tags.filter { $0.categoryID == id }.map(\.id))
         categories.removeAll { $0.id == id }
         tags.removeAll { $0.categoryID == id }
-        for key in assignments.keys {
-            assignments[key]?.tagIDs.subtract(removedTagIDs)
+        if !removedTagIDs.isEmpty {
+            var next = assignments
+            for key in next.keys {
+                next[key]?.tagIDs.subtract(removedTagIDs)
+            }
+            assignments = next
         }
         updateIndexes()
         save()
@@ -390,15 +397,18 @@ final class TagStore: ObservableObject {
     }
 
     func setTagsBatch(_ batch: [UUID: Set<UUID>]) {
+        guard !batch.isEmpty else { return }
+        var next = assignments
         for (photoSetID, tagIDs) in batch {
             let filtered = tagIDs.filter { tagsByID[$0] != nil }
             assignedTagsCache.removeValue(forKey: photoSetID)
             if filtered.isEmpty {
-                assignments.removeValue(forKey: photoSetID)
+                next.removeValue(forKey: photoSetID)
             } else {
-                assignments[photoSetID] = PhotoTagAssignment(photoSetID: photoSetID, tagIDs: Set(filtered))
+                next[photoSetID] = PhotoTagAssignment(photoSetID: photoSetID, tagIDs: Set(filtered))
             }
         }
+        assignments = next
         save()
     }
 

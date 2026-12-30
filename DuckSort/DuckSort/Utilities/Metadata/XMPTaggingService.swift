@@ -8,6 +8,7 @@
 //  that reads standard XMP.
 //
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 
@@ -154,14 +155,14 @@ struct XMPTaggingService: Sendable {
 
     // Only a missing path allows fallback. Let the reader/writer reject unsafe
     // or inaccessible entries, including dangling symbolic links.
+    // Uses stack-allocated POSIX lstat() to avoid ObjC NSDictionary/NSError
+    // allocations on the 99% case where a per-file `.RAW.xmp` does not exist.
     nonisolated private static func sidecarExists(_ url: URL) -> Bool {
-        do {
-            _ = try FileManager.default.attributesOfItem(atPath: url.path)
-            return true
-        } catch CocoaError.fileReadNoSuchFile {
-            return false
-        } catch {
-            return true
+        var st = stat()
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            if lstat(path, &st) == 0 { return true }
+            return errno != ENOENT && errno != ENOTDIR
         }
     }
 
