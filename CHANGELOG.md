@@ -413,6 +413,25 @@ Smarter DuckDevelop routed exports for Apple Photos and per-person delivery, fla
 
 ---
 
+## [v2.4.0] — 2026-12-29
+
+Major runtime, People, Grid, and Large Image Viewer performance overhaul — delivering smoother 120 Hz zooming, faster GPU-direct thumbnail rendering, and dramatic speedups on large shoots without reducing photo resolution.
+
+### ⚡ Grid & Large Image Viewer Speedups
+
+- **120 Hz GPU-Direct Zoom & Pan:** The Large Image Viewer now renders images directly on a hardware `CALayer` and drives pinch/scroll/double-click zoom and pan via `CATransform3D`, cutting SwiftUI view invalidations by over **700×** during zooming while keeping full photo resolution.
+- **GPU-Native 32-Bit BGRA Thumbnails:** Grid thumbnails (including warm disk-cache hits) are normalized off the main thread into macOS's native 32-bit BGRA format and painted directly onto `CALayer`s, eliminating main-thread pixel swizzling while preserving alpha on transparent images.
+- **O(1) Grid & Filmstrip Diffing:** Replaced O(N) photo-array equality checks with a monotonic revision counter and paused hidden Grid scroll-sync/prefetch work while the Large Viewer is open.
+- **Cleaner Grid Cells:** Removed the grey hover border around thumbnails while keeping the blue focus and green selection rings.
+
+### 🚀 Runtime, People & Export Performance
+
+- **Instant Sidebar, Tagging & People Lookups:** Replaced repeated linear scans with O(1) folder membership indexes, revision-keyed `pendingConfirmedTagCount()`, memoized `PeopleReview` suggestions and confirmed person names, non-blocking `FaceCropLoader.cachedCrop` (zero main-thread `stat()`), and single-publish batched tag edits (`setTagsBatch`, `deleteCategory`, `deleteTag`).
+- **Faster Transfers, Metadata & Parallel Exports:** Eliminated O(N²) collision planning overhead, switched sidecar existence checks to POSIX `lstat()`, added a fast-path EXIF timestamp parser, deduplicated routing containment checks, parallelized People keyword stamping (12 workers) and DuckDevelop export stamping/copy fan-out with accurate cancellation reporting, and moved disk thumbnail JPEG encoding off-actor.
+- **Verified Test Suite:** Added automated runtime and rendering benchmark suites; all **297 tests across 44 suites** passing.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
