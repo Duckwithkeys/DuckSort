@@ -152,21 +152,27 @@ struct RenderingPerformanceBenchmark {
         let review = PeopleReview(store: root)
         let selection = FaceModelSelection(detector: .yuNet1280, recognizer: .auraFace)
 
-        // Seed 2,000 confirmed 512-dim AuraFace refs to catch any O(N^2) CoW matrix build regression.
+        // Seed 2,000 confirmed 512-dim AuraFace refs across 40 photos x 50 distinct players
+        // (50 linkFaces calls = O(N) setup on Debug Intel CI) to catch any O(N^2) CoW regression.
         var faceMap: [UUID: [ReviewFace]] = [:]
-        var toConfirm: [(ReviewFace, String)] = []
-        for i in 0..<2000 {
-            var vec = Array(repeating: Float(0), count: 512)
-            vec[i % 512] = 1.0
-            let emb = try FaceEmbedding(selection: selection, values: vec)
-            let f = ReviewFace(box: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
-            let pid = UUID()
-            faceMap[pid] = [f]
-            toConfirm.append((f, "Player \(i % 50)"))
+        var groupsByPlayer: [Int: Set<UUID>] = [:]
+        for p in 0..<40 {
+            var photoFaces: [ReviewFace] = []
+            photoFaces.reserveCapacity(50)
+            for player in 0..<50 {
+                let i = p * 50 + player
+                var vec = Array(repeating: Float(0), count: 512)
+                vec[i % 512] = 1.0
+                let emb = try FaceEmbedding(selection: selection, values: vec)
+                let f = ReviewFace(box: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+                photoFaces.append(f)
+                groupsByPlayer[player, default: []].insert(f.id)
+            }
+            faceMap[UUID()] = photoFaces
         }
         review.seedFacesForTesting(faceMap)
-        for (f, name) in toConfirm {
-            review.confirm(name, for: f)
+        for (playerIdx, ids) in groupsByPlayer {
+            _ = review.linkFaces(ids, name: "Player \(playerIdx)")
         }
 
         // Uncached queries across 20 distinct unconfirmed faces (simulating arrow-key scrubbing 20 photos).
