@@ -292,103 +292,180 @@ actor DuckDevelopExportService {
             return result
         }
 
-        let stamper = MetadataStamper(root: stampingRoot)
-        let sidecarService = XMPTaggingService()
-
-        for job in photoJobs {
-            if Task.isCancelled {
-                result.wasCancelled = true
-                return result
+        // Pre-reserve collision-safe destination URLs once via an O(1) occupied
+        // set per folder (avoiding O(K^2) fileExists probes and enabling safe
+        // parallel stamping/copying across jobs).
+        var occupiedByDir: [URL: Set<String>] = [:]
+        func reserveUniqueDestination(for rawURL: URL) -> URL {
+            let dir = rawURL.deletingLastPathComponent().standardizedFileURL
+            if occupiedByDir[dir] == nil {
+                let existing = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+                occupiedByDir[dir] = Set(existing.map { $0.lowercased() })
             }
-            guard fm.fileExists(atPath: job.tempRendered.path) else {
-                result.failedFiles.append("\(job.baseName): DuckDevelop did not produce rendered output")
-                continue
+            let baseName = rawURL.lastPathComponent
+            if occupiedByDir[dir]?.contains(baseName.lowercased()) == false {
+                occupiedByDir[dir]?.insert(baseName.lowercased())
+                return rawURL
             }
+            let ext = rawURL.pathExtension
+            let stem = rawURL.deletingPathExtension().lastPathComponent
+            var counter = 1
+            while true {
+                let candidateName = ext.isEmpty ? "\(stem)_\(counter)" : "\(stem)_\(counter).\(ext)"
+                if occupiedByDir[dir]?.contains(candidateName.lowercased()) == false {
+                    occupiedByDir[dir]?.insert(candidateName.lowercased())
+                    return dir.appendingPathComponent(candidateName)
+                }
+                counter += 1
+            }
+        }
 
-            let payload = SidecarPayload(
+        struct ResolvedPhotoJob: Sendable {
+            let baseName: String
+            let tempRendered: URL
+            let sourceXMP: URL?
+            let tagNames: Set<String>
+            let metadata: MetadataSnapshot
+            let flatDestinations: [URL]
+            let sortedDestinations: [URL]
+        }
+
+        let resolvedJobs: [ResolvedPhotoJob] = photoJobs.map { job in
+            ResolvedPhotoJob(
+                baseName: job.baseName,
+                tempRendered: job.tempRendered,
+                sourceXMP: job.sourceXMP,
                 tagNames: job.tagNames,
-                capture: job.metadata,
-                iptc: iptc
+                metadata: job.metadata,
+                flatDestinations: job.flatDestinations.map { reserveUniqueDestination(for: $0) },
+                sortedDestinations: job.sortedDestinations.map { reserveUniqueDestination(for: $0) }
             )
+        }
 
-            // Stamp XMP ONCE onto a staged copy so multi-person fan-out is a fast file copy.
-            var readyToCopy = job.tempRendered
-            var needsSidecarFallback = false
-            if plan.embedXMPInDeveloped {
-                let stagedStamped = stagingRoot.appendingPathComponent("stamped-\(UUID().uuidString).\(plan.developedFormat)")
-                let planned = PlannedFile(
-                    source: job.tempRendered,
-                    destination: stagedStamped,
-                    resolution: .normal(stagedStamped),
-                    sourceSidecar: job.sourceXMP,
-                    writesSidecar: false
-                )
-                do {
-                    let warnings = try await stamper.export(planned, payload: payload)
-                    result.warnings.append(contentsOf: warnings)
-                    readyToCopy = stagedStamped
-                } catch {
-                    needsSidecarFallback = true
-                    result.warnings.append("\(job.baseName): embedded XMP failed (\(error.localizedDescription)); wrote XMP sidecar instead.")
+        struct JobOutcome: Sendable {
+            let slot: Int
+            var sortedCount: Int = 0
+            var flatCount: Int = 0
+            var failedFiles: [String] = []
+            var warnings: [String] = []
+            var wasCancelled: Bool = false
+        }
+
+        let limit = plan.embedXMPInDeveloped
+            ? min(3, resolvedJobs.count)
+            : min(8, max(1, ProcessInfo.processInfo.activeProcessorCount), resolvedJobs.count)
+        let stampers = plan.embedXMPInDeveloped
+            ? (0..<limit).map { _ in MetadataStamper(root: stampingRoot) }
+            : []
+        let embedXMP = plan.embedXMPInDeveloped
+        let developedFormat = plan.developedFormat
+
+        await withTaskGroup(of: JobOutcome.self) { group in
+            var nextIdx = 0
+
+            func enqueue(_ job: ResolvedPhotoJob, slot: Int) {
+                let stamper = stampers.isEmpty ? nil : stampers[slot]
+                group.addTask(priority: .userInitiated) {
+                    var outcome = JobOutcome(slot: slot)
+                    if Task.isCancelled {
+                        outcome.wasCancelled = true
+                        return outcome
+                    }
+                    let localFM = FileManager.default
+                    let sidecarService = XMPTaggingService()
+                    guard localFM.fileExists(atPath: job.tempRendered.path) else {
+                        outcome.failedFiles.append("\(job.baseName): DuckDevelop did not produce rendered output")
+                        return outcome
+                    }
+
+                    let payload = SidecarPayload(
+                        tagNames: job.tagNames,
+                        capture: job.metadata,
+                        iptc: iptc
+                    )
+
+                    var readyToCopy = job.tempRendered
+                    var needsSidecarFallback = false
+                    if embedXMP, let stamper {
+                        let stagedStamped = stagingRoot.appendingPathComponent("stamped-\(UUID().uuidString).\(developedFormat)")
+                        let planned = PlannedFile(
+                            source: job.tempRendered,
+                            destination: stagedStamped,
+                            resolution: .normal(stagedStamped),
+                            sourceSidecar: job.sourceXMP,
+                            writesSidecar: false
+                        )
+                        do {
+                            let warnings = try await stamper.export(planned, payload: payload)
+                            outcome.warnings.append(contentsOf: warnings)
+                            readyToCopy = stagedStamped
+                        } catch {
+                            needsSidecarFallback = true
+                            outcome.warnings.append("\(job.baseName): embedded XMP failed (\(error.localizedDescription)); wrote XMP sidecar instead.")
+                        }
+                    }
+
+                    for dest in job.flatDestinations {
+                        if Task.isCancelled { outcome.wasCancelled = true; return outcome }
+                        do {
+                            try localFM.copyItem(at: readyToCopy, to: dest)
+                            if needsSidecarFallback {
+                                try sidecarService.writeExportSidecar(
+                                    payload,
+                                    besideDestinationFile: dest,
+                                    mergingSourceSidecar: job.sourceXMP,
+                                    exclusive: false
+                                )
+                            }
+                            outcome.flatCount += 1
+                        } catch {
+                            outcome.failedFiles.append("\(dest.lastPathComponent): \(error.localizedDescription)")
+                        }
+                    }
+
+                    for dest in job.sortedDestinations {
+                        if Task.isCancelled { outcome.wasCancelled = true; return outcome }
+                        do {
+                            try localFM.copyItem(at: readyToCopy, to: dest)
+                            if needsSidecarFallback {
+                                try sidecarService.writeExportSidecar(
+                                    payload,
+                                    besideDestinationFile: dest,
+                                    mergingSourceSidecar: job.sourceXMP,
+                                    exclusive: false
+                                )
+                            }
+                            outcome.sortedCount += 1
+                        } catch {
+                            outcome.failedFiles.append("\(dest.lastPathComponent): \(error.localizedDescription)")
+                        }
+                    }
+                    return outcome
                 }
             }
 
-            // Copy to flat deduplicated destination(s) (1 per photo).
-            for rawDest in job.flatDestinations {
-                let dest = Self.uniqueDestinationURL(for: rawDest, fileManager: fm)
-                do {
-                    try fm.copyItem(at: readyToCopy, to: dest)
-                    if needsSidecarFallback {
-                        try sidecarService.writeExportSidecar(
-                            payload,
-                            besideDestinationFile: dest,
-                            mergingSourceSidecar: job.sourceXMP,
-                            exclusive: false
-                        )
-                    }
-                    result.flatCount += 1
-                } catch {
-                    result.failedFiles.append("\(dest.lastPathComponent): \(error.localizedDescription)")
-                }
+            while nextIdx < limit {
+                enqueue(resolvedJobs[nextIdx], slot: nextIdx)
+                nextIdx += 1
             }
 
-            // Copy to sorted routed destination(s).
-            for rawDest in job.sortedDestinations {
-                let dest = Self.uniqueDestinationURL(for: rawDest, fileManager: fm)
-                do {
-                    try fm.copyItem(at: readyToCopy, to: dest)
-                    if needsSidecarFallback {
-                        try sidecarService.writeExportSidecar(
-                            payload,
-                            besideDestinationFile: dest,
-                            mergingSourceSidecar: job.sourceXMP,
-                            exclusive: false
-                        )
-                    }
-                    result.sortedCount += 1
-                } catch {
-                    result.failedFiles.append("\(dest.lastPathComponent): \(error.localizedDescription)")
+            for await outcome in group {
+                result.sortedCount += outcome.sortedCount
+                result.flatCount += outcome.flatCount
+                result.failedFiles.append(contentsOf: outcome.failedFiles)
+                result.warnings.append(contentsOf: outcome.warnings)
+                if outcome.wasCancelled || Task.isCancelled {
+                    result.wasCancelled = true
+                    group.cancelAll()
+                    break
+                }
+                if nextIdx < resolvedJobs.count {
+                    enqueue(resolvedJobs[nextIdx], slot: outcome.slot)
+                    nextIdx += 1
                 }
             }
         }
 
         return result
-    }
-
-    /// Collision-safe destination naming: never overwrites or deletes an existing file.
-    private static func uniqueDestinationURL(for url: URL, fileManager fm: FileManager) -> URL {
-        guard fm.fileExists(atPath: url.path) else { return url }
-        let dir = url.deletingLastPathComponent()
-        let ext = url.pathExtension
-        let stem = url.deletingPathExtension().lastPathComponent
-        var counter = 1
-        while true {
-            let candidateName = ext.isEmpty ? "\(stem)_\(counter)" : "\(stem)_\(counter).\(ext)"
-            let candidate = dir.appendingPathComponent(candidateName)
-            if !fm.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-            counter += 1
-        }
     }
 }

@@ -23,7 +23,7 @@ actor FaceCropLoader {
     }()
 
     private let decoder: @Sendable (URL) throws -> CGImage
-    private let cropCache = NSCache<NSString, CGImage>()
+    nonisolated(unsafe) private let cropCache = NSCache<NSString, CGImage>()
     private var recentSources: [(key: String, image: CGImage)] = []
 
     init(decoder: @escaping @Sendable (URL) throws -> CGImage = { try FacePipeline.orientedImage(at: $0) }) {
@@ -32,7 +32,7 @@ actor FaceCropLoader {
         cropCache.totalCostLimit = 120 * 1024 * 1024
     }
 
-    func cachedCrop(_ box: CGRect, at url: URL) -> CGImage? {
+    nonisolated func cachedCrop(_ box: CGRect, at url: URL) -> CGImage? {
         guard let source = ThumbnailSource(url) else { return nil }
         let key = "\(source.key(size: Self.cropSize))_\(box.origin.x)_\(box.origin.y)_\(box.width)_\(box.height)" as NSString
         return cropCache.object(forKey: key)

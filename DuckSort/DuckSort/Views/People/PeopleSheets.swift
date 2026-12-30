@@ -1082,7 +1082,7 @@ private struct FacePortrait: View {
                 .stroke(Theme.Color.separator, lineWidth: Theme.Stroke.hairline)
         )
         .task(id: face.id) {
-            if let cached = await FaceCropLoader.shared.cachedCrop(face.box, at: url) {
+            if let cached = FaceCropLoader.shared.cachedCrop(face.box, at: url) {
                 image = cached
                 return
             }

@@ -137,24 +137,29 @@ actor DiskThumbnailCache {
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
-    /// Writes an NSImage to disk as JPEG. Evicts LRU entries if the budget
-    /// is exceeded. This is fire-and-forget: callers must not `await` on
-    /// the result for correctness — it's best-effort.
-    func insert(_ image: NSImage, for source: ThumbnailSource, size: CGSize) {
-        scanDiskIfNeeded()
+    /// Writes an NSImage to disk as JPEG. CPU JPEG encoding and atomic disk
+    /// writes execute off-actor so concurrent scroll prefetches scale across
+    /// all cores instead of serializing behind the actor mailbox; only byte
+    /// accounting and LRU eviction touch actor-isolated state.
+    nonisolated func insert(_ image: NSImage, for source: ThumbnailSource, size: CGSize) async {
         let fileURL = cacheFileURL(for: source, size: size)
         guard let jpeg = jpegData(from: image) else { return }
         let byteCount = jpeg.count
         let existingSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0
         do {
             try jpeg.write(to: fileURL, options: .atomic)
-            currentDiskBytes = max(0, currentDiskBytes - existingSize) + byteCount
             AppLogger.thumbnails.trace("Disk cache write: \(fileURL.lastPathComponent) (\(byteCount / 1024) KB)")
-            if currentDiskBytes > maxDiskBytes {
-                evictLRU()
-            }
+            await recordDiskWrite(byteCount: byteCount, existingSize: existingSize)
         } catch {
             AppLogger.thumbnails.warning("Disk cache write failed for \(fileURL.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    private func recordDiskWrite(byteCount: Int, existingSize: Int) {
+        scanDiskIfNeeded()
+        currentDiskBytes = max(0, currentDiskBytes - existingSize) + byteCount
+        if currentDiskBytes > maxDiskBytes {
+            evictLRU()
         }
     }
 

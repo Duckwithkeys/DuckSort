@@ -50,6 +50,12 @@ final class PhotoLibraryViewModel: ObservableObject {
     private var cachedPendingConfirmed: (photoRev: UInt64, peopleRev: UInt64, tagRev: UInt64, count: Int)?
     private var directPhotoIDsByFolderPath: [String: [UUID]] = [:]
 
+    /// O(1) lookup of a photo set by ID using `photoSetIndex`.
+    func photoSet(id: UUID?) -> PhotoSet? {
+        guard let id, let index = photoSetIndex[id], index < photoSets.count else { return nil }
+        return photoSets[index]
+    }
+
     /// O(1) lookup of a photo set's index in `photoSets` by its ID. Rebuilt
     /// inside the `photoSets` didSet so it stays in sync with the published
     /// array. Every method that previously did `photoSets.firstIndex(where:)`
@@ -2986,23 +2992,45 @@ final class PhotoLibraryViewModel: ObservableObject {
             defer { isApplyingPeople = false }
             await previous?.value
             var result = PeopleApplyResult()
-            var before: [CullingState] = []
             let total = selected.count
             var processed = 0
             onProgress?(0, total)
+
+            struct KeywordWriteJob: Sendable {
+                let id: UUID
+                let photo: PhotoSet
+                let metadata: MetadataSnapshot
+                let existing: Set<String>
+                let additions: Set<String>
+            }
+
+            // Build canonical tag-name map once (O(T)) instead of linear search per photo.
+            var canonicalTagName: [String: String] = [:]
+            canonicalTagName.reserveCapacity(tagStore.tags.count)
+            for tag in tagStore.tags {
+                let key = tag.name.lowercased()
+                if canonicalTagName[key] == nil { canonicalTagName[key] = tag.name }
+            }
+
+            var jobs: [KeywordWriteJob] = []
+            jobs.reserveCapacity(selected.count)
             for id in selected {
-                defer {
+                guard let requested = names[id], !requested.isEmpty else {
                     processed += 1
                     onProgress?(processed, total)
+                    continue
                 }
-                guard let requested = names[id], !requested.isEmpty else { continue }
                 if requireConfirmation && !requested.isSubset(of: confirmedNames(for: id)) {
                     result.failures[id] = "Face confirmations changed. Review this photo again."
+                    processed += 1
+                    onProgress?(processed, total)
                     continue
                 }
                 guard !isScanning, !isTransferring, hasEditableSidecars(id), let index = photoSetIndex[id],
                       let metadata = photoMetadata[id] else {
                     result.failures[id] = "Photo unavailable, still loading or has conflicting sidecars."
+                    processed += 1
+                    onProgress?(processed, total)
                     continue
                 }
                 let photo = photoSets[index]
@@ -3011,41 +3039,110 @@ final class PhotoLibraryViewModel: ObservableObject {
                 var additions = Set<String>()
                 for name in requested.sorted() {
                     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
-                    let tag = tagStore.tags.first { $0.name.lowercased() == trimmed.lowercased() }
-                    additions.insert(tag?.name ?? trimmed)
+                    let lower = trimmed.lowercased()
+                    guard !trimmed.isEmpty, seen.insert(lower).inserted else { continue }
+                    additions.insert(canonicalTagName[lower] ?? trimmed)
                 }
-                guard !additions.isEmpty else { continue }
-                do {
-                    try await Task.detached(priority: .utility) { [xmpTagging, additions] in
-                        try xmpTagging.addPeopleKeywords(additions, existing: existing, to: photo, metadata: metadata)
-                    }.value
-                } catch {
-                    result.failures[id] = error.localizedDescription
+                guard !additions.isEmpty else {
+                    processed += 1
+                    onProgress?(processed, total)
                     continue
                 }
-                guard hasEditableSidecars(id) else {
-                    result.failures[id] = "The library changed while saving. Rescan to refresh keywords."
-                    continue
-                }
-                before += captureState(for: [id])
-                var tags = tagStore.assignedTagIDs(for: id)
-                let people = tagStore.categories.first { $0.name.lowercased() == "people" }
-                    ?? tagStore.addCategory(name: "People")
-                for name in additions {
-                    if let tag = tagStore.tags.first(where: {
-                        $0.categoryID == people.id
-                            && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
-                    }) {
-                        tags.insert(tag.id)
-                    } else {
-                        tags.insert(tagStore.addTag(name: name, categoryID: people.id).id)
+                jobs.append(KeywordWriteJob(
+                    id: id,
+                    photo: photo,
+                    metadata: metadata,
+                    existing: existing,
+                    additions: additions
+                ))
+            }
+
+            // Execute XMP keyword writes concurrently (bounded to 12 workers) off @MainActor.
+            let xmpService = self.xmpTagging
+            var succeeded: [(id: UUID, additions: Set<String>)] = []
+            succeeded.reserveCapacity(jobs.count)
+
+            if !jobs.isEmpty {
+                let concurrency = min(12, jobs.count)
+                await withTaskGroup(of: (UUID, Set<String>, String?).self) { group in
+                    var nextIdx = 0
+                    func enqueue(_ job: KeywordWriteJob) {
+                        group.addTask(priority: .utility) {
+                            do {
+                                try xmpService.addPeopleKeywords(
+                                    job.additions,
+                                    existing: job.existing,
+                                    to: job.photo,
+                                    metadata: job.metadata
+                                )
+                                return (job.id, job.additions, nil)
+                            } catch {
+                                return (job.id, job.additions, error.localizedDescription)
+                            }
+                        }
+                    }
+                    while nextIdx < concurrency {
+                        enqueue(jobs[nextIdx])
+                        nextIdx += 1
+                    }
+                    for await (id, additions, failure) in group {
+                        processed += 1
+                        onProgress?(processed, total)
+                        if let failure {
+                            result.failures[id] = failure
+                        } else {
+                            succeeded.append((id, additions))
+                        }
+                        if nextIdx < jobs.count {
+                            enqueue(jobs[nextIdx])
+                            nextIdx += 1
+                        }
                     }
                 }
-                tagStore.setTags(tags, for: id)
-                result.changed.insert(id)
             }
-            registerUndo(beforeStates: before, actionName: "Apply People Keywords")
+
+            // Commit all succeeded tag assignments in a single batched TagStore update
+            // (1 @Published emit + 1 updateGlobalCounts pass instead of N).
+            var editableSucceeded: [(id: UUID, additions: Set<String>)] = []
+            editableSucceeded.reserveCapacity(succeeded.count)
+            for item in succeeded {
+                guard hasEditableSidecars(item.id) else {
+                    result.failures[item.id] = "The library changed while saving. Rescan to refresh keywords."
+                    continue
+                }
+                editableSucceeded.append(item)
+            }
+
+            if !editableSucceeded.isEmpty {
+                let before = captureState(for: editableSucceeded.map(\.id))
+                let people = tagStore.categories.first { $0.name.lowercased() == "people" }
+                    ?? tagStore.addCategory(name: "People")
+                var peopleTagsByLower: [String: UUID] = [:]
+                for tag in tagStore.tags where tag.categoryID == people.id {
+                    let lower = tag.name.lowercased()
+                    if peopleTagsByLower[lower] == nil { peopleTagsByLower[lower] = tag.id }
+                }
+
+                var tagBatch: [UUID: Set<UUID>] = [:]
+                tagBatch.reserveCapacity(editableSucceeded.count)
+                for item in editableSucceeded {
+                    var tags = tagStore.assignedTagIDs(for: item.id)
+                    for name in item.additions {
+                        let lower = name.lowercased()
+                        if let existingID = peopleTagsByLower[lower] {
+                            tags.insert(existingID)
+                        } else {
+                            let created = tagStore.addTag(name: name, categoryID: people.id)
+                            peopleTagsByLower[lower] = created.id
+                            tags.insert(created.id)
+                        }
+                    }
+                    tagBatch[item.id] = tags
+                    result.changed.insert(item.id)
+                }
+                tagStore.setTagsBatch(tagBatch)
+                registerUndo(beforeStates: before, actionName: "Apply People Keywords")
+            }
             return result
         }
         tagTask = Task { _ = await operation.value }

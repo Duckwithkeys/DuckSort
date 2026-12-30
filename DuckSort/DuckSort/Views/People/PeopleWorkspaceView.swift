@@ -614,7 +614,7 @@ struct PeopleWorkspace: View {
 
     @ViewBuilder
     private var inspector: some View {
-        if let photo = library.photoSets.first(where: { $0.id == review.focused }) {
+        if let photo = library.photoSet(id: review.focused) {
             let faces = review.faces[photo.id] ?? []
 
             VSplitView {
@@ -680,7 +680,7 @@ struct PeopleWorkspace: View {
 
     private var zoomedFaceTargetValid: Bool {
         guard let face = zoomedFace else { return true }
-        guard let photo = library.photoSets.first(where: { $0.id == review.focused }),
+        guard let photo = library.photoSet(id: review.focused),
               photo.preferredPreviewURL != nil else {
             return false
         }
@@ -688,7 +688,7 @@ struct PeopleWorkspace: View {
     }
 
     private func resolvedZoomedFaceContext(for face: ReviewFace) -> (url: URL, faces: [ReviewFace], index: Int)? {
-        guard let photo = library.photoSets.first(where: { $0.id == review.focused }),
+        guard let photo = library.photoSet(id: review.focused),
               let url = photo.preferredPreviewURL else {
             return nil
         }

@@ -196,4 +196,98 @@ struct RuntimePerformanceBenchmark {
         print(String(format: "[BENCH] %-50s %8.2f ms", ("PeopleReview.faceSets x5 (150 sets x 3,000 faces)" as NSString).utf8String!, ms))
         #expect(count > 0)
     }
+
+    @Test("8. PeopleReview.suggestion(for:) x200 with 1,000 references")
+    @MainActor
+    func benchPeopleSuggestionRepeated() throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let review = PeopleReview(store: root)
+        var faceMap: [UUID: [ReviewFace]] = [:]
+        var toConfirm: [(ReviewFace, String)] = []
+        for i in 0..<1000 {
+            var vec = Array(repeating: Float(0), count: 128)
+            vec[i % 128] = 1.0
+            let emb = try FaceEmbedding(selection: .init(), values: vec)
+            let f = ReviewFace(box: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+            faceMap[UUID()] = [f]
+            toConfirm.append((f, "Person \(i % 80)"))
+        }
+        var qVec = Array(repeating: Float(0), count: 128)
+        qVec[5] = 1.0
+        let queryFace = ReviewFace(
+            box: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2),
+            aspect: 1,
+            embedding: try FaceEmbedding(selection: .init(), values: qVec)
+        )
+        faceMap[UUID()] = [queryFace]
+        review.seedFacesForTesting(faceMap)
+        for (f, name) in toConfirm {
+            review.confirm(name, for: f)
+        }
+
+        var hits = 0
+        _ = measureMs("PeopleReview.suggestion(for:) x200 (1,000 refs)") {
+            for _ in 0..<200 {
+                if review.suggestion(for: queryFace) != nil { hits += 1 }
+            }
+        }
+        #expect(hits == 200)
+
+        var nameCount = 0
+        _ = measureMs("PeopleReview.confirmedPersonNames x500 (1k refs)") {
+            for _ in 0..<500 {
+                nameCount = review.confirmedPersonNames.count
+            }
+        }
+        #expect(nameCount == 80)
+    }
+
+    @Test("9. applyConfirmedTags on 60 real JPEGs on disk")
+    @MainActor
+    func benchApplyConfirmedTags60Photos() async throws {
+        let root = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vm = PhotoLibraryViewModel.makeForTesting(in: root.appendingPathComponent("stores", isDirectory: true))
+        let imgDir = root.appendingPathComponent("imgs", isDirectory: true)
+        try FileManager.default.createDirectory(at: imgDir, withIntermediateDirectories: true)
+
+        let emb = try FaceEmbedding(selection: .init(), values: [1] + Array(repeating: 0, count: 127))
+        var faceMap: [UUID: [ReviewFace]] = [:]
+        var plan: [UUID: Set<String>] = [:]
+        var toConfirm: [(ReviewFace, String)] = []
+
+        for i in 0..<60 {
+            let url = imgDir.appendingPathComponent(String(format: "IMG_%04d.jpg", i))
+            try ImageFixture.writeJPEG(to: url, cameraModel: "X-T5", lensModel: "50mm", iso: 400)
+        }
+        vm.importURLs([imgDir])
+        let deadline = ContinuousClock.now + .seconds(5)
+        while (vm.isScanning || vm.photoMetadata.count < 60) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let sets = vm.photoSets
+        for (i, ps) in sets.enumerated() {
+            let f = ReviewFace(box: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+            faceMap[ps.id] = [f]
+            let personName = "Player \(i % 12)"
+            toConfirm.append((f, personName))
+            plan[ps.id] = [personName]
+        }
+        vm.peopleReview.seedFacesForTesting(faceMap)
+        for (f, name) in toConfirm {
+            vm.peopleReview.confirm(name, for: f)
+        }
+
+        let selected = Set(sets.map(\.id))
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await vm.applyConfirmedTags(plan, selected: selected)
+        let elapsed = start.duration(to: clock.now)
+        let ms = Double(elapsed.components.seconds) * 1000.0
+            + Double(elapsed.components.attoseconds) / 1e15
+        print(String(format: "[BENCH] %-50s %8.2f ms", ("applyConfirmedTags (60 real JPEGs + XMP)" as NSString).utf8String!, ms))
+        #expect(result.changed.count == 60)
+        #expect(result.failures.isEmpty)
+    }
 }
