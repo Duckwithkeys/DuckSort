@@ -50,7 +50,6 @@ struct ThumbnailView: View {
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: contentMode)
-                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                 } else {
                     ZStack {
                         RoundedRectangle(cornerRadius: cornerRadius)
@@ -73,6 +72,7 @@ struct ThumbnailView: View {
                     }
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
             let initialPeek = url.flatMap {
                 ThumbnailCache.global.peekImage(for: $0, size: bucketed)
