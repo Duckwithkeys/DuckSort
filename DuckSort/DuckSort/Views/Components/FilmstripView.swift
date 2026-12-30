@@ -14,29 +14,21 @@ struct FilmstripView: View {
     var body: some View {
         HStack(spacing: 0) {
             ScrollViewReader { scrollProxy in
+                let sets = viewModel.filteredPhotoSets
+                let focusedID = (viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
+                    ? sets[viewModel.focusedPhotoIndex].id
+                    : nil
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: Theme.Space.s8) {
-                        let sets = viewModel.filteredPhotoSets
-                        let focusedID = (viewModel.focusedPhotoIndex >= 0 && viewModel.focusedPhotoIndex < sets.count)
-                            ? sets[viewModel.focusedPhotoIndex].id
-                            : nil
-                        ForEach(sets) { photoSet in
-                            let isFocused = photoSet.id == focusedID
-                            let previewURL = photoSet.preferredPreviewURL
-
-                            EquatableView(content: FilmstripThumbnailCell(
-                                photoSet: photoSet,
-                                previewURL: previewURL,
-                                isFocused: isFocused,
-                                onSelect: {
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
-                                        viewModel.focusPhoto(id: photoSet.id)
-                                    }
-                                }
-                            ))
-                            .id(photoSet.id)
+                    EquatableView(content: FilmstripContent(
+                        sets: sets,
+                        setsRevision: viewModel.filteredSetsRevision,
+                        focusedID: focusedID,
+                        onSelect: { id in
+                            withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+                                viewModel.focusPhoto(id: id)
+                            }
                         }
-                    }
+                    ))
                     .padding(.horizontal, Theme.Space.s14)
                     .padding(.vertical, Theme.Space.s8)
                 }
@@ -202,4 +194,32 @@ struct FilmstripThumbnailCell: View, Equatable {
     }
 
     private static let thumbSize = CGSize(width: 72, height: 48)
+}
+
+private struct FilmstripContent: View, Equatable {
+    let sets: [PhotoSet]
+    let setsRevision: UInt64
+    let focusedID: UUID?
+    let onSelect: (UUID) -> Void
+
+    nonisolated static func == (lhs: FilmstripContent, rhs: FilmstripContent) -> Bool {
+        lhs.setsRevision == rhs.setsRevision && lhs.focusedID == rhs.focusedID
+    }
+
+    var body: some View {
+        LazyHStack(spacing: Theme.Space.s8) {
+            ForEach(sets) { photoSet in
+                let isFocused = photoSet.id == focusedID
+                let previewURL = photoSet.preferredPreviewURL
+
+                EquatableView(content: FilmstripThumbnailCell(
+                    photoSet: photoSet,
+                    previewURL: previewURL,
+                    isFocused: isFocused,
+                    onSelect: { onSelect(photoSet.id) }
+                ))
+                .id(photoSet.id)
+            }
+        }
+    }
 }

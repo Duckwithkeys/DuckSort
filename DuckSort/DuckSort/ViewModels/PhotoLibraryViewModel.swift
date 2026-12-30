@@ -796,8 +796,14 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// allowing `Equatable` grid wrappers to skip body evaluation on unrelated publishes.
     private(set) var tagRevision: UInt64 = 0
 
+    /// Monotonic counter bumped whenever `filteredPhotoSets` is replaced or
+    /// mutated in place, enabling O(1) `Equatable` checks in `PhotoGridView`
+    /// and `FilmstripView` instead of O(N) deep array comparisons.
+    private(set) var filteredSetsRevision: UInt64 = 0
+
     @Published private(set) var filteredPhotoSets: [PhotoSet] = [] {
         didSet {
+            filteredSetsRevision &+= 1
             guard !isMutatingFilteredInPlace else { return }
             filteredPhotoSetIndex = Dictionary(
                 uniqueKeysWithValues: filteredPhotoSets.enumerated().map { ($1.id, $0) }

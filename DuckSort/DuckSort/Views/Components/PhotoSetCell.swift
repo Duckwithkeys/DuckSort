@@ -78,14 +78,6 @@ struct PhotoSetCell: View, Equatable {
                 // rounded corners without overlapping the selection ring.
                 ZStack(alignment: .topLeading) {
                     thumbnail
-                        .overlay(alignment: .topLeading) {
-                            // Empty — the badges are placed inside the ZStack
-                            // below so they're not subject to the thumbnail's
-                            // clipShape, which can drop them in some
-                            // LazyVGrid layouts.
-                            Color.clear
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl))
 
                     VStack(alignment: .leading, spacing: Theme.Space.s4) {
                         HStack(alignment: .top, spacing: Theme.Space.s4) {
@@ -132,9 +124,11 @@ struct PhotoSetCell: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.responsive(scale: 0.98))
-        .scaleEffect(isHovered ? 1.02 : 1.0)
-        .shadow(color: isHovered ? Theme.Color.overlayScrim : .clear, radius: isHovered ? 6 : 0)
-        .animation(Theme.Motion.snappy, value: isHovered)
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.xl + 2)
+                .strokeBorder(isHovered ? Color.white.opacity(0.22) : Color.clear, lineWidth: 1.5)
+                .allowsHitTesting(false)
+        )
         .onHover { hovering in
             isHovered = hovering
         }
