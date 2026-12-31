@@ -175,9 +175,8 @@ struct TagsSectionView: View {
     }
 
     private func filteredSortedTags(in categoryID: UUID) -> [CustomTag] {
-        let sorted = viewModel.tagStore.tags(in: categoryID).sorted {
-            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-        }
+        // `TagStore.updateIndexes()` keeps each category pre-sorted case-insensitively.
+        let sorted = viewModel.tagStore.tags(in: categoryID)
         guard !trimmedQuery.isEmpty else { return sorted }
         return sorted.filter { $0.name.localizedCaseInsensitiveContains(trimmedQuery) }
     }
@@ -793,13 +792,20 @@ struct FolderTreeNode: View {
                 }
                 // Render photo leaf nodes for photos directly in this folder.
                 if let photos = cachedPhotos, !photos.isEmpty {
+                    let focusedID: UUID? = {
+                        let sets = viewModel.filteredPhotoSets
+                        let idx = viewModel.focusedPhotoIndex
+                        return sets.indices.contains(idx) ? sets[idx].id : nil
+                    }()
                     ForEach(photos, id: \.id) { photoSet in
                         PhotoLeafNode(
-                            viewModel: viewModel,
                             photoSet: photoSet,
-                            parentFolder: folder,
-                            parentSource: parentSource,
-                            depth: depth + 1
+                            isFocused: focusedID == photoSet.id,
+                            depth: depth + 1,
+                            onSelect: {
+                                viewModel.selectedSubfolderFilter = folder
+                                viewModel.focusPhoto(id: photoSet.id)
+                            }
                         )
                     }
                 }
@@ -956,18 +962,12 @@ struct FolderTreeNode: View {
 }
 
 struct PhotoLeafNode: View {
-    @ObservedObject var viewModel: PhotoLibraryViewModel
     let photoSet: PhotoSet
-    let parentFolder: URL
-    let parentSource: URL
+    let isFocused: Bool
     let depth: Int
+    let onSelect: () -> Void
 
     @State private var isHovered = false
-
-    private var isFocused: Bool {
-        viewModel.filteredPhotoSets.indices.contains(viewModel.focusedPhotoIndex) &&
-        viewModel.filteredPhotoSets[viewModel.focusedPhotoIndex].id == photoSet.id
-    }
 
     var body: some View {
         HStack(spacing: Theme.Space.s6) {
@@ -1016,7 +1016,7 @@ struct PhotoLeafNode: View {
             withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) { isHovered = hovering }
         }
         .onTapGesture {
-            selectPhoto()
+            onSelect()
         }
         .listRowBackground(
             LiquidGlassRowBackground(
@@ -1025,13 +1025,6 @@ struct PhotoLeafNode: View {
                 indentationLevel: depth
             )
         )
-    }
-
-    private func selectPhoto() {
-        viewModel.selectedSubfolderFilter = parentFolder
-        if let idx = viewModel.filteredPhotoSets.firstIndex(where: { $0.id == photoSet.id }) {
-            viewModel.focusedPhotoIndex = idx
-        }
     }
 
     private func colorForFormat(_ label: String) -> Color {

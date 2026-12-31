@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var showFilterPopover: Bool = false
     @State private var showTagsPopover: Bool = false
     @State private var showInsights: Bool = false
+    @State private var insightsReport: InsightReport? = nil
     @State private var showConfirmedTags = false
     @State private var hoverToolbarRating: Int? = nil
     @State private var hoverEdit: Bool = false
@@ -99,11 +100,22 @@ struct ContentView: View {
                     .tint(preferences.customAccent.color)
             }
             .sheet(isPresented: $showInsights) {
-                InsightsView(
-                    report: viewModel.computeInsights(),
-                    onDismiss: { showInsights = false }
-                )
-                .frame(width: 900, height: 680)
+                if let report = insightsReport {
+                    InsightsView(
+                        report: report,
+                        onDismiss: { showInsights = false }
+                    )
+                    .frame(width: 900, height: 680)
+                }
+            }
+            .onChange(of: showInsights) { _, isPresented in
+                if isPresented {
+                    if insightsReport == nil {
+                        insightsReport = viewModel.computeInsights()
+                    }
+                } else {
+                    insightsReport = nil
+                }
             }
             .onAppear {
                 FloatingWindowManager.shared.activeViewModel = viewModel
@@ -361,6 +373,7 @@ struct ContentView: View {
             )
 
             Button {
+                insightsReport = viewModel.computeInsights()
                 showInsights = true
             } label: {
                 Label("Insights", systemImage: "chart.bar.xaxis")
@@ -808,7 +821,20 @@ struct MainLayout: View {
     var body: some View {
         HStack(spacing: 0) {
             if !viewModel.isSidebarHidden {
-                SidebarView(viewModel: viewModel)
+                let viewerOpen = viewModel.isLargeImageViewerOpen
+                EquatableView(content: SidebarFrozenHost(
+                    viewModel: viewModel,
+                    isViewerOpen: viewerOpen,
+                    photoRevision: viewerOpen ? 0 : viewModel.photoLibraryRevision,
+                    tagRevision: viewerOpen ? 0 : viewModel.tagRevision,
+                    sourceCount: viewerOpen ? 0 : viewModel.sourceDirectories.count,
+                    looseFileCount: viewerOpen ? 0 : viewModel.looseFiles.count,
+                    failedSourceCount: viewerOpen ? 0 : viewModel.failedSources.count,
+                    filterRule: viewerOpen ? .allPhotos : viewModel.filterRule,
+                    selectedSubfolder: viewerOpen ? nil : viewModel.selectedSubfolderFilter,
+                    selectedTags: viewerOpen ? [] : viewModel.selectedTagFilters,
+                    focusedPhotoIndex: viewerOpen ? 0 : viewModel.focusedPhotoIndex
+                ))
             }
 
             mainCenter
@@ -929,6 +955,42 @@ private struct PeopleToolbarMenu: View {
     }
 }
 
+// MARK: - Sidebar Frozen Host
+
+private struct SidebarFrozenHost: View, Equatable {
+    let viewModel: PhotoLibraryViewModel
+    let isViewerOpen: Bool
+    let photoRevision: UInt64
+    let tagRevision: UInt64
+    let sourceCount: Int
+    let looseFileCount: Int
+    let failedSourceCount: Int
+    let filterRule: PhotoFilterRule
+    let selectedSubfolder: URL?
+    let selectedTags: Set<UUID>
+    let focusedPhotoIndex: Int
+
+    nonisolated static func == (lhs: SidebarFrozenHost, rhs: SidebarFrozenHost) -> Bool {
+        if lhs.isViewerOpen && rhs.isViewerOpen {
+            return true
+        }
+        return lhs.isViewerOpen == rhs.isViewerOpen
+            && lhs.photoRevision == rhs.photoRevision
+            && lhs.tagRevision == rhs.tagRevision
+            && lhs.sourceCount == rhs.sourceCount
+            && lhs.looseFileCount == rhs.looseFileCount
+            && lhs.failedSourceCount == rhs.failedSourceCount
+            && lhs.filterRule == rhs.filterRule
+            && lhs.selectedSubfolder == rhs.selectedSubfolder
+            && lhs.selectedTags == rhs.selectedTags
+            && lhs.focusedPhotoIndex == rhs.focusedPhotoIndex
+    }
+
+    var body: some View {
+        SidebarView(viewModel: viewModel)
+    }
+}
+
 // MARK: - Window Configurator
 struct WindowConfigurator: NSViewRepresentable {
     var onAttach: ((NSWindow) -> Void)? = nil
@@ -937,8 +999,17 @@ struct WindowConfigurator: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         private weak var observedWindow: NSWindow?
+        private weak var configuredWindow: NSWindow?
         nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
         var onFullScreenChange: ((Bool) -> Void)?
+
+        func needsConfiguration(for window: NSWindow) -> Bool {
+            configuredWindow !== window
+        }
+
+        func markConfigured(_ window: NSWindow) {
+            configuredWindow = window
+        }
 
         func observe(_ window: NSWindow) {
             guard observedWindow !== window else { return }
@@ -967,6 +1038,7 @@ struct WindowConfigurator: NSViewRepresentable {
             for obs in observers { nc.removeObserver(obs) }
             observers.removeAll()
             observedWindow = nil
+            configuredWindow = nil
         }
 
         deinit {
@@ -990,6 +1062,9 @@ struct WindowConfigurator: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.onFullScreenChange = onFullScreenChange
+        if let window = nsView.window, !context.coordinator.needsConfiguration(for: window) {
+            return
+        }
         DispatchQueue.main.async {
             configure(nsView.window, coordinator: context.coordinator)
         }
@@ -1000,7 +1075,8 @@ struct WindowConfigurator: NSViewRepresentable {
     }
 
     private func configure(_ window: NSWindow?, coordinator: Coordinator) {
-        guard let window else { return }
+        guard let window, coordinator.needsConfiguration(for: window) else { return }
+        coordinator.markConfigured(window)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.styleMask.insert(.fullSizeContentView)

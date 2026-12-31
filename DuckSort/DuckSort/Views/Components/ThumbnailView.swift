@@ -74,16 +74,23 @@ struct ThumbnailView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: ThumbnailTaskKey(url: url, bucket: Int(bucketed.width))) {
-            let initialPeek = url.flatMap {
-                ThumbnailCache.global.peekImage(for: $0, size: bucketed)
-                    ?? ThumbnailCache.global.peekAnyCachedImage(for: $0)
-            }
-            loader.image = initialPeek
-            loader.url = url
             guard let url else {
+                loader.image = nil
+                loader.url = nil
                 loader.isLoading = false
                 return
             }
+            if let exactPeek = ThumbnailCache.global.peekImage(for: url, size: bucketed) {
+                if loader.image !== exactPeek {
+                    loader.image = exactPeek
+                }
+                loader.url = url
+                loader.isLoading = false
+                return
+            }
+            let initialPeek = ThumbnailCache.global.peekAnyCachedImage(for: url)
+            loader.image = initialPeek
+            loader.url = url
             loader.isLoading = (initialPeek == nil)
             defer {
                 if loader.url == url {

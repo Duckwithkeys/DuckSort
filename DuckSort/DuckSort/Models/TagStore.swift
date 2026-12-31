@@ -49,10 +49,25 @@ final class TagStore: ObservableObject {
         var categories: [TagCategory]
         var tags: [CustomTag]
         var assignments: [PhotoTagAssignment]
+
+        init(categories: [TagCategory], tags: [CustomTag], assignments: [PhotoTagAssignment]) {
+            self.categories = categories
+            self.tags = tags
+            self.assignments = assignments
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.categories = try container.decode([TagCategory].self, forKey: .categories)
+            self.tags = try container.decode([CustomTag].self, forKey: .tags)
+            self.assignments = try container.decodeIfPresent([PhotoTagAssignment].self, forKey: .assignments) ?? []
+        }
     }
 
     private func updateIndexes() {
-        tagsByCategoryID = Dictionary(grouping: tags, by: { $0.categoryID })
+        tagsByCategoryID = Dictionary(grouping: tags, by: { $0.categoryID }).mapValues { group in
+            group.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
         tagsByID = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0) })
         tagsByName = tags.reduce(into: [String: CustomTag]()) { dict, tag in
             dict[tag.name] = tag
@@ -394,6 +409,13 @@ final class TagStore: ObservableObject {
 
     // MARK: - Assignment management
 
+    /// Clears ephemeral photo-UUID assignments without scheduling a disk write.
+    func clearAssignments() {
+        guard !assignments.isEmpty || !assignedTagsCache.isEmpty else { return }
+        assignedTagsCache.removeAll()
+        assignments.removeAll()
+    }
+
     func setTags(_ tagIDs: Set<UUID>, for photoSetID: UUID) {
         let filtered = tagIDs.filter { tagsByID[$0] != nil }
         assignedTagsCache.removeValue(forKey: photoSetID)
@@ -402,7 +424,6 @@ final class TagStore: ObservableObject {
         } else {
             assignments[photoSetID] = PhotoTagAssignment(photoSetID: photoSetID, tagIDs: Set(filtered))
         }
-        save()
     }
 
     func setTagsBatch(_ batch: [UUID: Set<UUID>]) {
@@ -418,7 +439,6 @@ final class TagStore: ObservableObject {
             }
         }
         assignments = next
-        save()
     }
 
     func toggleTag(_ tagID: UUID, for photoSetID: UUID) {
@@ -446,7 +466,6 @@ final class TagStore: ObservableObject {
     func clearTags(for photoSetID: UUID) {
         assignedTagsCache.removeValue(forKey: photoSetID)
         assignments.removeValue(forKey: photoSetID)
-        save()
     }
 
     // MARK: - Persistence
@@ -460,8 +479,9 @@ final class TagStore: ObservableObject {
             let decoded = try JSONDecoder().decode(PersistedShape.self, from: data)
             categories = decoded.categories
             tags = decoded.tags
-            let map = Dictionary(uniqueKeysWithValues: decoded.assignments.map { ($0.photoSetID, $0) })
-            assignments = map
+            // Ephemeral PhotoSet UUIDs are regenerated on every scan; durable
+            // per-photo tags live in XMP sidecars and SQLiteMetadataCache.
+            assignments = [:]
             sanitizeAllHotkeys()
             updateIndexes()
         } catch {
@@ -490,7 +510,7 @@ final class TagStore: ObservableObject {
         let shape = PersistedShape(
             categories: categories,
             tags: tags,
-            assignments: Array(assignments.values)
+            assignments: []
         )
         let targetURL = storeURL
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

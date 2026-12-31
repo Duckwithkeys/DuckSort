@@ -147,13 +147,15 @@ struct PerformanceEnhancementsTests {
             #expect(FileManager.default.fileExists(atPath: xmp.path))
         }
 
-        // Add second tag via setTags and verify off-MainActor JSON persistence via waitForSave()
+        // Verify ephemeral assignments stay in memory without leaking into tags.json,
+        // while tag definitions persist across reloads via waitForSave().
         store.setTags([resolvedA.id, resolvedB.id], for: sets[0].id)
         #expect(Set(store.assignedTags(for: sets[0].id).map(\.name)) == ["Hero", "Keeper"])
         await store.waitForSave()
 
         let reloaded = TagStore(storeURL: storeURL)
-        #expect(Set(reloaded.assignedTags(for: sets[0].id).map(\.name)) == ["Hero", "Keeper"])
+        #expect(Set(reloaded.tags.map(\.name)).isSuperset(of: ["Hero", "Keeper"]))
+        #expect(reloaded.assignments.isEmpty)
         _ = tagA; _ = tagB
     }
 
@@ -546,5 +548,95 @@ struct PerformanceEnhancementsTests {
         #expect(hitCleared.sidecarRating == nil)
         #expect(hitCleared.sidecarPick == 0)
         #expect(hitCleared.sidecarTags.isEmpty)
+    }
+
+    @Test("TagStore drops legacy ephemeral assignments on load and pre-sorts category tags")
+    @MainActor
+    func tagStoreDropsLegacyAssignmentsAndPresortsTags() async throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let storeURL = dir.appendingPathComponent("tags.json")
+
+        let catID = UUID()
+        let tagZ = UUID()
+        let tagA = UUID()
+        let stalePhotoID = UUID()
+        let legacyJSON = """
+        {
+          "categories": [{"id": "\(catID.uuidString)", "name": "Test"}],
+          "tags": [
+            {"id": "\(tagZ.uuidString)", "name": "zebra", "categoryID": "\(catID.uuidString)", "colorHex": "#111111"},
+            {"id": "\(tagA.uuidString)", "name": "Alpha", "categoryID": "\(catID.uuidString)", "colorHex": "#222222"}
+          ],
+          "assignments": [
+            {"photoSetID": "\(stalePhotoID.uuidString)", "tagIDs": ["\(tagA.uuidString)"]}
+          ]
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: storeURL)
+
+        let store = TagStore(storeURL: storeURL)
+        #expect(store.assignments.isEmpty)
+        #expect(store.tags(in: catID).map(\.name) == ["Alpha", "zebra"])
+
+        // Trigger a schema save and verify assignments are persisted empty.
+        store.addTag(name: "Middle", categoryID: catID)
+        await store.waitForSave()
+        let savedData = try Data(contentsOf: storeURL)
+        let savedObj = try #require(try JSONSerialization.jsonObject(with: savedData) as? [String: Any])
+        let savedAssignments = try #require(savedObj["assignments"] as? [Any])
+        #expect(savedAssignments.isEmpty)
+        #expect(store.tags(in: catID).map(\.name) == ["Alpha", "Middle", "zebra"])
+    }
+
+    @Test("rejectAndAdvance removes rejected photo in-place and incremental selection stays exact")
+    @MainActor
+    func rejectAndAdvanceAndIncrementalSelection() async throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vm = PhotoLibraryViewModel.makeForTesting(in: dir)
+
+        let urls = (1...5).map { dir.appendingPathComponent("IMG_\($0).jpg") }
+        for url in urls {
+            try ImageFixture.writeJPEG(to: url, cameraModel: "Cam", lensModel: "Lens", iso: 100)
+        }
+        let sets = urls.enumerated().map { idx, url in
+            PhotoSet(baseName: "IMG_\(idx + 1)", mediaFiles: [url], editPath: nil)
+        }
+        vm.photoSets = sets
+        vm.sortOrder = .name
+        vm.sortDirection = .ascending
+        vm.updateDerivedState()
+        #expect(vm.filteredPhotoSets.count == 5)
+        #expect(vm.filteredPhotoSets.map(\.id) == sets.map(\.id))
+
+        // Incremental selection: select 2, swap to 1, clear.
+        vm.replaceSelection(with: [sets[0].id, sets[2].id])
+        #expect(vm.selectedPhotoIDs.count == 2)
+        #expect(Set(vm.selectedPhotoIDs) == Set([sets[0].id, sets[2].id]))
+        #expect(vm.selectedCount == 2)
+        #expect(vm.photoSets[0].isSelected && !vm.photoSets[1].isSelected && vm.photoSets[2].isSelected)
+        #expect(vm.filteredPhotoSets[0].isSelected && vm.filteredPhotoSets[2].isSelected)
+
+        vm.replaceSelection(with: [sets[1].id])
+        #expect(vm.selectedPhotoIDs == [sets[1].id])
+        #expect(vm.selectedCount == 1)
+        #expect(!vm.photoSets[0].isSelected && vm.photoSets[1].isSelected && !vm.photoSets[2].isSelected)
+        #expect(!vm.filteredPhotoSets[0].isSelected && vm.filteredPhotoSets[1].isSelected)
+
+        vm.clearSelection()
+        #expect(vm.selectedPhotoIDs.isEmpty)
+        #expect(vm.selectedCount == 0)
+        #expect(vm.photoSets.allSatisfy { !$0.isSelected })
+        #expect(vm.filteredPhotoSets.allSatisfy { !$0.isSelected })
+
+        // Reject focused photo in default view -> removed in place immediately.
+        vm.focusedPhotoIndex = 1
+        vm.rejectAndAdvance(for: sets[1].id)
+        #expect(vm.filteredPhotoSets.count == 4)
+        #expect(!vm.filteredPhotoSets.contains(where: { $0.id == sets[1].id }))
+        #expect(vm.countRejected == 1)
+        #expect(vm.filteredPhotoSets[vm.focusedPhotoIndex].id == sets[2].id)
+        await vm.waitForPendingEdits()
     }
 }

@@ -46,7 +46,10 @@ final class PhotoLibraryViewModel: ObservableObject {
             setNeedsDerivedUpdate()
         }
     }
-    private var photoLibraryRevision: UInt64 = 0
+    private(set) var photoLibraryRevision: UInt64 = 0
+    /// Monotonic counter bumped only when the set of photo IDs in `photoSets`
+    /// changes (scan, clear, watcher add/remove), never on metadata/rating/pick edits.
+    private(set) var photoSetMembershipRevision: UInt64 = 0
     private var cachedPendingConfirmed: (photoRev: UInt64, peopleRev: UInt64, tagRev: UInt64, count: Int)?
     private var directPhotoIDsByFolderPath: [String: [UUID]] = [:]
 
@@ -72,7 +75,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         guard !derivedStateDirty else { return }
         derivedStateDirty = true
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.derivedStateDirty else { return }
             self.derivedStateDirty = false
             self.updateDerivedState()
         }
@@ -1055,6 +1058,8 @@ final class PhotoLibraryViewModel: ObservableObject {
         sourceDirectories = []
         looseFiles = []
         photoSets = []
+        photoSetMembershipRevision &+= 1
+        tagStore.clearAssignments()
         photoMetadata = [:]
         rebuildEXIFFilterFacets()
         photoCaptions = [:]
@@ -1086,6 +1091,8 @@ final class PhotoLibraryViewModel: ObservableObject {
         undoManager.clear()
         sourceDirectories = urls
         photoSets = []
+        photoSetMembershipRevision &+= 1
+        tagStore.clearAssignments()
         photoMetadata = [:]
         rebuildEXIFFilterFacets()
         photoCaptions = [:]
@@ -1130,25 +1137,29 @@ final class PhotoLibraryViewModel: ObservableObject {
 
             guard !Task.isCancelled, let self else { return }
 
-            photoSets.sort {
-                $0.baseName.localizedStandardCompare($1.baseName) == .orderedAscending
-            }
+            let sortedPhotoSets = await Task.detached(priority: .userInitiated) { [photoSets] in
+                var sorted = photoSets
+                sorted.sort { PhotoSet.compareBaseNames($0, $1) == .orderedAscending }
+                return sorted
+            }.value
+            guard !Task.isCancelled else { return }
 
-            self.photoSets = photoSets
-            self.sidecarWarning = photoSets.flatMap(\.sidecarConflicts)
+            self.photoSets = sortedPhotoSets
+            self.photoSetMembershipRevision &+= 1
+            self.sidecarWarning = sortedPhotoSets.flatMap(\.sidecarConflicts)
             self.failedSources = failed
             let sourceLabel = urls.map(\.lastPathComponent).joined(separator: ", ")
             let scope = looseFiles.isEmpty ? sourceLabel
                 : (urls.isEmpty ? "imported files" : "\(sourceLabel) + imported files")
             
             if failed.isEmpty {
-                self.statusMessage = "Found \(photoSets.count) photo sets across [\(scope)], \(scannedFileCount) matching files."
+                self.statusMessage = "Found \(sortedPhotoSets.count) photo sets across [\(scope)], \(scannedFileCount) matching files."
             } else {
-                self.statusMessage = "Found \(photoSets.count) photo sets, \(scannedFileCount) matching files. Warning: \(failed.count) source(s) failed to load."
+                self.statusMessage = "Found \(sortedPhotoSets.count) photo sets, \(scannedFileCount) matching files. Warning: \(failed.count) source(s) failed to load."
                 self.errorMessage = "Failed to scan \(failed.count) source folder(s): \(failed.map(\.lastPathComponent).joined(separator: ", "))"
             }
             
-            self.loadMetadataAndTags(for: photoSets)
+            self.loadMetadataAndTags(for: sortedPhotoSets)
             self.isScanning = false
         }
     }
@@ -1329,11 +1340,17 @@ final class PhotoLibraryViewModel: ObservableObject {
 
             guard addedCount > 0 || removedCount > 0 || modifiedCount > 0 else { return }
 
-            updatedSets.sort {
-                $0.baseName.localizedStandardCompare($1.baseName) == .orderedAscending
+            let sortedUpdated = await Task.detached(priority: .userInitiated) { [updatedSets] in
+                var sorted = updatedSets
+                sorted.sort { PhotoSet.compareBaseNames($0, $1) == .orderedAscending }
+                return sorted
+            }.value
+            guard !Task.isCancelled else { return }
+            self.photoSets = sortedUpdated
+            if addedCount > 0 || removedCount > 0 {
+                self.photoSetMembershipRevision &+= 1
             }
-            self.photoSets = updatedSets
-            self.sidecarWarning = updatedSets.flatMap(\.sidecarConflicts)
+            self.sidecarWarning = sortedUpdated.flatMap(\.sidecarConflicts)
             self.rebuildEXIFFilterFacets()
 
             if !newlyAddedSets.isEmpty {
@@ -1952,12 +1969,74 @@ final class PhotoLibraryViewModel: ObservableObject {
         statusMessage = "Selected \(rangeIDs.count) photo set\(rangeIDs.count == 1 ? "" : "s") in range (\(direction))."
     }
 
+    /// O(K) incremental selection update for small deltas (e.g., plain grid
+    /// clicks and clearSelection), falling back to `applyBatchSelection` above 256 items.
+    private func applyIncrementalSelection(to newIDs: Set<UUID>) {
+        let oldIDs = Set(cachedSelectedPhotoIDs)
+        guard oldIDs.count + newIDs.count <= 256 else {
+            applyBatchSelection { newIDs.contains($0.id) }
+            return
+        }
+        let toDeselect = oldIDs.subtracting(newIDs)
+        let toSelect = newIDs.subtracting(oldIDs)
+        guard !toDeselect.isEmpty || !toSelect.isEmpty else { return }
+
+        isMutatingSelectionOnly = true
+        isMutatingFilteredInPlace = true
+
+        var selectedCount = cachedSelectedCount
+        var selectedFiles = cachedSelectedFileCount
+
+        for id in toDeselect {
+            guard let index = photoSetIndex[id], index < photoSets.count, photoSets[index].id == id else { continue }
+            if photoSets[index].isSelected {
+                photoSets[index].isSelected = false
+                selectedCount = max(0, selectedCount - 1)
+                selectedFiles = max(0, selectedFiles - fileCount(for: photoSets[index]))
+            }
+            if let fIdx = filteredPhotoSetIndex[id],
+               fIdx < filteredPhotoSets.count,
+               filteredPhotoSets[fIdx].id == id {
+                filteredPhotoSets[fIdx].isSelected = false
+            }
+        }
+
+        var nextSelectedSet = oldIDs
+        nextSelectedSet.subtract(toDeselect)
+
+        for id in toSelect {
+            guard let index = photoSetIndex[id], index < photoSets.count, photoSets[index].id == id else { continue }
+            if !photoSets[index].isSelected {
+                photoSets[index].isSelected = true
+                selectedCount += 1
+                selectedFiles += fileCount(for: photoSets[index])
+                nextSelectedSet.insert(id)
+            }
+            if let fIdx = filteredPhotoSetIndex[id],
+               fIdx < filteredPhotoSets.count,
+               filteredPhotoSets[fIdx].id == id {
+                filteredPhotoSets[fIdx].isSelected = true
+            }
+        }
+
+        isMutatingFilteredInPlace = false
+        isMutatingSelectionOnly = false
+
+        cachedSelectedCount = selectedCount
+        cachedSelectedFileCount = selectedFiles
+        if nextSelectedSet.isEmpty {
+            cachedSelectedPhotoIDs.removeAll(keepingCapacity: true)
+        } else {
+            cachedSelectedPhotoIDs = cachedSelectedPhotoIDs.filter { nextSelectedSet.contains($0) }
+            for id in toSelect where nextSelectedSet.contains(id) && !oldIDs.contains(id) {
+                cachedSelectedPhotoIDs.append(id)
+            }
+        }
+    }
+
     /// Replace the entire selection with the given IDs in one batch update.
     func replaceSelection(with ids: [PhotoSet.ID]) {
-        let idSet = Set(ids)
-        applyBatchSelection { photoSet in
-            idSet.contains(photoSet.id)
-        }
+        applyIncrementalSelection(to: Set(ids))
     }
 
     /// Target photo sets for batch metadata operations: the current selection
@@ -2128,6 +2207,39 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
             isMutatingFilteredInPlace = false
             isMutatingSelectionOnly = false
+        } else if !flagFilterActive && pick == -1 {
+            // Fast path for rejecting photos in the default view: update picks and
+            // flag counts in place, then remove rejected IDs from `filteredPhotoSets`
+            // without triggering an O(N log N) full filter+sort pass.
+            let rejectIDSet = Set(ids)
+            isMutatingSelectionOnly = true
+            for id in ids {
+                if let index = photoSetIndex[id] {
+                    let oldPick = photoSets[index].pick ?? 0
+                    if oldPick != -1 {
+                        cachedFlagCounts[oldPick] = max(0, (cachedFlagCounts[oldPick] ?? 0) - 1)
+                        cachedFlagCounts[-1, default: 0] += 1
+                    }
+                    photoSets[index].pick = -1
+                    let photo = photoSets[index]
+                    let tags = Set(tagStore.assignedTags(for: id).map(\.name))
+                    targetItems.append((photo, tags, photoMetadata[id]))
+                }
+            }
+            isMutatingSelectionOnly = false
+            photoLibraryRevision &+= 1
+            var remaining = filteredPhotoSets
+            let beforeCount = remaining.count
+            remaining.removeAll { rejectIDSet.contains($0.id) }
+            if remaining.count != beforeCount {
+                filteredPhotoSets = remaining
+                let clamped = remaining.isEmpty ? 0 : max(0, min(focusedPhotoIndex, remaining.count - 1))
+                if focusedPhotoIndex != clamped {
+                    focusedPhotoIndex = clamped
+                }
+                refreshNearFocusedIds(for: remaining, focusedIndex: clamped)
+            }
+            derivedStateDirty = false
         } else {
             var updated = photoSets
             for id in ids {
@@ -2425,15 +2537,22 @@ final class PhotoLibraryViewModel: ObservableObject {
     func rejectAndAdvance(for id: PhotoSet.ID) {
         guard canEdit(id) else { return }
         // Snapshot the visible position *before* mutating pick, because
-        // setPick triggers updateDerivedState, which removes rejected
-        // photos from filteredPhotoSets.
-        let priorIndex = filteredPhotoSets.firstIndex(where: { $0.id == id })
- 
+        // setPick removes rejected photos from filteredPhotoSets.
+        let priorIndex: Int?
+        if let idx = filteredPhotoSetIndex[id],
+           idx < filteredPhotoSets.count,
+           filteredPhotoSets[idx].id == id {
+            priorIndex = idx
+        } else {
+            priorIndex = filteredPhotoSets.firstIndex(where: { $0.id == id })
+        }
+
         setPick(-1, for: id)
-        // Synchronously refresh filteredPhotoSets so the rejected photo is removed
-        // immediately before advancing focusedPhotoIndex (instead of waiting for
-        // the async coalesced derived update).
-        updateDerivedState()
+        // If setPick took the slow path (e.g. a flag filter is active), flush the
+        // queued derived update synchronously now before advancing focus.
+        if derivedStateDirty {
+            updateDerivedState()
+        }
         triggerHapticFeedback()
 
         guard speedCullingEnabled else { return }
@@ -2457,7 +2576,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
     
     func clearSelection() {
-        applyBatchSelection { _ in false }
+        applyIncrementalSelection(to: [])
         self.selectionAnchorID = nil
     }
 
@@ -4065,6 +4184,7 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func updateDerivedState() {
         guard !suppressDerivedUpdates else { return }
+        derivedStateDirty = false
 
         let hasTagFilter = !selectedTagFilters.isEmpty
         let subfolderPath = selectedSubfolderFilter?.standardizedFileURL.path
@@ -4281,8 +4401,11 @@ final class PhotoLibraryViewModel: ObservableObject {
         // result is identical to what's already displayed. This commonly
         // occurs when a non-filter property (e.g. inspector state) changes.
         if list != self.filteredPhotoSets {
-            // Reshuffle grid animates automatically via SwiftUI spring transition
-            withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {
+            if !isLargeImageViewerOpen && list.count <= 200 {
+                withAnimation(.spring(response: 0.4, dampingFraction: 1.0)) {
+                    self.filteredPhotoSets = list
+                }
+            } else {
                 self.filteredPhotoSets = list
             }
         }
@@ -4299,11 +4422,14 @@ final class PhotoLibraryViewModel: ObservableObject {
             focusedPhotoIndex = clamped
         }
 
-        let index = clamped
-        let start = max(0, index - 10)
-        let end = min(list.count - 1, index + 10)
+        refreshNearFocusedIds(for: list, focusedIndex: clamped)
+    }
+
+    private func refreshNearFocusedIds(for list: [PhotoSet], focusedIndex: Int) {
+        let start = max(0, focusedIndex - 10)
+        let end = min(list.count - 1, focusedIndex + 10)
         var newSet = Set<UUID>()
-        newSet.reserveCapacity(end - start + 1)
+        newSet.reserveCapacity(max(0, end - start + 1))
         if !list.isEmpty && start <= end {
             for i in start...end {
                 newSet.insert(list[i].id)

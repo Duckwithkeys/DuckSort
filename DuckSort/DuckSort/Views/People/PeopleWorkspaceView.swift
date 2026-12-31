@@ -908,7 +908,8 @@ struct PeopleAnalysis: View {
 
     private struct Scan: Equatable {
         let activation: UUID
-        let ids: [UUID]
+        let membershipRevision: UInt64
+        let isEmpty: Bool
         let model: FaceModelSelection
         let directory: String
         let paused: Bool
@@ -916,15 +917,34 @@ struct PeopleAnalysis: View {
     }
 
     private var scan: Scan {
-        Scan(activation: download.activation, ids: library.photoSets.map(\.id), model: .init(detector: detector, recognizer: recognizer),
-             directory: directory, paused: paused, libraryBusy: library.isScanning || library.isTransferring)
+        let selection = FaceModelSelection(detector: detector, recognizer: recognizer)
+        guard !directory.isEmpty else {
+            return Scan(
+                activation: download.activation,
+                membershipRevision: 0,
+                isEmpty: true,
+                model: selection,
+                directory: "",
+                paused: paused,
+                libraryBusy: false
+            )
+        }
+        return Scan(
+            activation: download.activation,
+            membershipRevision: library.photoSetMembershipRevision,
+            isEmpty: library.photoSets.isEmpty,
+            model: selection,
+            directory: directory,
+            paused: paused,
+            libraryBusy: library.isScanning || library.isTransferring
+        )
     }
 
     var body: some View {
         Color.clear.frame(width: 0, height: 0)
             .task(id: scan, priority: .background) {
                 let input = scan
-                guard !input.libraryBusy, !input.directory.isEmpty else { return }
+                guard !input.libraryBusy, !input.directory.isEmpty, !input.isEmpty else { return }
                 await library.peopleReview.scan(library.photoSets, selection: input.model,
                     directory: URL(fileURLWithPath: input.directory), paused: input.paused)
             }

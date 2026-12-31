@@ -116,7 +116,8 @@ struct CullingHistoryTests {
         #expect(viewModel.errorMessage == nil)
         #expect(XMPTaggingService().readSidecarData(from: photo1).tags.contains(tag.name))
         let saved = TagStore(storeURL: directory.appendingPathComponent("tags.json"))
-        #expect(saved.assignedTagIDs(for: photo1.id) == [tag.id])
+        #expect(saved.tag(id: tag.id) != nil)
+        #expect(saved.assignedTagIDs(for: photo1.id).isEmpty)
     }
 
     @Test
