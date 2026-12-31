@@ -108,7 +108,11 @@ actor DiskThumbnailCache {
         return cache
     }()
     private var currentDiskBytes: Int = 0
+    private var pendingBytesDelta: Int = 0
     private var didScanOnLaunch = false
+    private var isScanningDisk = false
+    private var isEvicting = false
+    nonisolated private static let ioQueue = DispatchQueue(label: "com.ducksort.diskcache.io", qos: .utility)
 
     // MARK: - Init
 
@@ -156,25 +160,41 @@ actor DiskThumbnailCache {
         }
     }
 
-    private func recordDiskWrite(byteCount: Int, existingSize: Int) {
-        scanDiskIfNeeded()
-        currentDiskBytes = max(0, currentDiskBytes - existingSize) + byteCount
+    private func recordDiskWrite(byteCount: Int, existingSize: Int) async {
+        let delta = byteCount - existingSize
+        if !didScanOnLaunch {
+            pendingBytesDelta += delta
+            await scanDiskIfNeeded()
+        } else {
+            currentDiskBytes = max(0, currentDiskBytes + delta)
+        }
         if currentDiskBytes > maxDiskBytes {
-            evictLRU()
+            await evictLRU()
         }
     }
 
-    /// Removes all cached files from disk and resets the byte counter.
-    func evictAll() {
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(
-            at: cacheDirectory, includingPropertiesForKeys: nil
-        ) else { return }
-        for file in contents {
-            try? fm.removeItem(at: file)
+    /// Removes all cached files from disk and resets the byte counter off the actor executor.
+    func evictAll() async {
+        let dir = cacheDirectory
+        let removedCount: Int = await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                let fm = FileManager.default
+                guard let contents = try? fm.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: nil
+                ) else {
+                    continuation.resume(returning: 0)
+                    return
+                }
+                for file in contents {
+                    try? fm.removeItem(at: file)
+                }
+                continuation.resume(returning: contents.count)
+            }
         }
         currentDiskBytes = 0
-        AppLogger.thumbnails.info("Disk cache cleared (\(contents.count) files removed)")
+        pendingBytesDelta = 0
+        didScanOnLaunch = true
+        AppLogger.thumbnails.info("Disk cache cleared (\(removedCount) files removed)")
     }
 
     /// Removes the cached entry for a specific URL + size, if present.
@@ -229,50 +249,79 @@ actor DiskThumbnailCache {
         )
     }
 
-    /// Scan the cache directory once on first access to seed `currentDiskBytes`.
-    private func scanDiskIfNeeded() {
+    /// Scan the cache directory once on first access off the actor executor to seed `currentDiskBytes`.
+    private func scanDiskIfNeeded() async {
+        guard !didScanOnLaunch, !isScanningDisk else { return }
+        isScanningDisk = true
+        let dir = cacheDirectory
+        let (fileCount, total): (Int, Int) = await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                let fm = FileManager.default
+                guard let contents = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.fileSizeKey]
+                ) else {
+                    continuation.resume(returning: (0, 0))
+                    return
+                }
+                var sum = 0
+                for file in contents {
+                    let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    sum += size
+                }
+                continuation.resume(returning: (contents.count, sum))
+            }
+        }
+        isScanningDisk = false
         guard !didScanOnLaunch else { return }
         didScanOnLaunch = true
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: [.fileSizeKey]
-        ) else { return }
-        var total = 0
-        for file in contents {
-            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            total += size
-        }
-        currentDiskBytes = total
-        AppLogger.thumbnails.info("Disk cache: \(contents.count) files, \(total / (1024 * 1024)) MB on launch")
+        currentDiskBytes = max(0, total + pendingBytesDelta)
+        pendingBytesDelta = 0
+        AppLogger.thumbnails.info("Disk cache: \(fileCount) files, \(total / (1024 * 1024)) MB on launch")
     }
 
-    /// Evict the oldest (by modification date) cache files until we are
-    /// within 80% of the budget, leaving headroom before the next eviction.
-    private func evictLRU() {
-        let fm = FileManager.default
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        guard let contents = try? fm.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: keys
-        ) else { return }
-
-        // Sort oldest-first by modification date.
-        let sorted = contents.compactMap { url -> (URL, Date, Int)? in
-            guard let attrs = try? url.resourceValues(forKeys: Set(keys)),
-                  let date = attrs.contentModificationDate,
-                  let size = attrs.fileSize else { return nil }
-            return (url, date, size)
-        }.sorted { $0.1 < $1.1 }
-
+    /// Evict the oldest (by modification date) cache files off the actor executor
+    /// until we are within 80% of the budget, leaving headroom before the next eviction.
+    private func evictLRU() async {
+        guard !isEvicting else { return }
+        isEvicting = true
+        let dir = cacheDirectory
+        let startingBytes = currentDiskBytes
         let target = Int(Double(maxDiskBytes) * 0.80)
-        var evicted = 0
-        for (url, _, size) in sorted {
-            guard currentDiskBytes > target else { break }
-            try? fm.removeItem(at: url)
-            currentDiskBytes = max(0, currentDiskBytes - size)
-            evicted += 1
+        let (evicted, bytesFreed): (Int, Int) = await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                let fm = FileManager.default
+                let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+                guard let contents = try? fm.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: keys
+                ) else {
+                    continuation.resume(returning: (0, 0))
+                    return
+                }
+
+                let sorted = contents.compactMap { url -> (URL, Date, Int)? in
+                    guard let attrs = try? url.resourceValues(forKeys: Set(keys)),
+                          let date = attrs.contentModificationDate,
+                          let size = attrs.fileSize else { return nil }
+                    return (url, date, size)
+                }.sorted { $0.1 < $1.1 }
+
+                var simulatedBytes = startingBytes
+                var evictedCount = 0
+                var freed = 0
+                for (url, _, size) in sorted {
+                    guard simulatedBytes > target else { break }
+                    try? fm.removeItem(at: url)
+                    simulatedBytes = max(0, simulatedBytes - size)
+                    freed += size
+                    evictedCount += 1
+                }
+                continuation.resume(returning: (evictedCount, freed))
+            }
         }
+        isEvicting = false
+        currentDiskBytes = max(0, currentDiskBytes - bytesFreed)
         if evicted > 0 {
             let mb = self.currentDiskBytes / (1024 * 1024)
             AppLogger.thumbnails.info("Disk cache LRU eviction: removed \(evicted) files, now \(mb) MB")

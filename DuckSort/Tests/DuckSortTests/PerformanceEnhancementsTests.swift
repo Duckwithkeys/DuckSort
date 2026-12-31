@@ -813,4 +813,52 @@ struct PerformanceEnhancementsTests {
         #expect(snap2.noneConfirmedCount == 1)
         #expect(snap2.hasUnconfirmedCount == 1)
     }
+
+    @Test("SimulatedFolderTree tracks cached totalFilesCount across nested and escaped files")
+    func simulatedFolderTreeTotalFilesCount() throws {
+        let base = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let tree = SimulatedFolderTree(baseDestination: base)
+
+        let d1 = base.appendingPathComponent("2026/06/a.jpg")
+        let d2 = base.appendingPathComponent("2026/06/b.jpg")
+        let d3 = base.appendingPathComponent("2026/07/c.jpg")
+        let d4 = base.deletingLastPathComponent().appendingPathComponent("outside/d.jpg")
+
+        let f1 = SimulatedFile(
+            sourceURL: base.appendingPathComponent("src1.jpg"),
+            destinationURL: d1,
+            resolution: .normal(d1)
+        )
+        let f2 = SimulatedFile(
+            sourceURL: base.appendingPathComponent("src2.jpg"),
+            destinationURL: d2,
+            resolution: .normal(d2)
+        )
+        let f3 = SimulatedFile(
+            sourceURL: base.appendingPathComponent("src3.jpg"),
+            destinationURL: d3,
+            resolution: .normal(d3)
+        )
+        let escaped = SimulatedFile(
+            sourceURL: base.appendingPathComponent("src4.jpg"),
+            destinationURL: d4,
+            resolution: .normal(d4)
+        )
+
+        tree.insert(file: f1, relativeTo: base)
+        tree.insert(file: f2, relativeTo: base)
+        tree.insert(file: f3, relativeTo: base)
+        tree.insert(file: escaped, relativeTo: base)
+
+        #expect(tree.root.totalFilesCount == 4)
+        let year = try #require(tree.root.childFolders.first { $0.name == "2026" })
+        #expect(year.totalFilesCount == 3)
+        let june = try #require(year.childFolders.first { $0.name == "06" })
+        #expect(june.totalFilesCount == 2)
+        let july = try #require(year.childFolders.first { $0.name == "07" })
+        #expect(july.totalFilesCount == 1)
+        #expect(tree.root.files.count == 1)
+        #expect(tree.root.files[0].isOutsideDestination)
+    }
 }

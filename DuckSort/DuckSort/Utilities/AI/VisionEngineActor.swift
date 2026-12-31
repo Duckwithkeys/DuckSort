@@ -48,8 +48,26 @@ final class VisionEngineActor {
     nonisolated private static let decodeQueue = DispatchQueue(label: "com.ducksort.vision.imageio", qos: .utility, attributes: .concurrent)
 
     nonisolated private static func decodeThumbnail(at url: URL, maxPixels: CGFloat) async -> CGImage? {
-        await withCheckedContinuation { continuation in
+        let minReusableEdge = min(256, Int(maxPixels))
+        if let cached = ThumbnailCache.global.peekAnyCachedImage(for: url),
+           let cg = cached.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           max(cg.width, cg.height) >= (maxPixels <= 299 ? minReusableEdge : Int(maxPixels)) {
+            return cg
+        }
+        if let preview = LargeImageLoader.peekPreviewCGImage(for: url),
+           max(preview.width, preview.height) >= (maxPixels <= 299 ? minReusableEdge : Int(maxPixels)) {
+            return preview
+        }
+
+        return await withCheckedContinuation { continuation in
             Self.decodeQueue.async {
+                let ext = url.pathExtension.lowercased()
+                let isRaw = FileExtension.rawLikeExtensions.contains(ext) && !FileExtension.heifLikeExtensions.contains(ext)
+                if isRaw,
+                   let fastPreview = FastRAWPreviewExtractor.decodePreviewCGImage(from: url, maxPixels: maxPixels) {
+                    continuation.resume(returning: fastPreview)
+                    return
+                }
                 let options: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceThumbnailMaxPixelSize: maxPixels,

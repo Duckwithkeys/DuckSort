@@ -413,7 +413,7 @@ struct SimulatedFolderNodeView: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: isExpanded) {
-            VStack(alignment: .leading, spacing: Theme.Space.s6) {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.s6) {
                 // Subfolders first
                 ForEach(node.childFolders) { child in
                     SimulatedFolderNodeView(node: child, collapsedFolders: $collapsedFolders)
@@ -536,15 +536,13 @@ class SimulatedFolderTree {
         let name: String
         let url: URL
         var childFolders: [Node] = []
+        fileprivate var childMap: [String: Node] = [:]
         var files: [SimulatedFile] = []
+        fileprivate(set) var totalFilesCount: Int = 0
 
         init(name: String, url: URL) {
             self.name = name
             self.url = url
-        }
-
-        var totalFilesCount: Int {
-            return files.count + childFolders.reduce(0) { $0 + $1.totalFilesCount }
         }
     }
 
@@ -568,6 +566,7 @@ class SimulatedFolderTree {
             var escaped = file
             escaped.isOutsideDestination = true
             root.files.append(escaped)
+            root.totalFilesCount += 1
             return
         }
 
@@ -575,17 +574,20 @@ class SimulatedFolderTree {
         let components = relativeString.components(separatedBy: "/").filter { !$0.isEmpty }
 
         var current = root
+        current.totalFilesCount += 1
         var currentURL = base.standardizedFileURL
 
         for comp in components {
             currentURL = currentURL.appendingPathComponent(comp)
-            if let existing = current.childFolders.first(where: { $0.name == comp }) {
+            if let existing = current.childMap[comp] {
                 current = existing
             } else {
                 let newNode = Node(name: comp, url: currentURL)
+                current.childMap[comp] = newNode
                 current.childFolders.append(newNode)
                 current = newNode
             }
+            current.totalFilesCount += 1
         }
 
         current.files.append(file)

@@ -16,12 +16,6 @@ struct DetectedFaceResult: Sendable, Identifiable {
     let confidence: Float
 }
 
-struct FaceCluster: Sendable, Identifiable {
-    let id: UUID
-    let photoURL: URL
-    let faces: [DetectedFaceResult]
-}
-
 final class FaceClusteringService: Sendable {
     static let shared = FaceClusteringService()
 
@@ -61,34 +55,5 @@ final class FaceClusteringService: Sendable {
                 )
             }
         }.value
-    }
-
-    /// Clusters photo URLs based on face presence and count.
-    func clusterPhotos(urls: [URL]) async -> [FaceCluster] {
-        let semaphore = AsyncSemaphore(limit: 8)
-        return await withTaskGroup(of: FaceCluster?.self) { group in
-            for url in urls {
-                group.addTask {
-                    do {
-                        try await semaphore.acquire()
-                        defer { Task { await semaphore.release() } }
-                        guard let faces = try? await self.detectFaces(at: url), !faces.isEmpty else {
-                            return nil
-                        }
-                        return FaceCluster(id: UUID(), photoURL: url, faces: faces)
-                    } catch {
-                        return nil
-                    }
-                }
-            }
-
-            var clusters: [FaceCluster] = []
-            for await cluster in group {
-                if let cluster = cluster {
-                    clusters.append(cluster)
-                }
-            }
-            return clusters
-        }
     }
 }
