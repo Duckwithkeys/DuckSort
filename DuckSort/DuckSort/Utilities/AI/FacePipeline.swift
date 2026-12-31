@@ -349,6 +349,7 @@ extension MLMultiArray {
             }
             return out
         }
+        #if arch(arm64)
         if isContiguous && dataType == .float16 {
             var out = [Float](repeating: 0, count: count)
             withUnsafeBufferPointer(ofType: Float16.self) { src in
@@ -358,6 +359,7 @@ extension MLMultiArray {
             }
             return out
         }
+        #endif
         return (0..<count).map { self[$0].floatValue }
     }
 
@@ -378,11 +380,13 @@ extension MLMultiArray {
                 try body { ptr[$0] }
             }
         }
+        #if arch(arm64)
         if isDenseContiguous && dataType == .float16 {
             return try withUnsafeBufferPointer(ofType: Float16.self) { ptr in
                 try body { Float(ptr[$0]) }
             }
         }
+        #endif
         return try body { self[$0].floatValue }
     }
 }
