@@ -128,9 +128,9 @@ struct FacePipeline {
             return try MLModel(contentsOf: file)
         }
         self.selection = selection
-        detector = YuNet(model: try load(selection.detector.rawValue), side: selection.detector.side)
-        recognizer = AlignedFaceRecognizer(model: try load(selection.recognizer.rawValue),
-                                           variant: selection.recognizer)
+        detector = try YuNet(model: try load(selection.detector.rawValue), side: selection.detector.side)
+        recognizer = try AlignedFaceRecognizer(model: try load(selection.recognizer.rawValue),
+                                               variant: selection.recognizer)
     }
 
     func compare(_ photos: [URL]) throws -> Float {
@@ -287,13 +287,148 @@ enum FaceAlignment {
     }
 }
 
-private extension MLModel {
-    func predict(_ image: CGImage, side: Int, transform: CGAffineTransform, bgr: Bool) throws -> MLFeatureProvider {
+enum FaceInputPacking {
+    /// Unpacks 8-bit `[R, G, B, X]` pixels into planar Float32 `[C, H, W]` order
+    /// (`BGR` when `bgr == true`, `RGB` otherwise) using Accelerate.
+    static func unpackRGBAToPlanarFloat(
+        rgba: UnsafeMutableRawPointer,
+        side: Int,
+        bgr: Bool,
+        rPlane: inout [UInt8],
+        gPlane: inout [UInt8],
+        bPlane: inout [UInt8],
+        xPlane: inout [UInt8],
+        destination: UnsafeMutablePointer<Float>
+    ) {
         let count = side * side
-        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
-                                      bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
-              let data = context.data else { throw FaceModelError.unreadable }
+        let rowBytes = side * 4
+        var src = vImage_Buffer(data: rgba, height: vImagePixelCount(side), width: vImagePixelCount(side), rowBytes: rowBytes)
+        rPlane.withUnsafeMutableBufferPointer { rBuf in
+            gPlane.withUnsafeMutableBufferPointer { gBuf in
+                bPlane.withUnsafeMutableBufferPointer { bBuf in
+                    xPlane.withUnsafeMutableBufferPointer { xBuf in
+                        // In memory order [R, G, B, X], ARGB8888toPlanar8 maps byte0->destA,
+                        // byte1->destR, byte2->destG, byte3->destB.
+                        var destR = vImage_Buffer(data: rBuf.baseAddress, height: vImagePixelCount(side), width: vImagePixelCount(side), rowBytes: side)
+                        var destG = vImage_Buffer(data: gBuf.baseAddress, height: vImagePixelCount(side), width: vImagePixelCount(side), rowBytes: side)
+                        var destB = vImage_Buffer(data: bBuf.baseAddress, height: vImagePixelCount(side), width: vImagePixelCount(side), rowBytes: side)
+                        var destX = vImage_Buffer(data: xBuf.baseAddress, height: vImagePixelCount(side), width: vImagePixelCount(side), rowBytes: side)
+                        vImageConvert_ARGB8888toPlanar8(&src, &destR, &destG, &destB, &destX, vImage_Flags(kvImageNoFlags))
+
+                        let n = vDSP_Length(count)
+                        if bgr {
+                            vDSP_vfltu8(bBuf.baseAddress!, 1, destination, 1, n)
+                            vDSP_vfltu8(gBuf.baseAddress!, 1, destination.advanced(by: count), 1, n)
+                            vDSP_vfltu8(rBuf.baseAddress!, 1, destination.advanced(by: 2 * count), 1, n)
+                        } else {
+                            vDSP_vfltu8(rBuf.baseAddress!, 1, destination, 1, n)
+                            vDSP_vfltu8(gBuf.baseAddress!, 1, destination.advanced(by: count), 1, n)
+                            vDSP_vfltu8(bBuf.baseAddress!, 1, destination.advanced(by: 2 * count), 1, n)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+extension MLMultiArray {
+    /// Reads all elements into a contiguous `[Float]` without heap-boxing `NSNumber`s
+    /// for `.float32` / `.float16` dense buffers.
+    func readFloatsFast(count expectedCount: Int) -> [Float] {
+        let count = expectedCount
+        let isContiguous = isDenseContiguous
+        if isContiguous && dataType == .float32 {
+            var out = [Float](repeating: 0, count: count)
+            withUnsafeBufferPointer(ofType: Float.self) { src in
+                out.withUnsafeMutableBufferPointer { dst in
+                    if let srcBase = src.baseAddress, let dstBase = dst.baseAddress {
+                        dstBase.update(from: srcBase, count: count)
+                    }
+                }
+            }
+            return out
+        }
+        if isContiguous && dataType == .float16 {
+            var out = [Float](repeating: 0, count: count)
+            withUnsafeBufferPointer(ofType: Float16.self) { src in
+                for i in 0..<count {
+                    out[i] = Float(src[i])
+                }
+            }
+            return out
+        }
+        return (0..<count).map { self[$0].floatValue }
+    }
+
+    private var isDenseContiguous: Bool {
+        var expected = 1
+        for dimIndex in stride(from: shape.count - 1, through: 0, by: -1) {
+            if strides[dimIndex].intValue != expected { return false }
+            expected *= shape[dimIndex].intValue
+        }
+        return true
+    }
+
+    /// Invokes `body` with a zero-copy float reader closure backed by raw memory for
+    /// dense `.float32` / `.float16` outputs, falling back to subscripting otherwise.
+    fileprivate func withFastFloatAccessor<R>(_ body: ((Int) -> Float) throws -> R) rethrows -> R {
+        if isDenseContiguous && dataType == .float32 {
+            return try withUnsafeBufferPointer(ofType: Float.self) { ptr in
+                try body { ptr[$0] }
+            }
+        }
+        if isDenseContiguous && dataType == .float16 {
+            return try withUnsafeBufferPointer(ofType: Float16.self) { ptr in
+                try body { Float(ptr[$0]) }
+            }
+        }
+        return try body { self[$0].floatValue }
+    }
+}
+
+/// Reusable per-detector/per-recognizer scratch context, planar buffers, and CoreML input
+/// tensor so YuNet tiling doesn't allocate ~183 MB of transient buffers per photo.
+final class CoreMLImageBuffer {
+    let side: Int
+    private let context: CGContext
+    private let rgbaPointer: UnsafeMutableRawPointer
+    private let pixels: MLMultiArray
+    private let featureProvider: MLDictionaryFeatureProvider
+    private var rPlane: [UInt8]
+    private var gPlane: [UInt8]
+    private var bPlane: [UInt8]
+    private var xPlane: [UInt8]
+
+    init(side: Int) throws {
+        self.side = side
+        let count = side * side
+        guard let context = CGContext(
+            data: nil,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ), let data = context.data else {
+            throw FaceModelError.unreadable
+        }
+        self.context = context
+        self.rgbaPointer = data
+        self.pixels = try MLMultiArray(shape: [1, 3, NSNumber(value: side), NSNumber(value: side)], dataType: .float32)
+        self.featureProvider = try MLDictionaryFeatureProvider(dictionary: ["pixels": pixels])
+        self.rPlane = [UInt8](repeating: 0, count: count)
+        self.gPlane = [UInt8](repeating: 0, count: count)
+        self.bPlane = [UInt8](repeating: 0, count: count)
+        self.xPlane = [UInt8](repeating: 0, count: count)
+    }
+
+    func predict(model: MLModel, image: CGImage, transform: CGAffineTransform, bgr: Bool) throws -> MLFeatureProvider {
+        context.saveGState()
+        defer { context.restoreGState() }
+        // Clear prior image/tile pixels so letterbox margins never leak stale content.
+        context.clear(CGRect(x: 0, y: 0, width: side, height: side))
         // Face coordinates start at the upper left. Quartz draws from the lower left.
         context.translateBy(x: 0, y: CGFloat(side))
         context.scaleBy(x: 1, y: -1)
@@ -301,33 +436,44 @@ private extension MLModel {
         context.translateBy(x: 0, y: CGFloat(image.height))
         context.scaleBy(x: 1, y: -1)
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let pixels = try MLMultiArray(shape: [1, 3, NSNumber(value: side), NSNumber(value: side)], dataType: .float32)
-        let bytes = data.assumingMemoryBound(to: UInt8.self)
-        defer { withExtendedLifetime(context) {} }
+
         pixels.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, _ in
-            for i in 0..<count {
-                buffer[i] = Float(bytes[4 * i + (bgr ? 2 : 0)])
-                buffer[count + i] = Float(bytes[4 * i + 1])
-                buffer[2 * count + i] = Float(bytes[4 * i + (bgr ? 0 : 2)])
-            }
+            guard let base = buffer.baseAddress else { return }
+            FaceInputPacking.unpackRGBAToPlanarFloat(
+                rgba: rgbaPointer,
+                side: side,
+                bgr: bgr,
+                rPlane: &rPlane,
+                gPlane: &gPlane,
+                bPlane: &bPlane,
+                xPlane: &xPlane,
+                destination: base
+            )
         }
-        let input = try MLDictionaryFeatureProvider(dictionary: ["pixels": pixels])
-        return try prediction(from: input)
+        return try model.prediction(from: featureProvider)
     }
 }
 
-private struct AlignedFaceRecognizer: FaceRecognizer {
+private final class AlignedFaceRecognizer: FaceRecognizer {
     let model: MLModel
     let variant: FaceModelSelection.Recognizer
+    private let inputBuffer: CoreMLImageBuffer
+
+    init(model: MLModel, variant: FaceModelSelection.Recognizer) throws {
+        self.model = model
+        self.variant = variant
+        self.inputBuffer = try CoreMLImageBuffer(side: 112)
+    }
 
     func features(in image: CGImage, landmarks: [CGPoint]) throws -> [Float] {
         let transform = try FaceAlignment.transform(for: landmarks)
-        let result = try model.predict(image, side: 112, transform: transform, bgr: false)
+        let result = try inputBuffer.predict(model: model, image: image, transform: transform, bgr: false)
         let aura = variant == .auraFace
+        let expected = aura ? 512 : 128
         guard let output = result.featureValue(for: aura ? "embedding" : "fc1")?.multiArrayValue,
-              output.count == (aura ? 512 : 128)
+              output.count == expected
         else { throw FaceModelError.invalidOutput }
-        return (0..<output.count).map { output[$0].floatValue }
+        return output.readFloatsFast(count: expected)
     }
 }
 
@@ -342,10 +488,17 @@ enum FaceTiles {
     }
 }
 
-private struct YuNet: FaceDetector {
+private final class YuNet: FaceDetector {
     let model: MLModel
     let side: Int
+    private let inputBuffer: CoreMLImageBuffer
     private typealias Candidate = (score: Float, box: CGRect, points: [CGPoint])
+
+    init(model: MLModel, side: Int) throws {
+        self.model = model
+        self.side = side
+        self.inputBuffer = try CoreMLImageBuffer(side: side)
+    }
 
     func landmarks(in image: CGImage) throws -> [FaceDetection] {
         let longest = max(image.width, image.height)
@@ -370,35 +523,51 @@ private struct YuNet: FaceDetector {
     }
 
     private func detect(_ image: CGImage, scale: CGFloat, origin: CGPoint) throws -> [Candidate] {
-        let result = try model.predict(image, side: side, transform: .init(scaleX: scale, y: scale), bgr: true)
+        let result = try inputBuffer.predict(model: model, image: image, transform: .init(scaleX: scale, y: scale), bgr: true)
         var candidates: [Candidate] = []
         for step in [8, 16, 32] {
             let width = side / step
+            let anchorCount = width * width
             func output(_ name: String, _ channels: Int) throws -> MLMultiArray {
                 guard let array = result.featureValue(for: "\(name)_\(step)")?.multiArrayValue,
-                      array.count == width * width * channels else { throw FaceModelError.invalidOutput }
+                      array.count == anchorCount * channels else { throw FaceModelError.invalidOutput }
                 return array
             }
             let cls = try output("cls", 1), obj = try output("obj", 1)
             let boxes = try output("bbox", 4), keys = try output("kps", 10)
             let unit = CGFloat(step) / scale
-            for i in 0..<(width * width) {
-                let score = sqrt(cls[i].floatValue * obj[i].floatValue)
-                guard score >= 0.85 else { continue }
-                let col = CGFloat(i % width) + origin.x / unit
-                let row = CGFloat(i / width) + origin.y / unit
-                let w = exp(boxes[i * 4 + 2].doubleValue) * unit
-                let h = exp(boxes[i * 4 + 3].doubleValue) * unit
-                let box = CGRect(x: (col + boxes[i * 4].doubleValue) * unit - w / 2,
-                                 y: (row + boxes[i * 4 + 1].doubleValue) * unit - h / 2,
-                                 width: w, height: h)
-                var points: [CGPoint] = []
-                for j in 0..<5 {
-                    let offset = i * 10 + j * 2
-                    points.append(CGPoint(x: (col + keys[offset].doubleValue) * unit,
-                                          y: (row + keys[offset + 1].doubleValue) * unit))
+            cls.withFastFloatAccessor { readCls in
+                obj.withFastFloatAccessor { readObj in
+                    boxes.withFastFloatAccessor { readBox in
+                        keys.withFastFloatAccessor { readKey in
+                            for i in 0..<anchorCount {
+                                let score = sqrt(readCls(i) * readObj(i))
+                                guard score >= 0.85 else { continue }
+                                let col = CGFloat(i % width) + origin.x / unit
+                                let row = CGFloat(i / width) + origin.y / unit
+                                let b = i * 4
+                                let w = exp(Double(readBox(b + 2))) * unit
+                                let h = exp(Double(readBox(b + 3))) * unit
+                                let box = CGRect(
+                                    x: (col + Double(readBox(b))) * unit - w / 2,
+                                    y: (row + Double(readBox(b + 1))) * unit - h / 2,
+                                    width: w,
+                                    height: h
+                                )
+                                var points: [CGPoint] = []
+                                points.reserveCapacity(5)
+                                for j in 0..<5 {
+                                    let offset = i * 10 + j * 2
+                                    points.append(CGPoint(
+                                        x: (col + Double(readKey(offset))) * unit,
+                                        y: (row + Double(readKey(offset + 1))) * unit
+                                    ))
+                                }
+                                candidates.append((score, box, points))
+                            }
+                        }
+                    }
                 }
-                candidates.append((score, box, points))
             }
         }
         return candidates

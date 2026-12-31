@@ -29,10 +29,14 @@ struct PeopleWorkspace: View {
     }
 
     var body: some View {
-        let photosWithFaces = library.photoSets.filter { review.hasDetectedFaces(for: $0.id) }
-        let groups = review.people(in: photosWithFaces)
-        let sortedPeople = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        let photos = review.reviewablePhotos(in: library.photoSets, groups: groups)
+        let snapshot = review.workspaceSnapshot(
+            for: library.photoSets,
+            photoLibraryRevision: library.photoLibraryRevision
+        )
+        let photosWithFaces = snapshot.photosWithFaces
+        let groups = snapshot.groups
+        let sortedPeople = snapshot.sortedNames
+        let photos = snapshot.reviewablePhotos
 
         let activeZoomedFace = Binding<ReviewFace?>(
             get: { zoomedFaceTargetValid ? zoomedFace : nil },
@@ -40,7 +44,13 @@ struct PeopleWorkspace: View {
         )
 
         NavigationSplitView {
-            peopleList(groups, sortedNames: sortedPeople, photosWithFaces: photosWithFaces)
+            peopleList(
+                groups,
+                sortedNames: sortedPeople,
+                photosWithFacesCount: photosWithFaces.count,
+                noneConfirmedCount: snapshot.noneConfirmedCount,
+                hasUnconfirmedCount: snapshot.hasUnconfirmedCount
+            )
                 .navigationSplitViewColumnWidth(min: 185, ideal: 215, max: 280)
         } content: {
             photoList(photos)
@@ -315,24 +325,17 @@ struct PeopleWorkspace: View {
     private func peopleList(
         _ groups: [String: Set<UUID>],
         sortedNames: [String],
-        photosWithFaces: [PhotoSet]
+        photosWithFacesCount: Int,
+        noneConfirmedCount: Int,
+        hasUnconfirmedCount: Int
     ) -> some View {
-        let noneConfirmedCount = photosWithFaces.reduce(into: 0) { count, photo in
-            if case .unreviewed = review.photoProgress(for: photo.id) { count += 1 }
-        }
-        let hasUnconfirmedCount = photosWithFaces.reduce(into: 0) { count, photo in
-            switch review.photoProgress(for: photo.id) {
-            case .unreviewed, .partial: count += 1
-            default: break
-            }
-        }
         return List {
             Section("Photos") {
                 filterRow(
                     .allWithFaces,
                     title: "With Faces",
                     systemImage: "person.crop.rectangle.stack",
-                    count: photosWithFaces.count,
+                    count: photosWithFacesCount,
                     groups: groups
                 )
                 filterRow(

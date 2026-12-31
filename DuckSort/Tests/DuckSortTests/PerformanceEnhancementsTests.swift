@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreML
 import Foundation
 import ImageIO
 import Testing
@@ -727,5 +728,89 @@ struct PerformanceEnhancementsTests {
         for (id, expectedCam) in expectedByID {
             #expect(hits[id]?.metadata.cameraModel == expectedCam)
         }
+    }
+
+    @Test("FaceInputPacking matches scalar RGBA to planar Float32 loop for RGB and BGR")
+    func faceInputPackingParityAndMLMultiArrayFastRead() throws {
+        let side = 8
+        let count = side * side
+        var rgba = [UInt8](repeating: 0, count: count * 4)
+        for i in 0..<count {
+            rgba[4 * i + 0] = UInt8((i * 37) % 256) // R
+            rgba[4 * i + 1] = UInt8((i * 73) % 256) // G
+            rgba[4 * i + 2] = UInt8((i * 113) % 256) // B
+            rgba[4 * i + 3] = 255 // X
+        }
+
+        for bgr in [false, true] {
+            var expected = [Float](repeating: -1, count: count * 3)
+            for i in 0..<count {
+                expected[i] = Float(rgba[4 * i + (bgr ? 2 : 0)])
+                expected[count + i] = Float(rgba[4 * i + 1])
+                expected[2 * count + i] = Float(rgba[4 * i + (bgr ? 0 : 2)])
+            }
+
+            var actual = [Float](repeating: -1, count: count * 3)
+            var rPlane = [UInt8](repeating: 0, count: count)
+            var gPlane = [UInt8](repeating: 0, count: count)
+            var bPlane = [UInt8](repeating: 0, count: count)
+            var xPlane = [UInt8](repeating: 0, count: count)
+            rgba.withUnsafeMutableBytes { raw in
+                actual.withUnsafeMutableBufferPointer { dst in
+                    FaceInputPacking.unpackRGBAToPlanarFloat(
+                        rgba: raw.baseAddress!,
+                        side: side,
+                        bgr: bgr,
+                        rPlane: &rPlane,
+                        gPlane: &gPlane,
+                        bPlane: &bPlane,
+                        xPlane: &xPlane,
+                        destination: dst.baseAddress!
+                    )
+                }
+            }
+            #expect(actual == expected)
+        }
+
+        // Verify fast MLMultiArray reader on both Float32 and Float16 dense arrays.
+        let f32 = try MLMultiArray(shape: [6], dataType: .float32)
+        let f32Vals: [Float] = [0.25, -1.5, 2.0, 0.0, 3.75, -0.125]
+        for (i, v) in f32Vals.enumerated() { f32[i] = NSNumber(value: v) }
+        #expect(f32.readFloatsFast(count: 6) == f32Vals)
+
+        let f16 = try MLMultiArray(shape: [4], dataType: .float16)
+        let f16Vals: [Float] = [0.5, -1.0, 2.5, 0.0]
+        for (i, v) in f16Vals.enumerated() { f16[i] = NSNumber(value: v) }
+        #expect(f16.readFloatsFast(count: 4) == f16Vals)
+    }
+
+    @Test("PeopleReview workspaceSnapshot caches and updates on confirmation changes")
+    @MainActor
+    func peopleReviewWorkspaceSnapshot() throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let review = PeopleReview(store: dir)
+        let url1 = dir.appendingPathComponent("a.jpg")
+        let url2 = dir.appendingPathComponent("b.jpg")
+        let p1 = PhotoSet(baseName: "a", mediaFiles: [url1], editPath: nil)
+        let p2 = PhotoSet(baseName: "b", mediaFiles: [url2], editPath: nil)
+        let emb = try FaceEmbedding(selection: .init(), values: [1, 0, 0, 0])
+        let f1 = ReviewFace(box: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+        let f2 = ReviewFace(box: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2), aspect: 1, embedding: emb)
+
+        review.seedFacesForTesting([p1.id: [f1], p2.id: [f2]])
+        let snap1 = review.workspaceSnapshot(for: [p1, p2], photoLibraryRevision: 1)
+        #expect(snap1.photosWithFaces.count == 2)
+        #expect(snap1.noneConfirmedCount == 2)
+        #expect(snap1.hasUnconfirmedCount == 2)
+        #expect(snap1.sortedNames.isEmpty)
+
+        let revBeforeConfirm = review.confirmationRevision
+        review.confirm("Alex", for: f1)
+        #expect(review.confirmationRevision > revBeforeConfirm)
+        let snap2 = review.workspaceSnapshot(for: [p1, p2], photoLibraryRevision: 1)
+        #expect(snap2.sortedNames == ["Alex"])
+        #expect(snap2.noneConfirmedCount == 1)
+        #expect(snap2.hasUnconfirmedCount == 1)
     }
 }

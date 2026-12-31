@@ -322,7 +322,7 @@ enum PeopleScope: String, Codable, CaseIterable {
     }
 }
 
-struct PeopleGroups: Codable, Sendable {
+struct PeopleGroups: Codable, Sendable, Equatable {
     var people: [UUID: Set<UUID>]?
     var rejected: [UUID: Set<UUID>]?
     var members: [String: Set<UUID>] = [:]
@@ -450,7 +450,122 @@ enum PeoplePhotoFilter: Hashable, Sendable {
 @MainActor
 final class PeopleReview: ObservableObject {
     @Published private(set) var faces: [UUID: [ReviewFace]] = [:] {
-        didSet { confirmationRevision &+= 1 }
+        didSet { facesRevision &+= 1 }
+    }
+    private(set) var facesRevision: UInt64 = 0
+    /// O(1) reverse map from `ReviewFace.id` to owning `PhotoSet.id`.
+    private var faceToPhotoID: [UUID: UUID] = [:]
+    /// Pending face updates buffered during background scan to coalesce UI publishes.
+    private var pendingScanFaces: [UUID: [ReviewFace]] = [:]
+    private var lastSavedRoster: PeopleGroups?
+    nonisolated static let ioQueue = DispatchQueue(label: "com.ducksort.peoplereview.io", qos: .utility)
+
+    nonisolated static func flushPendingWrites() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            ioQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    nonisolated static func drainPendingWritesSync() {
+        ioQueue.sync {}
+    }
+
+    func waitForPendingSaves() async {
+        await Self.flushPendingWrites()
+    }
+
+    struct WorkspaceSnapshot {
+        let photosWithFaces: [PhotoSet]
+        let groups: [String: Set<UUID>]
+        let sortedNames: [String]
+        let reviewablePhotos: [PhotoSet]
+        let noneConfirmedCount: Int
+        let hasUnconfirmedCount: Int
+    }
+    private var cachedWorkspaceSnapshot: (
+        libraryRev: UInt64,
+        photoCount: Int,
+        facesRev: UInt64,
+        confirmRev: UInt64,
+        filter: PeoplePhotoFilter,
+        snapshot: WorkspaceSnapshot
+    )?
+
+    func workspaceSnapshot(for photos: [PhotoSet], photoLibraryRevision: UInt64) -> WorkspaceSnapshot {
+        if let cached = cachedWorkspaceSnapshot,
+           cached.libraryRev == photoLibraryRevision,
+           cached.photoCount == photos.count,
+           cached.facesRev == facesRevision,
+           cached.confirmRev == confirmationRevision,
+           cached.filter == photoFilter {
+            return cached.snapshot
+        }
+        var photosWithFaces: [PhotoSet] = []
+        var groups: [String: Set<UUID>] = [:]
+        var noneConfirmedCount = 0
+        var hasUnconfirmedCount = 0
+        for photo in photos {
+            guard let detected = faces[photo.id], !detected.isEmpty else { continue }
+            photosWithFaces.append(photo)
+            for face in detected {
+                if let name = confirmed[face.id] {
+                    groups[name, default: []].insert(photo.id)
+                }
+            }
+            switch photoProgress(for: photo.id) {
+            case .unreviewed:
+                noneConfirmedCount += 1
+                hasUnconfirmedCount += 1
+            case .partial:
+                hasUnconfirmedCount += 1
+            default:
+                break
+            }
+        }
+        let sortedNames = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        let reviewablePhotos = reviewablePhotos(in: photosWithFaces, groups: groups)
+        let snapshot = WorkspaceSnapshot(
+            photosWithFaces: photosWithFaces,
+            groups: groups,
+            sortedNames: sortedNames,
+            reviewablePhotos: reviewablePhotos,
+            noneConfirmedCount: noneConfirmedCount,
+            hasUnconfirmedCount: hasUnconfirmedCount
+        )
+        cachedWorkspaceSnapshot = (
+            libraryRev: photoLibraryRevision,
+            photoCount: photos.count,
+            facesRev: facesRevision,
+            confirmRev: confirmationRevision,
+            filter: photoFilter,
+            snapshot: snapshot
+        )
+        return snapshot
+    }
+
+    private func rebuildFaceToPhotoIndex() {
+        faceToPhotoID.removeAll(keepingCapacity: true)
+        for (photoID, detected) in faces {
+            for face in detected {
+                faceToPhotoID[face.id] = photoID
+            }
+        }
+    }
+
+    private func flushPendingScanFaces() {
+        guard !pendingScanFaces.isEmpty else { return }
+        let pending = pendingScanFaces
+        pendingScanFaces.removeAll(keepingCapacity: true)
+        var next = faces
+        for (photoID, detected) in pending {
+            next[photoID] = detected
+            for face in detected {
+                faceToPhotoID[face.id] = photoID
+            }
+        }
+        faces = next
     }
     @Published private(set) var failures: [UUID: String] = [:]
     @Published private(set) var confirmed: [UUID: String] = [:] {
@@ -685,6 +800,7 @@ final class PeopleReview: ObservableObject {
     }
 
     func linkFaces(_ ids: Set<UUID>, name: String, person: UUID? = nil) -> UUID? {
+        flushPendingScanFaces()
         let key = person ?? UUID()
         let previous = linkedFaces[key]
         guard ids.count >= 2,
@@ -695,13 +811,14 @@ final class PeopleReview: ObservableObject {
         else { return nil }
         var selected: [ReviewFace] = []
         selected.reserveCapacity(ids.count)
-        for detected in faces.values {
-            var photoMatchCount = 0
-            for face in detected where ids.contains(face.id) {
-                photoMatchCount += 1
-                if photoMatchCount > 1 { return nil }
-                selected.append(face)
+        var seenPhotos = Set<UUID>()
+        for id in ids {
+            guard let photoID = faceToPhotoID[id],
+                  seenPhotos.insert(photoID).inserted,
+                  let face = faces[photoID]?.first(where: { $0.id == id }) else {
+                return nil
             }
+            selected.append(face)
         }
         guard selected.count == ids.count else { return nil }
         var people = linkedFaces
@@ -715,6 +832,7 @@ final class PeopleReview: ObservableObject {
     }
 
     func separateFaces(_ ids: Set<UUID>, person: UUID?) {
+        flushPendingScanFaces()
         guard ids.count == 2, let first = ids.first, let second = ids.first(where: { $0 != first }),
               ids.isDisjoint(with: confirmed.keys), ids.isDisjoint(with: ignored) else { return }
         if let person, linkedFaces[person] != ids { return }
@@ -731,6 +849,7 @@ final class PeopleReview: ObservableObject {
     }
 
     func undoLink() {
+        flushPendingScanFaces()
         guard let last = edits.last else { return }
         var people = linkedFaces
         people[last.person] = last.previous
@@ -749,13 +868,14 @@ final class PeopleReview: ObservableObject {
 
     @discardableResult
     func ignoreFaces(_ ids: Set<UUID>, person: UUID? = nil) -> Bool {
+        flushPendingScanFaces()
         guard !ids.isEmpty, ids.isDisjoint(with: confirmed.keys) else { return false }
         var selected: [ReviewFace] = []
         selected.reserveCapacity(ids.count)
-        for detected in faces.values {
-            for face in detected where ids.contains(face.id) {
-                selected.append(face)
-            }
+        for id in ids {
+            guard let photoID = faceToPhotoID[id],
+                  let face = faces[photoID]?.first(where: { $0.id == id }) else { continue }
+            selected.append(face)
         }
         guard !selected.isEmpty else { return false }
         let key = person ?? linkedFaces.first(where: { !$0.value.isDisjoint(with: ids) })?.key ?? UUID()
@@ -809,9 +929,16 @@ final class PeopleReview: ObservableObject {
 
     init(store: URL? = nil) {
         self.store = store
+        Self.drainPendingWritesSync()
         guard let file = store?.appendingPathComponent("groups.json"),
-              FileManager.default.fileExists(atPath: file.path) else { return }
-        do { roster = try JSONDecoder().decode(PeopleGroups.self, from: Data(contentsOf: file)) }
+              FileManager.default.fileExists(atPath: file.path) else {
+            lastSavedRoster = roster
+            return
+        }
+        do {
+            roster = try JSONDecoder().decode(PeopleGroups.self, from: Data(contentsOf: file))
+            lastSavedRoster = roster
+        }
         catch {
             groupError = "Couldn’t load People groups. " + error.localizedDescription
             roster.scope = .groupOnly
@@ -841,15 +968,23 @@ final class PeopleReview: ObservableObject {
     @discardableResult private func saveGroups() -> Bool {
         guard let store else { return true }
         guard groupError == nil else { return false }
-        do {
-            try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(roster).write(to: store.appendingPathComponent("groups.json"), options: .atomic)
-            return true
-        } catch {
-            message = "Couldn’t save People groups. " + error.localizedDescription
-            return false
+        if lastSavedRoster == roster { return true }
+        let snapshot = roster
+        lastSavedRoster = snapshot
+        let file = store.appendingPathComponent("groups.json")
+        Self.ioQueue.async { [weak self] in
+            do {
+                try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+            } catch {
+                let text = "Couldn’t save People groups. " + error.localizedDescription
+                Task { @MainActor [weak self] in
+                    self?.message = text
+                }
+            }
         }
+        return true
     }
 
     func inspect(_ id: UUID) {
@@ -937,9 +1072,12 @@ final class PeopleReview: ObservableObject {
 
     func seedFacesForTesting(_ map: [UUID: [ReviewFace]]) {
         faces = map
+        rebuildFaceToPhotoIndex()
+        confirmationRevision &+= 1
     }
 
     func ignore(_ face: ReviewFace) {
+        flushPendingScanFaces()
         guard detach(face) else { return }
         confirmed[face.id] = nil
         references[face.id] = nil
@@ -987,13 +1125,14 @@ final class PeopleReview: ObservableObject {
         ignoring: Bool = false,
         rejectingPerson: Bool = true
     ) -> UnassignRecord? {
+        flushPendingScanFaces()
         guard !ids.isEmpty else { return nil }
         var targetFaces: [ReviewFace] = []
         targetFaces.reserveCapacity(ids.count)
-        for detected in faces.values {
-            for face in detected where ids.contains(face.id) && confirmed[face.id] == person {
-                targetFaces.append(face)
-            }
+        for id in ids where confirmed[id] == person {
+            guard let photoID = faceToPhotoID[id],
+                  let face = faces[photoID]?.first(where: { $0.id == id }) else { continue }
+            targetFaces.append(face)
         }
         guard !targetFaces.isEmpty else { return nil }
 
@@ -1068,6 +1207,7 @@ final class PeopleReview: ObservableObject {
     }
 
     func confirm(_ name: String, for face: ReviewFace) {
+        flushPendingScanFaces()
         guard detach(face) else { return }
         setName(name, for: face)
     }
@@ -1104,13 +1244,15 @@ final class PeopleReview: ObservableObject {
 
     @discardableResult
     func renamePerson(from oldName: String, to newName: String) -> Int {
+        flushPendingScanFaces()
         let trimmed = renameDestination(from: oldName, to: newName)
         guard !trimmed.isEmpty, trimmed != oldName else { return 0 }
 
         var renamedCount = 0
-        var writeFailures = 0
-        var lastError: Error?
         var indexDirty = false
+        var pendingWrites: [(file: URL, review: PhotoReview)] = []
+        var nextConfirmed = confirmed
+        var nextReferences = references
 
         for (photoID, detected) in faces {
             let matching = detected.filter { confirmed[$0.id] == oldName }
@@ -1121,14 +1263,7 @@ final class PeopleReview: ObservableObject {
                 for face in matching {
                     updatedRecord.confirmed[face.id] = trimmed
                 }
-                do {
-                    try updatedRecord.write(to: file)
-                } catch {
-                    writeFailures += 1
-                    lastError = error
-                    AppLogger.vision.error("Failed to persist person rename for photo \(photoID): \(error.localizedDescription)")
-                    continue
-                }
+                pendingWrites.append((file: file, review: updatedRecord))
                 if let source = sources[photoID], index[source] != file.lastPathComponent {
                     index[source] = file.lastPathComponent
                     indexDirty = true
@@ -1136,30 +1271,56 @@ final class PeopleReview: ObservableObject {
             }
 
             for face in matching {
-                confirmed[face.id] = trimmed
-                references[face.id] = FaceReference(name: trimmed, embedding: face.embedding)
+                nextConfirmed[face.id] = trimmed
+                nextReferences[face.id] = FaceReference(name: trimmed, embedding: face.embedding)
             }
             renamedCount += matching.count
         }
 
-        if indexDirty, let indexURL {
-            do {
-                try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
-            } catch {
-                message = "Couldn’t update People index. " + error.localizedDescription
-                AppLogger.vision.error("Failed to update People index after rename: \(error.localizedDescription)")
-            }
-        }
-
-        if writeFailures > 0 {
-            let photoWord = writeFailures == 1 ? "photo" : "photos"
-            message = "Couldn’t update \(writeFailures) \(photoWord). " + (lastError?.localizedDescription ?? "")
-        }
-
         if renamedCount > 0 {
+            confirmed = nextConfirmed
+            references = nextReferences
             edits.removeAll()
             if photoFilter == .person(oldName), confirmedFaceCount(for: oldName).faces == 0 {
                 photoFilter = .person(trimmed)
+            }
+        }
+
+        if !pendingWrites.isEmpty || (indexDirty && indexURL != nil) {
+            let indexSnapshot = indexDirty ? index : nil
+            let targetIndexURL = indexDirty ? indexURL : nil
+            Self.ioQueue.async { [weak self] in
+                var writeFailures = 0
+                var lastError: Error?
+                for item in pendingWrites {
+                    do {
+                        try item.review.write(to: item.file)
+                    } catch {
+                        writeFailures += 1
+                        lastError = error
+                        AppLogger.vision.error("Failed to persist person rename: \(error.localizedDescription)")
+                    }
+                }
+                if let indexSnapshot, let targetIndexURL {
+                    do {
+                        try JSONEncoder().encode(indexSnapshot).write(to: targetIndexURL, options: .atomic)
+                    } catch {
+                        lastError = error
+                        AppLogger.vision.error("Failed to update People index after rename: \(error.localizedDescription)")
+                    }
+                }
+                if writeFailures > 0 || lastError != nil {
+                    let message: String
+                    if writeFailures > 0 {
+                        let photoWord = writeFailures == 1 ? "photo" : "photos"
+                        message = "Couldn’t update \(writeFailures) \(photoWord). " + (lastError?.localizedDescription ?? "")
+                    } else {
+                        message = "Couldn’t update People index. " + (lastError?.localizedDescription ?? "")
+                    }
+                    Task { @MainActor [weak self] in
+                        self?.message = message
+                    }
+                }
             }
         }
 
@@ -1206,6 +1367,7 @@ final class PeopleReview: ObservableObject {
     }
 
     private func saveReviews(of targetFaces: [ReviewFace]) {
+        flushPendingScanFaces()
         guard !targetFaces.isEmpty else { return }
         let clearedIDs = Set(targetFaces.compactMap { confirmed[$0.id] == nil ? $0.id : nil })
         if !clearedIDs.isEmpty {
@@ -1218,41 +1380,53 @@ final class PeopleReview: ObservableObject {
             }
             if groupsDirty { saveGroups() }
         }
-        let targetIDs = Set(targetFaces.map(\.id))
-        var affectedPhotos: [UUID: [ReviewFace]] = [:]
-        for (photoID, detected) in faces {
-            if detected.contains(where: { targetIDs.contains($0.id) }) {
-                affectedPhotos[photoID] = detected
+        var affectedPhotoIDs = Set<UUID>()
+        for face in targetFaces {
+            if let photoID = faceToPhotoID[face.id] {
+                affectedPhotoIDs.insert(photoID)
             }
         }
-        guard !affectedPhotos.isEmpty else { return }
+        guard !affectedPhotoIDs.isEmpty else { return }
         var indexDirty = false
-        var lastError: Error?
-        for (photoID, detected) in affectedPhotos {
-            guard let file = records[photoID] else { continue }
+        var pendingWrites: [(file: URL, review: PhotoReview)] = []
+        pendingWrites.reserveCapacity(affectedPhotoIDs.count)
+        for photoID in affectedPhotoIDs {
+            guard let file = records[photoID], let detected = faces[photoID] else { continue }
             let updatedRecord = record(for: photoID, faces: detected)
-            do {
-                try updatedRecord.write(to: file)
-                if let source = sources[photoID] {
-                    let expected = updatedRecord.confirmed.isEmpty ? nil : file.lastPathComponent
-                    if index[source] != expected {
-                        index[source] = expected
-                        indexDirty = true
-                    }
+            pendingWrites.append((file: file, review: updatedRecord))
+            if let source = sources[photoID] {
+                let expected = updatedRecord.confirmed.isEmpty ? nil : file.lastPathComponent
+                if index[source] != expected {
+                    index[source] = expected
+                    indexDirty = true
                 }
-            } catch {
-                lastError = error
             }
         }
-        if indexDirty, let indexURL {
-            do {
-                try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
-            } catch {
-                lastError = error
+        guard !pendingWrites.isEmpty || (indexDirty && indexURL != nil) else { return }
+        let indexSnapshot = indexDirty ? index : nil
+        let targetIndexURL = indexDirty ? indexURL : nil
+        Self.ioQueue.async { [weak self] in
+            var lastError: Error?
+            for item in pendingWrites {
+                do {
+                    try item.review.write(to: item.file)
+                } catch {
+                    lastError = error
+                }
             }
-        }
-        if let lastError {
-            message = "Couldn’t save face review. " + lastError.localizedDescription
+            if let indexSnapshot, let targetIndexURL {
+                do {
+                    try JSONEncoder().encode(indexSnapshot).write(to: targetIndexURL, options: .atomic)
+                } catch {
+                    lastError = error
+                }
+            }
+            if let lastError {
+                let text = "Couldn’t save face review. " + lastError.localizedDescription
+                Task { @MainActor [weak self] in
+                    self?.message = text
+                }
+            }
         }
     }
 
@@ -1385,7 +1559,9 @@ final class PeopleReview: ObservableObject {
             model = selection
             folder = directory
         }
+        pendingScanFaces.removeAll()
         faces.removeAll()
+        faceToPhotoID.removeAll()
         records.removeAll()
         sources.removeAll()
         index.removeAll()
@@ -1399,6 +1575,7 @@ final class PeopleReview: ObservableObject {
         message = groupError
         running = !paused
         defer {
+            flushPendingScanFaces()
             if token == generation {
                 pass = nil
                 passRemaining = 0
@@ -1465,9 +1642,11 @@ final class PeopleReview: ObservableObject {
                 }
                 if !restored.failures.isEmpty { failures = nextFailures }
                 faces = nextFaces
+                rebuildFaceToPhotoIndex()
                 confirmed = nextConfirmed
                 references = nextReferences
                 ignored = nextIgnored
+                confirmationRevision &+= 1
                 if let currentFocused = focused {
                     if currentFocused != inspectedPhotoID && !hasDetectedFaces(for: currentFocused) {
                         focused = autoFocusCandidate(in: photos)
@@ -1476,7 +1655,9 @@ final class PeopleReview: ObservableObject {
                     focused = autoFocusCandidate(in: photos)
                 }
                 // Older libraries get indexed when opened. Only confirmed photos need to be read across shoots.
-                if previous != index { try JSONEncoder().encode(index).write(to: catalog, options: .atomic) }
+                if previous != index {
+                    try await worker.writeIndex(index, to: catalog)
+                }
                 let others = index.filter { !current.contains($0.key) }.map(\.value)
                 let external = try await worker.references(others, in: store, selection: selection)
                 guard !Task.isCancelled, token == generation else { return }
@@ -1484,10 +1665,10 @@ final class PeopleReview: ObservableObject {
                 let imported = importedFile(in: store, model: selection)
                 if FileManager.default.fileExists(atPath: imported.path) {
                     do {
-                        let examples = try FaceExamples.read(imported)
-                        let local = Set(faces.values.joined().map(\.id))
-                        let matches = try examples.references(for: selection).filter { !local.contains($0.key) }
-                        references.merge(matches) { local, _ in local }
+                        let matches = try await worker.readImportedReferences(from: imported, selection: selection)
+                        let localKeys = Set(faceToPhotoID.keys)
+                        let filtered = matches.filter { !localKeys.contains($0.key) }
+                        references.merge(filtered) { local, _ in local }
                     } catch {
                         message = "Couldn’t load imported faces. " + error.localizedDescription
                         AppLogger.vision.warning("Failed to load imported faces: \(error.localizedDescription)")
@@ -1519,6 +1700,7 @@ final class PeopleReview: ObservableObject {
                 passRemaining = pending.count
                 pass = stage
                 var passFailures = 0
+                var lastFlushTime = ContinuousClock.now
                 AppLogger.vision.info("People pass \(stage.rawValue) started: \(pending.count) pending photos")
                 for photo in pending {
                     guard !Task.isCancelled, token == generation else { return }
@@ -1531,11 +1713,13 @@ final class PeopleReview: ObservableObject {
                         let start = SuspendingClock.now
                         let result = try await worker.analyze(photo.preferredPreviewURL, pass: stage)
                         guard !Task.isCancelled, token == generation else { return }
-                        let merged = ReviewFace.merging(result, into: faces[photo.id] ?? [])
+                        let existing = pendingScanFaces[photo.id] ?? faces[photo.id] ?? []
+                        let merged = ReviewFace.merging(result, into: existing)
                         completedPasses[photo.id, default: []].insert(stage)
-                        // Snapshot after inference and serialize with any edits made during the pass.
+                        // Snapshot after inference and persist off `@MainActor`.
                         if let file = records[photo.id] {
-                            do { try record(for: photo.id, faces: merged).write(to: file) }
+                            let snapshot = record(for: photo.id, faces: merged)
+                            do { try await worker.writeReview(snapshot, to: file) }
                             catch {
                                 message = "Couldn’t save face analysis. " + error.localizedDescription
                                 AppLogger.vision.error("Failed to save face analysis for \(photo.baseName): \(error.localizedDescription)")
@@ -1543,10 +1727,17 @@ final class PeopleReview: ObservableObject {
                         }
                         timing.record(start.duration(to: .now))
                         passRemaining -= 1
-                        faces[photo.id] = merged
+                        pendingScanFaces[photo.id] = merged
+                        let now = ContinuousClock.now
+                        if pendingScanFaces.count >= 20 || (now - lastFlushTime) >= .milliseconds(250) {
+                            flushPendingScanFaces()
+                            lastFlushTime = now
+                        }
                         if focused == nil, case .person = photoFilter {
                             // PeopleWorkspace focuses the first photo with a confirmed face for this person.
-                        } else if focused == nil && matches(photoFilter, photoID: photo.id, groups: [:]) {
+                        } else if focused == nil && !merged.isEmpty && matches(photoFilter, photoID: photo.id, groups: [:]) {
+                            flushPendingScanFaces()
+                            lastFlushTime = now
                             focused = photo.id
                         }
                     } catch {
@@ -1557,6 +1748,7 @@ final class PeopleReview: ObservableObject {
                         AppLogger.vision.error("People \(stage.rawValue) failed for \(photo.baseName): \(error.localizedDescription)")
                     }
                 }
+                flushPendingScanFaces()
                 AppLogger.vision.info("People pass \(stage.rawValue) completed: \(pending.count - passFailures) succeeded, \(passFailures) failed")
             }
         } catch {
@@ -1596,14 +1788,62 @@ actor PeopleScanner {
     nonisolated var unownedExecutor: UnownedSerialExecutor { Self.queue.asUnownedSerialExecutor() }
 
     private var pipeline: FacePipeline?
-    // Each scan owns one worker. Hash the models once, never once per photo.
-    private var identities: [URL: [FaceModelSelection: String]] = [:]
+    private struct IdentityCacheKey: Hashable {
+        let directoryPath: String
+        let selection: FaceModelSelection
+        let filesSignature: String
+    }
+    private static let identityLock = NSLock()
+    nonisolated(unsafe) private static var sharedIdentities: [IdentityCacheKey: String] = [:]
+
+    nonisolated private static func fileSignature(of path: String) -> String {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return "missing" }
+        return "\(info.st_dev):\(info.st_ino):\(info.st_size):"
+            + "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):"
+            + "\(info.st_ctimespec.tv_sec).\(info.st_ctimespec.tv_nsec)"
+    }
+
+    nonisolated private static func bundleSignature(of modelURL: URL) -> String {
+        let fm = FileManager.default
+        let rootSig = fileSignature(of: modelURL.path)
+        guard let enumerator = fm.enumerator(
+            at: modelURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return rootSig
+        }
+        var parts: [String] = [rootSig]
+        let baseLen = modelURL.path.count
+        for case let item as URL in enumerator {
+            let rel = String(item.path.dropFirst(baseLen))
+            parts.append("\(rel)=\(fileSignature(of: item.path))")
+        }
+        parts.sort()
+        return parts.joined(separator: "|")
+    }
 
     func modelIdentity(_ selection: FaceModelSelection, directory: URL) throws -> String {
-        if let cached = identities[directory]?[selection] { return cached }
+        let dirPath = directory.standardizedFileURL.path
+        let activePath = directory.appendingPathComponent("active.json").path
         let files = PeopleModelStore.files(in: directory, selection: selection)
+        let signatureParts = [
+            "dir=\(Self.fileSignature(of: dirPath))",
+            "active=\(Self.fileSignature(of: activePath))"
+        ] + files.sorted { $0.key < $1.key }.map { name, file in
+            "\(name)=\(Self.bundleSignature(of: file))"
+        }
+        let cacheKey = IdentityCacheKey(
+            directoryPath: dirPath,
+            selection: selection,
+            filesSignature: signatureParts.joined(separator: ";")
+        )
+        if let cached = Self.identityLock.withLock({ Self.sharedIdentities[cacheKey] }) {
+            return cached
+        }
         let identity: String
-        let managed = FileManager.default.fileExists(atPath: directory.appendingPathComponent("active.json").path)
+        let managed = FileManager.default.fileExists(atPath: activePath)
         if managed || files.values.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) {
             let hashes = try files.sorted { $0.key < $1.key }.map { _, file in
                 let hash = try PeopleModelStore.identity(file)
@@ -1614,17 +1854,30 @@ actor PeopleScanner {
             }
             identity = hashes.joined(separator: "-")
         } else {
-            identity = directory.standardizedFileURL.path
+            identity = dirPath
         }
-        identities[directory, default: [:]][selection] = identity
+        Self.identityLock.withLock {
+            Self.sharedIdentities[cacheKey] = identity
+        }
         return identity
     }
 
-    func restoreLegacyFile(from legacy: URL, to current: URL, key: String, identity: String) throws {
+    func writeReview(_ review: PhotoReview, to file: URL) throws {
+        try review.write(to: file)
+    }
+
+    func writeIndex(_ index: [String: String], to file: URL) throws {
+        try JSONEncoder().encode(index).write(to: file, options: .atomic)
+    }
+
+    func readImportedReferences(from file: URL, selection: FaceModelSelection) throws -> [UUID: FaceReference] {
+        let examples = try FaceExamples.read(file)
+        return try examples.references(for: selection)
+    }
+
+    nonisolated static func restoreLegacyFileSync(from legacy: URL, to current: URL, key: String, identity: String) throws {
         let fm = FileManager.default
         guard legacy != current, !fm.fileExists(atPath: current.path), fm.fileExists(atPath: legacy.path) else { return }
-        // A path-only review belongs to the first model pair that migrated it.
-        // Replacing weights in that folder must not revive the same old review.
         let binding = legacy.deletingLastPathComponent().appendingPathComponent("legacy-" + key + ".txt")
         if !fm.fileExists(atPath: binding.path) {
             try Data(identity.utf8).write(to: binding, options: .withoutOverwriting)
@@ -1633,29 +1886,73 @@ actor PeopleScanner {
         try fm.copyItem(at: legacy, to: current)
     }
 
+    func restoreLegacyFile(from legacy: URL, to current: URL, key: String, identity: String) throws {
+        try Self.restoreLegacyFileSync(from: legacy, to: current, key: key, identity: identity)
+    }
+
     func restoreAll(
         _ photos: [(id: UUID, url: URL)],
         in store: URL,
         selection: FaceModelSelection,
         directory: URL
-    ) throws -> BatchRestoreResult {
-        var result = BatchRestoreResult()
-        for photo in photos {
-            try Task.checkCancellation()
-            do {
-                let (file, saved) = try lookup(photo.url, in: store, selection: selection, directory: directory)
-                result.records[photo.id] = file
-                if let saved {
-                    result.saved[photo.id] = saved
+    ) async throws -> BatchRestoreResult {
+        await PeopleReview.flushPendingWrites()
+        guard !photos.isEmpty else { return BatchRestoreResult() }
+        let identity = try modelIdentity(selection, directory: directory)
+        let dirPath = directory.standardizedFileURL.path
+        let legacyKey = peopleKey(selection.indexKey, dirPath)
+        let maxConcurrency = min(8, max(2, ProcessInfo.processInfo.activeProcessorCount))
+
+        return try await withThrowingTaskGroup(of: (UUID, Result<(URL, PhotoReview?), Error>).self) { group in
+            var result = BatchRestoreResult()
+            var nextIndex = 0
+            var inFlight = 0
+
+            func enqueueNext() {
+                guard nextIndex < photos.count else { return }
+                let photo = photos[nextIndex]
+                nextIndex += 1
+                inFlight += 1
+                group.addTask {
+                    do {
+                        let pair = try Self.lookupWithIdentity(
+                            photo.url,
+                            in: store,
+                            selection: selection,
+                            directoryPath: dirPath,
+                            identity: identity,
+                            legacyKey: legacyKey
+                        )
+                        return (photo.id, .success(pair))
+                    } catch {
+                        return (photo.id, .failure(error))
+                    }
                 }
-            } catch {
-                result.failures[photo.id] = "Couldn’t restore face analysis. " + error.localizedDescription
             }
+
+            for _ in 0..<min(maxConcurrency, photos.count) {
+                enqueueNext()
+            }
+
+            while inFlight > 0 {
+                try Task.checkCancellation()
+                guard let (id, outcome) = try await group.next() else { break }
+                inFlight -= 1
+                switch outcome {
+                case .success(let (file, saved)):
+                    result.records[id] = file
+                    if let saved { result.saved[id] = saved }
+                case .failure(let error):
+                    result.failures[id] = "Couldn’t restore face analysis. " + error.localizedDescription
+                }
+                enqueueNext()
+            }
+            return result
         }
-        return result
     }
 
-    func readIndex(_ file: URL) throws -> [String: String] {
+    func readIndex(_ file: URL) async throws -> [String: String] {
+        await PeopleReview.flushPendingWrites()
         guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
         return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
     }
@@ -1680,26 +1977,44 @@ actor PeopleScanner {
         return (result, failures)
     }
 
-    func lookup(_ image: URL, in store: URL, selection: FaceModelSelection, directory: URL) throws -> (URL, PhotoReview?) {
+    nonisolated private static func lookupWithIdentity(
+        _ image: URL,
+        in store: URL,
+        selection: FaceModelSelection,
+        directoryPath: String,
+        identity: String,
+        legacyKey: String
+    ) throws -> (URL, PhotoReview?) {
         // A retained URL may still cache resource values from before the image was replaced.
         let info = try FileManager.default.attributesOfItem(atPath: image.path)
         guard let date = info[.modificationDate] as? Date, let size = info[.size] as? NSNumber else {
             throw FaceModelError.unreadable
         }
         // PhotoSet IDs can change across imports. Sidecar edits must leave this key unchanged.
-        func record(_ identity: String) -> URL {
+        func record(_ idValue: String) -> URL {
             let digest = peopleKey(image.standardizedFileURL.path, size.stringValue, String(date.timeIntervalSinceReferenceDate),
-                                   identity, selection.indexKey)
+                                   idValue, selection.indexKey)
             return store.appendingPathComponent(digest + ".plist")
         }
-        let identity = try modelIdentity(selection, directory: directory)
         let file = record(identity)
-        let path = directory.standardizedFileURL.path
-        try restoreLegacyFile(from: record(path), to: file, key: peopleKey(selection.indexKey, path), identity: identity)
+        try restoreLegacyFileSync(from: record(directoryPath), to: file, key: legacyKey, identity: identity)
         guard FileManager.default.fileExists(atPath: file.path) else { return (file, nil) }
         let saved = try PropertyListDecoder().decode(PhotoReview.self, from: Data(contentsOf: file))
         guard saved.faces.allSatisfy({ $0.embedding.selection == selection }) else { throw FaceModelError.incompatible }
         return (file, saved)
+    }
+
+    func lookup(_ image: URL, in store: URL, selection: FaceModelSelection, directory: URL) throws -> (URL, PhotoReview?) {
+        let identity = try modelIdentity(selection, directory: directory)
+        let dirPath = directory.standardizedFileURL.path
+        return try Self.lookupWithIdentity(
+            image,
+            in: store,
+            selection: selection,
+            directoryPath: dirPath,
+            identity: identity,
+            legacyKey: peopleKey(selection.indexKey, dirPath)
+        )
     }
 
     func load(_ selection: FaceModelSelection, directory: URL) throws {
