@@ -709,13 +709,64 @@ private final class LargeImageCacheWrapper: @unchecked Sendable {
 @MainActor
 final class LargeImageLoader: ObservableObject {
     @Published var image: NSImage?
-    @Published var loadedCGImage: CGImage?
-    @Published var previewImage: NSImage?
-    @Published var previewCGImage: CGImage?
-    @Published var ultraCGImage: CGImage?
-    @Published var loadedURL: URL? = nil
-    @Published var loadedRawDemosaic: Bool = false
-    @Published var loadError: String? = nil
+    private(set) var loadedCGImage: CGImage?
+    private(set) var previewImage: NSImage?
+    private(set) var previewCGImage: CGImage?
+    private(set) var ultraCGImage: CGImage?
+    private(set) var loadedURL: URL? = nil
+    private(set) var loadedRawDemosaic: Bool = false
+    private(set) var loadError: String? = nil
+
+    func reset() {
+        applyState(
+            image: nil,
+            loadedCGImage: nil,
+            previewImage: nil,
+            previewCGImage: nil,
+            ultraCGImage: nil,
+            loadedURL: nil,
+            loadedRawDemosaic: false,
+            loadError: nil
+        )
+    }
+
+    private func applyState(
+        image newImage: NSImage?,
+        loadedCGImage newLoadedCGImage: CGImage?,
+        previewImage newPreviewImage: NSImage?,
+        previewCGImage newPreviewCGImage: CGImage?,
+        ultraCGImage newUltraCGImage: CGImage? = nil,
+        loadedURL newLoadedURL: URL?,
+        loadedRawDemosaic newLoadedRawDemosaic: Bool,
+        loadError newLoadError: String? = nil
+    ) {
+        let changed = (image !== newImage)
+            || (loadedCGImage !== newLoadedCGImage)
+            || (previewImage !== newPreviewImage)
+            || (previewCGImage !== newPreviewCGImage)
+            || (ultraCGImage !== newUltraCGImage)
+            || (loadedURL != newLoadedURL)
+            || (loadedRawDemosaic != newLoadedRawDemosaic)
+            || (loadError != newLoadError)
+        guard changed else { return }
+
+        let imageWillPublish = (image !== newImage)
+        // Assign non-@Published fields before `image` when `image` changes so
+        // Combine `$image` sinks and SwiftUI observe one consistent snapshot.
+        if !imageWillPublish {
+            objectWillChange.send()
+        }
+        loadedCGImage = newLoadedCGImage
+        previewImage = newPreviewImage
+        previewCGImage = newPreviewCGImage
+        ultraCGImage = newUltraCGImage
+        loadedURL = newLoadedURL
+        loadedRawDemosaic = newLoadedRawDemosaic
+        loadError = newLoadError
+        if imageWillPublish {
+            image = newImage
+        }
+    }
 
     private struct InFlightEntry {
         let task: Task<CachedLargeImage?, Never>
@@ -890,7 +941,7 @@ final class LargeImageLoader: ObservableObject {
                     previewQueue.async {
                         if isRaw,
                            let fastRaw = FastRAWPreviewExtractor.decodePreviewCGImage(from: url, maxPixels: maxPixels) {
-                            continuation.resume(returning: fastRaw)
+                            continuation.resume(returning: GPUNativeImage.normalize(fastRaw))
                             return
                         }
                         var sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
@@ -901,6 +952,7 @@ final class LargeImageLoader: ObservableObject {
                             continuation.resume(returning: nil)
                             return
                         }
+                        let isHEIF = FileExtension.heifLikeExtensions.contains(ext)
                         // Try fast embedded EXIF preview first if reasonably sharp (>= 400 px),
                         // otherwise hardware-downscale directly to 960 px (~3–6 ms).
                         if let embedded = CGImageSourceCreateThumbnailAtIndex(imgSrc, 0, [
@@ -909,8 +961,8 @@ final class LargeImageLoader: ObservableObject {
                             kCGImageSourceCreateThumbnailWithTransform: true,
                             kCGImageSourceShouldCacheImmediately: true
                         ] as CFDictionary), max(embedded.width, embedded.height) >= 400 {
-                            let oriented = Self.ensureOrientedIfNeeded(from: imgSrc, thumbnail: embedded)
-                            continuation.resume(returning: oriented)
+                            let oriented = isHEIF ? Self.ensureOrientedIfNeeded(from: imgSrc, thumbnail: embedded) : embedded
+                            continuation.resume(returning: GPUNativeImage.normalize(oriented))
                             return
                         }
                         if let quick = CGImageSourceCreateThumbnailAtIndex(imgSrc, 0, [
@@ -919,8 +971,8 @@ final class LargeImageLoader: ObservableObject {
                             kCGImageSourceCreateThumbnailWithTransform: true,
                             kCGImageSourceShouldCacheImmediately: true
                         ] as CFDictionary) {
-                            let oriented = Self.ensureOrientedIfNeeded(from: imgSrc, thumbnail: quick)
-                            continuation.resume(returning: oriented)
+                            let oriented = isHEIF ? Self.ensureOrientedIfNeeded(from: imgSrc, thumbnail: quick) : quick
+                            continuation.resume(returning: GPUNativeImage.normalize(oriented))
                             return
                         }
                         continuation.resume(returning: nil)
@@ -1061,9 +1113,13 @@ final class LargeImageLoader: ObservableObject {
                 guard !Task.isCancelled else { return nil }
 
                 let cacheKey = keyString as NSString
-                let store = { (nsImage: NSImage, cgImage: CGImage) -> CachedLargeImage in
-                    let cost = cgImage.width * cgImage.height * 4
-                    let entry = CachedLargeImage(nsImage: nsImage, cgImage: cgImage)
+                let store = { (_ nsImage: NSImage, _ cgImage: CGImage) -> CachedLargeImage in
+                    let normalized = GPUNativeImage.normalize(cgImage)
+                    let storedNS = (normalized === cgImage)
+                        ? nsImage
+                        : NSImage(cgImage: normalized, size: NSSize(width: normalized.width, height: normalized.height))
+                    let cost = normalized.width * normalized.height * 4
+                    let entry = CachedLargeImage(nsImage: storedNS, cgImage: normalized)
                     cacheWrapper.cache.setObject(entry, forKey: cacheKey, cost: cost)
                     ThumbnailSource.record(source)
                     return entry
@@ -1280,7 +1336,9 @@ final class LargeImageLoader: ObservableObject {
                     continuation.resume(returning: nil)
                     return
                 }
-                let oriented = Self.ensureOrientedIfNeeded(from: imageSource, thumbnail: result)
+                let oriented = FileExtension.heifLikeExtensions.contains(ext)
+                    ? Self.ensureOrientedIfNeeded(from: imageSource, thumbnail: result)
+                    : result
                 continuation.resume(returning: oriented)
             }
         }
@@ -1327,15 +1385,17 @@ final class LargeImageLoader: ObservableObject {
     }
 
     func load(url: URL?, forceRawDemosaic: Bool = false) async {
-        loadError = nil
-        ultraCGImage = nil
         guard let url = url else {
-            image = nil
-            loadedCGImage = nil
-            previewImage = nil
-            previewCGImage = nil
-            loadedURL = nil
-            loadedRawDemosaic = false
+            applyState(
+                image: nil,
+                loadedCGImage: nil,
+                previewImage: nil,
+                previewCGImage: nil,
+                ultraCGImage: nil,
+                loadedURL: nil,
+                loadedRawDemosaic: false,
+                loadError: nil
+            )
             return
         }
 
@@ -1345,59 +1405,92 @@ final class LargeImageLoader: ObservableObject {
         let peek = ThumbnailSource.peek(for: url)
         if let peek {
             if let cached = Self.cachedEntry(for: peek, forceRawDemosaic: forceRawDemosaic) {
-                image = cached.nsImage
-                loadedCGImage = Self.cachedCGImage(for: peek, forceRawDemosaic: forceRawDemosaic) ?? cached.cgImage
-                previewImage = nil
-                previewCGImage = nil
-                loadedURL = url
-                loadedRawDemosaic = forceRawDemosaic
+                applyState(
+                    image: cached.nsImage,
+                    loadedCGImage: Self.cachedCGImage(for: peek, forceRawDemosaic: forceRawDemosaic) ?? cached.cgImage,
+                    previewImage: nil,
+                    previewCGImage: nil,
+                    ultraCGImage: nil,
+                    loadedURL: url,
+                    loadedRawDemosaic: forceRawDemosaic,
+                    loadError: nil
+                )
             } else if let cachedPreview = Self.cachedPreviewCGImage(for: peek) {
-                image = nil
-                loadedCGImage = nil
-                previewImage = nil
-                previewCGImage = cachedPreview
-                loadedURL = url
-                loadedRawDemosaic = false
+                applyState(
+                    image: nil,
+                    loadedCGImage: nil,
+                    previewImage: nil,
+                    previewCGImage: cachedPreview,
+                    ultraCGImage: nil,
+                    loadedURL: url,
+                    loadedRawDemosaic: false,
+                    loadError: nil
+                )
             } else if let proxy = ThumbnailCache.global.anyCachedImage(for: peek) {
-                image = nil
-                loadedCGImage = nil
-                previewImage = proxy
-                previewCGImage = nil
-                loadedURL = url
-                loadedRawDemosaic = false
+                applyState(
+                    image: nil,
+                    loadedCGImage: nil,
+                    previewImage: proxy,
+                    previewCGImage: nil,
+                    ultraCGImage: nil,
+                    loadedURL: url,
+                    loadedRawDemosaic: false,
+                    loadError: nil
+                )
             }
         }
 
         guard let source = await Self.resolveSource(for: url),
               !Task.isCancelled else {
             if !Task.isCancelled {
-                image = nil
-                loadedCGImage = nil
-                previewImage = nil
-                previewCGImage = nil
-                loadedURL = nil
-                loadedRawDemosaic = false
-                loadError = "Failed to load image"
+                applyState(
+                    image: nil,
+                    loadedCGImage: nil,
+                    previewImage: nil,
+                    previewCGImage: nil,
+                    ultraCGImage: nil,
+                    loadedURL: nil,
+                    loadedRawDemosaic: false,
+                    loadError: "Failed to load image"
+                )
             }
+            return
+        }
+
+        if let peek,
+           peek == source,
+           loadedURL == url,
+           loadedRawDemosaic == forceRawDemosaic,
+           loadedCGImage != nil {
             return
         }
 
         if let peek, peek != source {
             // File was modified on disk since `peek` was recorded — drop stale Frame-0 preview.
-            image = nil
-            loadedCGImage = nil
-            previewImage = nil
-            previewCGImage = nil
+            applyState(
+                image: nil,
+                loadedCGImage: nil,
+                previewImage: nil,
+                previewCGImage: nil,
+                ultraCGImage: nil,
+                loadedURL: loadedURL,
+                loadedRawDemosaic: loadedRawDemosaic,
+                loadError: nil
+            )
         }
 
         // 1. Verified high-res cache hit (0 ms!)
         if let cached = Self.cachedEntry(for: source, forceRawDemosaic: forceRawDemosaic) {
-            image = cached.nsImage
-            loadedCGImage = Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic) ?? cached.cgImage
-            previewImage = nil
-            previewCGImage = nil
-            loadedURL = url
-            loadedRawDemosaic = forceRawDemosaic
+            applyState(
+                image: cached.nsImage,
+                loadedCGImage: Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic) ?? cached.cgImage,
+                previewImage: nil,
+                previewCGImage: nil,
+                ultraCGImage: nil,
+                loadedURL: url,
+                loadedRawDemosaic: forceRawDemosaic,
+                loadError: nil
+            )
             return
         }
 
@@ -1406,31 +1499,43 @@ final class LargeImageLoader: ObservableObject {
         // a crisp ~960 px preview immediately even when holding arrow keys at 40 fps.
         if let cachedPreview = Self.cachedPreviewCGImage(for: source) {
             if loadedURL != url || previewCGImage !== cachedPreview {
-                image = nil
-                loadedCGImage = nil
-                previewImage = nil
-                previewCGImage = cachedPreview
-                loadedURL = url
-                loadedRawDemosaic = false
+                applyState(
+                    image: nil,
+                    loadedCGImage: nil,
+                    previewImage: nil,
+                    previewCGImage: cachedPreview,
+                    ultraCGImage: nil,
+                    loadedURL: url,
+                    loadedRawDemosaic: false,
+                    loadError: nil
+                )
             }
         } else {
             if loadedURL != url || (image == nil && previewImage == nil && previewCGImage == nil),
                let proxy = ThumbnailCache.global.anyCachedImage(for: source) {
-                image = nil
-                loadedCGImage = nil
-                previewImage = proxy
-                previewCGImage = nil
-                loadedURL = url
-                loadedRawDemosaic = false
+                applyState(
+                    image: nil,
+                    loadedCGImage: nil,
+                    previewImage: proxy,
+                    previewCGImage: nil,
+                    ultraCGImage: nil,
+                    loadedURL: url,
+                    loadedRawDemosaic: false,
+                    loadError: nil
+                )
             }
             if let fastPreview = await Self.fetchFastPreview(for: source),
                !Task.isCancelled {
-                image = nil
-                loadedCGImage = nil
-                previewImage = nil
-                previewCGImage = fastPreview
-                loadedURL = url
-                loadedRawDemosaic = false
+                applyState(
+                    image: nil,
+                    loadedCGImage: nil,
+                    previewImage: nil,
+                    previewCGImage: fastPreview,
+                    ultraCGImage: nil,
+                    loadedURL: url,
+                    loadedRawDemosaic: false,
+                    loadError: nil
+                )
             }
         }
 
@@ -1448,12 +1553,27 @@ final class LargeImageLoader: ObservableObject {
         if Task.isCancelled { return }
 
         if let decoded {
-            self.image = decoded.nsImage
-            self.loadedCGImage = Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic) ?? decoded.cgImage
-            self.loadedURL = url
-            self.loadedRawDemosaic = forceRawDemosaic
+            applyState(
+                image: decoded.nsImage,
+                loadedCGImage: Self.cachedCGImage(for: source, forceRawDemosaic: forceRawDemosaic) ?? decoded.cgImage,
+                previewImage: previewImage,
+                previewCGImage: previewCGImage,
+                ultraCGImage: nil,
+                loadedURL: url,
+                loadedRawDemosaic: forceRawDemosaic,
+                loadError: nil
+            )
         } else if image == nil && previewImage == nil && previewCGImage == nil {
-            loadError = "Failed to load image"
+            applyState(
+                image: image,
+                loadedCGImage: loadedCGImage,
+                previewImage: previewImage,
+                previewCGImage: previewCGImage,
+                ultraCGImage: ultraCGImage,
+                loadedURL: loadedURL,
+                loadedRawDemosaic: loadedRawDemosaic,
+                loadError: "Failed to load image"
+            )
         }
     }
 
@@ -1465,12 +1585,16 @@ final class LargeImageLoader: ObservableObject {
               !Task.isCancelled else { return }
         let ultraKey = Self.cacheKey(for: source, forceRawDemosaic: forceRawDemosaic, size: Self.ultraCacheSize) as NSString
         if let existing = Self.cacheWrapper.cache.object(forKey: ultraKey) {
-            self.ultraCGImage = existing.cgImage
+            if self.ultraCGImage !== existing.cgImage {
+                objectWillChange.send()
+                self.ultraCGImage = existing.cgImage
+            }
             return
         }
         let upgraded = await Self.fetchEntry(for: source, forceRawDemosaic: forceRawDemosaic, maxPixels: 8192)
         guard !Task.isCancelled else { return }
-        if let upgraded {
+        if let upgraded, self.ultraCGImage !== upgraded.cgImage {
+            objectWillChange.send()
             self.ultraCGImage = upgraded.cgImage
         }
     }

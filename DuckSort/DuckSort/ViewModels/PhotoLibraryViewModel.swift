@@ -91,7 +91,14 @@ final class PhotoLibraryViewModel: ObservableObject {
     private func rebuildPhotoSetIndex() {
         photoSetIndex = Dictionary(uniqueKeysWithValues: photoSets.enumerated().map { ($1.id, $0) })
     }
-    @Published private(set) var photoMetadata: [UUID: MetadataSnapshot] = [:]
+    private var _photoMetadata: [UUID: MetadataSnapshot] = [:]
+    var photoMetadata: [UUID: MetadataSnapshot] {
+        get { _photoMetadata }
+        set {
+            objectWillChange.send()
+            _photoMetadata = newValue
+        }
+    }
     @Published private(set) var availableCameraModels: [String] = []
     @Published private(set) var availableLensModels: [String] = []
     @Published private(set) var availableFocalLengths: [Int] = []
@@ -1118,6 +1125,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             var photoSets: [PhotoSet] = []
             var scannedFileCount = 0
             var failed: Set<URL> = []
+            var knownXmpPaths: Set<String>? = nil
 
             if !urls.isEmpty {
                 let dirResult = await scanner.scanDirectories(urls)
@@ -1125,6 +1133,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 photoSets.append(contentsOf: dirResult.photoSets)
                 scannedFileCount += dirResult.scannedFileCount
                 failed.formUnion(dirResult.failedDirectories)
+                knownXmpPaths = dirResult.xmpPaths
             }
 
             if !looseFiles.isEmpty {
@@ -1133,6 +1142,9 @@ final class PhotoLibraryViewModel: ObservableObject {
                 photoSets.append(contentsOf: fileResult.photoSets)
                 scannedFileCount += fileResult.scannedFileCount
                 failed.formUnion(fileResult.failedDirectories)
+                // Loose files weren't discovered via directory enumeration, so
+                // their sidecars aren't guaranteed to be in `knownXmpPaths`.
+                knownXmpPaths = nil
             }
 
             guard !Task.isCancelled, let self else { return }
@@ -1159,7 +1171,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 self.errorMessage = "Failed to scan \(failed.count) source folder(s): \(failed.map(\.lastPathComponent).joined(separator: ", "))"
             }
             
-            self.loadMetadataAndTags(for: sortedPhotoSets)
+            self.loadMetadataAndTags(for: sortedPhotoSets, knownXmpPaths: knownXmpPaths)
             self.isScanning = false
         }
     }
@@ -1401,7 +1413,35 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// - **Pass 2 (Background EXIF Trickle):** Quietly streams full ImageIO EXIF
     ///   (camera, lens, ISO, aperture, shutter, capture date) in batches at
     ///   `.utility` priority while reporting progress via `exifLoadProgress`.
-    private func loadMetadataAndTags(for photoSets: [PhotoSet]) {
+    nonisolated static func hasPossibleXmpSidecar(for photo: PhotoSet, in knownXmpPaths: Set<String>?) -> Bool {
+        guard let knownXmpPaths else { return true }
+        guard !knownXmpPaths.isEmpty else { return false }
+        for file in photo.mediaFiles {
+            if knownXmpPaths.contains(file.appendingPathExtension("xmp").path.lowercased()) {
+                return true
+            }
+            if knownXmpPaths.contains(XMPTaggingService.exportSidecarURL(for: file).path.lowercased()) {
+                return true
+            }
+        }
+        if let editPath = photo.editPath {
+            let editSidecar = editPath.deletingLastPathComponent()
+                .appendingPathComponent(photo.baseName)
+                .appendingPathExtension("xmp")
+                .path.lowercased()
+            if knownXmpPaths.contains(editSidecar) {
+                return true
+            }
+        }
+        return false
+    }
+
+    nonisolated static func knownXmpURL(for photo: PhotoSet, knownXmpPaths: Set<String>?) -> URL? {
+        guard hasPossibleXmpSidecar(for: photo, in: knownXmpPaths) else { return nil }
+        return XMPTaggingService.xmpSidecarURLs(for: photo).first
+    }
+
+    private func loadMetadataAndTags(for photoSets: [PhotoSet], knownXmpPaths: Set<String>? = nil) {
         metadataTask?.cancel()
         tagTask?.cancel()
 
@@ -1410,6 +1450,8 @@ final class PhotoLibraryViewModel: ObservableObject {
             exifLoadProgress = nil
             return
         }
+
+        _photoMetadata.reserveCapacity(max(_photoMetadata.count, sets.count))
 
         let batchSize = Self.metadataBatchSize
         let allTags = tagStore.tags
@@ -1427,7 +1469,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             let cachedHits = await Task.detached(priority: .userInitiated) {
                 let lookupItems: [(id: UUID, mediaURL: URL, xmpURL: URL?)] = sets.compactMap { photo in
                     guard let mediaURL = photo.preferredPreviewURL else { return nil }
-                    return (photo.id, mediaURL, XMPTaggingService.xmpSidecarURLs(for: photo).first)
+                    return (photo.id, mediaURL, Self.knownXmpURL(for: photo, knownXmpPaths: knownXmpPaths))
                 }
                 return cache.batchLookup(items: lookupItems)
             }.value
@@ -1456,10 +1498,11 @@ final class PhotoLibraryViewModel: ObservableObject {
 
             // Pass 1: Instant XMP sidecars (flags, stars, tags, captions) for uncached sets.
             let sidecarResults = await Task.detached(priority: .userInitiated) {
-                await Self.loadSidecarsOnly(uncachedSets, xmpTagging: xmpTagging)
+                await Self.loadSidecarsOnly(uncachedSets, xmpTagging: xmpTagging, knownXmpPaths: knownXmpPaths)
             }.value
             guard !Task.isCancelled else { return }
             self.applySidecarOnlyResults(sidecarResults)
+            let preloadedSidecars = Dictionary(uniqueKeysWithValues: sidecarResults.map { ($0.id, $0) })
 
             // Pass 2: Adaptive full-core EXIF trickle for uncached sets + persist to SQLite.
             // Give the first viewport of visible thumbnails 350 ms of uncontested CPU/SSD
@@ -1487,7 +1530,8 @@ final class PhotoLibraryViewModel: ObservableObject {
                     await Self.loadBatchMetadataAndTags(
                         batch,
                         metadataReader: metadataReader,
-                        xmpTagging: xmpTagging
+                        xmpTagging: xmpTagging,
+                        preloadedSidecars: preloadedSidecars
                     )
                 }.value
                 guard !Task.isCancelled else {
@@ -1513,7 +1557,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 Task.detached(priority: .background) {
                     cache.batchStore(toStore.compactMap { photo, entry in
                         guard let mediaURL = photo.preferredPreviewURL else { return nil }
-                        return (mediaURL, XMPTaggingService.xmpSidecarURLs(for: photo).first, entry)
+                        return (mediaURL, Self.knownXmpURL(for: photo, knownXmpPaths: knownXmpPaths), entry)
                     })
                 }
 
@@ -1530,7 +1574,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
-    private struct SidecarOnlyInfo: Sendable {
+    struct SidecarOnlyInfo: Sendable {
         let id: UUID
         let tags: Set<String>
         let rating: Int?
@@ -1541,13 +1585,18 @@ final class PhotoLibraryViewModel: ObservableObject {
     /// Pass 1: Fast parallel `.xmp` sidecar reader (no ImageIO/RAW opens).
     private static func loadSidecarsOnly(
         _ sets: [PhotoSet],
-        xmpTagging: XMPTaggingService
+        xmpTagging: XMPTaggingService,
+        knownXmpPaths: Set<String>? = nil
     ) async -> [SidecarOnlyInfo] {
+        let candidates = knownXmpPaths == nil
+            ? sets
+            : sets.filter { hasPossibleXmpSidecar(for: $0, in: knownXmpPaths) }
+        guard !candidates.isEmpty else { return [] }
         let maxConcurrency = 32
         return await withTaskGroup(of: SidecarOnlyInfo?.self) { group in
             var inFlight = 0
             var out: [SidecarOnlyInfo] = []
-            for photo in sets {
+            for photo in candidates {
                 if inFlight >= maxConcurrency {
                     if let item = await group.next(), let unwrapped = item {
                         out.append(unwrapped)
@@ -1640,7 +1689,8 @@ final class PhotoLibraryViewModel: ObservableObject {
         _ batch: [PhotoSet],
         metadataReader: MetadataReader,
         xmpTagging: XMPTaggingService,
-        decodingThumbnails: Bool = ThumbnailService.shared.activeDecodeCount > 0
+        decodingThumbnails: Bool = ThumbnailService.shared.activeDecodeCount > 0,
+        preloadedSidecars: [UUID: SidecarOnlyInfo]? = nil
     ) async -> (photos: [LoadedPhotoInfo], peakInFlight: Int) {
         let maxConcurrency = decodingThumbnails ? 3 : min(10, max(4, ProcessInfo.processInfo.activeProcessorCount))
         AppLogger.metadata.debug("Loading metadata batch: \(batch.count) sets, concurrency cap: \(maxConcurrency)")
@@ -1660,7 +1710,16 @@ final class PhotoLibraryViewModel: ObservableObject {
                     } else {
                         metadata = MetadataSnapshot()
                     }
-                    let sidecar = xmpTagging.readSidecarData(from: photo)
+                    let sidecar: (tags: Set<String>, rating: Int?, pick: Int?, description: String?)
+                    if let preloadedSidecars {
+                        if let cached = preloadedSidecars[photo.id] {
+                            sidecar = (cached.tags, cached.rating, cached.pick, cached.description)
+                        } else {
+                            sidecar = ([], nil, nil, nil)
+                        }
+                    } else {
+                        sidecar = xmpTagging.readSidecarData(from: photo)
+                    }
 
                     var combinedTags = sidecar.tags
                     combinedTags.formUnion(metadata.keywords)
@@ -1715,16 +1774,15 @@ final class PhotoLibraryViewModel: ObservableObject {
         )
 
         suppressDerivedUpdates = true
-        var metadataCache = self.photoMetadata
-        metadataCache.reserveCapacity(metadataCache.count + results.count)
+        // Mutate `_photoMetadata` in place with a single `objectWillChange.send()`
+        // per batch to avoid O(N^2/B) dictionary Copy-on-Write clones.
+        _photoMetadata.reserveCapacity(_photoMetadata.count + results.count)
         var batchTags: [UUID: Set<UUID>] = [:]
         var batchCaptions: [UUID: String] = [:]
-
-        var updatedSets = self.photoSets
-        var setsChanged = false
+        var setMutations: [(index: Int, rating: Int?, pick: Int?)] = []
 
         for info in results {
-            metadataCache[info.id] = info.metadata
+            _photoMetadata[info.id] = info.metadata
             photoDateCache.removeValue(forKey: info.id)
 
             if !info.sidecarTags.isEmpty {
@@ -1739,20 +1797,16 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
 
             if let idx = photoSetIndex[info.id] {
-                let rating = info.sidecarRating ?? info.metadata.rating
-                let pick = info.sidecarPick ?? info.metadata.pick
-                if updatedSets[idx].rating == nil, let rating {
-                    updatedSets[idx].rating = rating
-                    setsChanged = true
-                }
-                if updatedSets[idx].pick == nil, let pick {
-                    updatedSets[idx].pick = pick
-                    setsChanged = true
+                let existing = photoSets[idx]
+                let nextRating = (existing.rating == nil) ? (info.sidecarRating ?? info.metadata.rating) : nil
+                let nextPick = (existing.pick == nil) ? (info.sidecarPick ?? info.metadata.pick) : nil
+                if nextRating != nil || nextPick != nil {
+                    setMutations.append((index: idx, rating: nextRating, pick: nextPick))
                 }
             }
         }
 
-        self.photoMetadata = metadataCache
+        objectWillChange.send()
         self.recordEXIFFacets(from: results.lazy.map(\.metadata))
         if !batchTags.isEmpty {
             tagStore.setTagsBatch(batchTags)
@@ -1764,7 +1818,12 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
             self.photoCaptions = mergedCaptions
         }
-        if setsChanged {
+        if !setMutations.isEmpty {
+            var updatedSets = self.photoSets
+            for mutation in setMutations {
+                if let rating = mutation.rating { updatedSets[mutation.index].rating = rating }
+                if let pick = mutation.pick { updatedSets[mutation.index].pick = pick }
+            }
             self.photoSets = updatedSets
         }
         suppressDerivedUpdates = false

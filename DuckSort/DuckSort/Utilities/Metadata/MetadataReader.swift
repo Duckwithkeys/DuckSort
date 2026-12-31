@@ -194,35 +194,18 @@ struct MetadataReader: Sendable {
             }
 
             if let imageSource, let metadata = CGImageSourceCopyMetadataAtIndex(imageSource, 0, nil) {
-                if let xmpData = CGImageMetadataCreateXMPData(metadata, nil) as Data?,
-                   let xml = String(data: xmpData, encoding: .utf8), let document = XMPDocument(xml) {
-                    rating = rating ?? document.rating
-                    pick = pick ?? document.pick
-                    keywords.formUnion(document.keywords)
-                    caption = caption ?? document.caption
-                    if captureDate == nil { captureDate = Self.captureDate(in: document) }
-                } else {
-                    CGImageMetadataEnumerateTagsUsingBlock(metadata, nil, nil) { path, tag in
-                        let pathStr = path as String
-                        if pathStr.contains("subject") || pathStr.contains("Keywords") || pathStr.contains("keywords") {
-                            if let val = CGImageMetadataTagCopyValue(tag) as? String {
-                                let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !trimmed.isEmpty { keywords.insert(trimmed) }
-                            } else if let valArray = CGImageMetadataTagCopyValue(tag) as? [String] {
-                                for v in valArray {
-                                    let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !trimmed.isEmpty { keywords.insert(trimmed) }
-                                }
-                            }
-                        } else if pathStr.contains("description") || pathStr.contains("Caption") {
-                            if caption == nil, let val = CGImageMetadataTagCopyValue(tag) as? String {
-                                let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !trimmed.isEmpty { caption = trimmed }
-                            }
-                        }
-                        return true
-                    }
-                }
+                let embedded = Self.extractEmbeddedXMP(
+                    from: metadata,
+                    needsRating: rating == nil,
+                    needsPick: pick == nil,
+                    needsCaption: caption == nil,
+                    needsCaptureDate: captureDate == nil
+                )
+                rating = rating ?? embedded.rating
+                pick = pick ?? embedded.pick
+                keywords.formUnion(embedded.keywords)
+                caption = caption ?? embedded.caption
+                if captureDate == nil { captureDate = embedded.captureDate }
             }
 
             // Also check Finder tags and Finder keywords stored in macOS extended attributes
@@ -407,6 +390,140 @@ struct MetadataReader: Sendable {
         dateComponents.second = second
 
         return gregorianCalendar.date(from: dateComponents)
+    }
+
+    private struct EmbeddedXMPFields {
+        var rating: Int?
+        var pick: Int?
+        var keywords = Set<String>()
+        var caption: String?
+        var captureDate: Date?
+    }
+
+    /// Reads the specific XMP properties DuckSort needs directly from `CGImageMetadata`
+    /// without serializing the full EXIF/TIFF/IPTC tree to XML and invoking `XMLParser`.
+    private static func extractEmbeddedXMP(
+        from metadata: CGImageMetadata,
+        needsRating: Bool,
+        needsPick: Bool,
+        needsCaption: Bool,
+        needsCaptureDate: Bool
+    ) -> EmbeddedXMPFields {
+        var out = EmbeddedXMPFields()
+
+        func stringValue(of tag: CGImageMetadataTag) -> String? {
+            guard let raw = CGImageMetadataTagCopyValue(tag) else { return nil }
+            if let s = raw as? String {
+                let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            if let n = raw as? NSNumber {
+                return n.stringValue
+            }
+            return nil
+        }
+
+        func firstScalar(paths: [String]) -> String? {
+            for path in paths {
+                guard let tag = CGImageMetadataCopyTagWithPath(metadata, nil, path as CFString) else { continue }
+                if let s = stringValue(of: tag) {
+                    return s
+                }
+                if let items = CGImageMetadataTagCopyValue(tag) as? [Any], let first = items.first {
+                    if let s = first as? String {
+                        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { return trimmed }
+                    } else if CFGetTypeID(first as CFTypeRef) == CGImageMetadataTagGetTypeID(),
+                              let s = stringValue(of: first as! CGImageMetadataTag) {
+                        return s
+                    }
+                }
+            }
+            return nil
+        }
+
+        if needsRating, let ratingStr = firstScalar(paths: ["xmp:Rating", "Rating"]) {
+            out.rating = Int(ratingStr)
+        }
+        if needsPick, let pickStr = firstScalar(paths: ["xmpDM:pick"]) {
+            out.pick = Int(pickStr)
+        }
+
+        for path in ["dc:subject", "lr:hierarchicalSubject"] {
+            guard let tag = CGImageMetadataCopyTagWithPath(metadata, nil, path as CFString),
+                  let raw = CGImageMetadataTagCopyValue(tag) else { continue }
+            let isHierarchical = (path == "lr:hierarchicalSubject")
+            func insertKeyword(_ value: String, splitIfScalar: Bool) {
+                if splitIfScalar {
+                    for part in value.split(whereSeparator: { $0 == "," || $0 == ";" }) {
+                        let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { out.keywords.insert(trimmed) }
+                    }
+                } else {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        out.keywords.insert(trimmed)
+                        if isHierarchical, let leaf = trimmed.split(separator: "|").last {
+                            let leafTrimmed = leaf.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !leafTrimmed.isEmpty { out.keywords.insert(leafTrimmed) }
+                        }
+                    }
+                }
+            }
+            if let s = raw as? String {
+                insertKeyword(s, splitIfScalar: true)
+            } else if let items = raw as? [Any] {
+                for item in items {
+                    if let s = item as? String {
+                        insertKeyword(s, splitIfScalar: false)
+                    } else if CFGetTypeID(item as CFTypeRef) == CGImageMetadataTagGetTypeID(),
+                              let s = stringValue(of: item as! CGImageMetadataTag) {
+                        insertKeyword(s, splitIfScalar: false)
+                    }
+                }
+            }
+        }
+
+        if needsCaption, let tag = CGImageMetadataCopyTagWithPath(metadata, nil, "dc:description" as CFString) {
+            if let raw = CGImageMetadataTagCopyValue(tag) {
+                if let s = raw as? String {
+                    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { out.caption = trimmed }
+                } else if let items = raw as? [Any] {
+                    var fallback: String?
+                    for item in items {
+                        if CFGetTypeID(item as CFTypeRef) == CGImageMetadataTagGetTypeID() {
+                            let childTag = item as! CGImageMetadataTag
+                            guard let val = stringValue(of: childTag) else { continue }
+                            if fallback == nil { fallback = val }
+                            if let qualifiers = CGImageMetadataTagCopyQualifiers(childTag) as? [CGImageMetadataTag],
+                               qualifiers.contains(where: { q in
+                                   let prefix = CGImageMetadataTagCopyPrefix(q) as String? ?? ""
+                                   let name = CGImageMetadataTagCopyName(q) as String? ?? ""
+                                   let qVal = CGImageMetadataTagCopyValue(q) as? String
+                                   return prefix == "xml" && name == "lang" && qVal == "x-default"
+                               }) {
+                                out.caption = val
+                                break
+                            }
+                        } else if let s = item as? String {
+                            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty, fallback == nil { fallback = trimmed }
+                        }
+                    }
+                    if out.caption == nil { out.caption = fallback }
+                }
+            }
+        }
+
+        if needsCaptureDate {
+            let datePaths = ["exif:DateTimeOriginal", "xmp:CreateDate", "photoshop:DateCreated", "CreateDate", "DateTimeOriginal"]
+            if let dateStr = firstScalar(paths: datePaths) {
+                out.captureDate = Self.parseExifDate(dateStr)
+            }
+        }
+
+        return out
     }
 
     private static func captureDate(in document: XMPDocument) -> Date? {

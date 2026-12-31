@@ -97,19 +97,25 @@ struct FileScanner: Sendable {
         let scannedFileCount: Int
         let ignoredFileCount: Int
         let failedDirectories: [URL]
+        /// Lowercased standardized paths of `.xmp` files discovered during directory
+        /// enumeration, or `nil` for individual-file imports where full directory
+        /// contents weren't enumerated.
+        let xmpPaths: Set<String>?
 
         init(
             sourceDirectories: [URL],
             photoSets: [PhotoSet],
             scannedFileCount: Int,
             ignoredFileCount: Int,
-            failedDirectories: [URL] = []
+            failedDirectories: [URL] = [],
+            xmpPaths: Set<String>? = nil
         ) {
             self.sourceDirectories = sourceDirectories
             self.photoSets = photoSets
             self.scannedFileCount = scannedFileCount
             self.ignoredFileCount = ignoredFileCount
             self.failedDirectories = failedDirectories
+            self.xmpPaths = xmpPaths
         }
     }
 
@@ -217,7 +223,8 @@ struct FileScanner: Sendable {
                 sourceDirectories: [url],
                 photoSets: photoSets,
                 scannedFileCount: total,
-                ignoredFileCount: ignoredFileCount
+                ignoredFileCount: ignoredFileCount,
+                xmpPaths: xmpPaths
             )
         }.value
     }
@@ -399,12 +406,19 @@ struct FileScanner: Sendable {
             var totalScanned = 0
             var totalIgnored = 0
             var failedDirs: [URL] = []
+            var combinedXmpPaths = Set<String>()
+            var allHaveXmpPaths = true
 
             for await result in group {
                 allPhotoSets.append(contentsOf: result.photoSets)
                 totalScanned += result.scannedFileCount
                 totalIgnored += result.ignoredFileCount
                 failedDirs.append(contentsOf: result.failedDirectories)
+                if let xmpPaths = result.xmpPaths {
+                    combinedXmpPaths.formUnion(xmpPaths)
+                } else {
+                    allHaveXmpPaths = false
+                }
             }
 
             // Sorting moved to the ViewModel (scanSourceDirectories) so the
@@ -416,7 +430,8 @@ struct FileScanner: Sendable {
                 photoSets: allPhotoSets,
                 scannedFileCount: totalScanned,
                 ignoredFileCount: totalIgnored,
-                failedDirectories: failedDirs
+                failedDirectories: failedDirs,
+                xmpPaths: allHaveXmpPaths ? combinedXmpPaths : nil
             )
         }
     }

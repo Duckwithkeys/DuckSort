@@ -639,4 +639,93 @@ struct PerformanceEnhancementsTests {
         #expect(vm.filteredPhotoSets[vm.focusedPhotoIndex].id == sets[2].id)
         await vm.waitForPendingEdits()
     }
+
+    @Test("MetadataReader reads embedded XMP tags directly via CGImageMetadata")
+    func metadataReaderExtractsEmbeddedXMPDirectly() throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("embedded_xmp.jpg")
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 32,
+            height: 24,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 24))
+        let image = try #require(ctx.makeImage())
+
+        let xmpXML = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about=""
+            xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+            xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+            xmlns:dc="http://purl.org/dc/elements/1.1/"
+            xmlns:lr="http://ns.adobe.com/lightroom/1.0/"
+            xmp:Rating="4"
+            xmp:CreateDate="2026-06-15T14:30:00"
+            xmpDM:pick="1">
+           <dc:subject><rdf:Bag><rdf:li>Street</rdf:li><rdf:li>Tokyo</rdf:li></rdf:Bag></dc:subject>
+           <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|Japan|Shibuya</rdf:li></rdf:Bag></lr:hierarchicalSubject>
+           <dc:description><rdf:Alt><rdf:li xml:lang="fr">Soiree</rdf:li><rdf:li xml:lang="x-default">Blue hour crossing</rdf:li></rdf:Alt></dc:description>
+          </rdf:Description>
+         </rdf:RDF>
+        </x:xmpmeta>
+        """
+        let meta = try #require(CGImageMetadataCreateFromXMPData(Data(xmpXML.utf8) as CFData))
+
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImageAndMetadata(dest, image, meta, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let snapshot = MetadataReader().metadata(for: url)
+        #expect(snapshot.rating == 4)
+        #expect(snapshot.pick == 1)
+        #expect(snapshot.caption == "Blue hour crossing")
+        #expect(snapshot.keywords.isSuperset(of: ["Street", "Tokyo", "Places|Japan|Shibuya", "Shibuya"]))
+        #expect(snapshot.captureDate != nil)
+    }
+
+    @Test("SQLiteMetadataCache parallel batchStore and batchLookup round-trip 80 entries")
+    func sqliteParallelBatchRoundTrip() throws {
+        let dir = try TempDir.make()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = SQLiteMetadataCache(databaseURL: dir.appendingPathComponent("cache.sqlite"))
+
+        var storeRows: [(mediaURL: URL, xmpURL: URL?, entry: CachedPhotoMetadataEntry)] = []
+        var lookupItems: [(id: UUID, mediaURL: URL, xmpURL: URL?)] = []
+        var expectedByID: [UUID: String] = [:]
+
+        for i in 0..<80 {
+            let mediaURL = dir.appendingPathComponent("P_\(i).jpg")
+            try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: mediaURL)
+            let id = UUID()
+            let cam = "Cam-\(i)"
+            expectedByID[id] = cam
+            var snap = MetadataSnapshot()
+            snap.cameraModel = cam
+            let entry = CachedPhotoMetadataEntry(
+                metadata: snap,
+                sidecarTags: ["Tag\(i)"],
+                sidecarRating: (i % 5) + 1,
+                sidecarPick: (i % 2 == 0) ? 1 : 0,
+                sidecarDescription: "Desc \(i)"
+            )
+            storeRows.append((mediaURL, nil, entry))
+            lookupItems.append((id, mediaURL, nil))
+        }
+
+        cache.batchStore(storeRows)
+        let hits = cache.batchLookup(items: lookupItems)
+        #expect(hits.count == 80)
+        for (id, expectedCam) in expectedByID {
+            #expect(hits[id]?.metadata.cameraModel == expectedCam)
+        }
+    }
 }

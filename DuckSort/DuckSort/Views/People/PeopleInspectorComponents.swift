@@ -190,9 +190,7 @@ struct PeoplePhotoCanvas: View {
         .task(id: photo.id) {
             let targetURL = photo.preferredPreviewURL
             if imageLoader.loadedURL != targetURL || imageLoader.loadError != nil {
-                imageLoader.image = nil
-                imageLoader.loadedURL = nil
-                imageLoader.loadError = nil
+                imageLoader.reset()
             }
             if failedURL != targetURL {
                 failedURL = nil
