@@ -455,6 +455,32 @@ Instant arrow-key filmstrip scrubbing on 5,000+ photo shoots, elimination of mai
 
 ---
 
+## [v2.4.2] — 2026-12-31
+
+Major 10,000+ photo performance release eliminating hidden main-thread churn during culling, cutting cold and warm metadata load times, speeding up People face scanning, and keeping `tags.json` lean across rescans.
+
+### ⚡ Culling, Grid & Viewer Responsiveness
+
+- **Instant Reject & Advance (`X`):** Fixed a double-run derived update bug, added an in-place removal path when no flag filter is active, used O(1) index lookups, and stopped running spring animations over 10,000-item lists or while the Large Image Viewer is open.
+- **O(K) Grid Clicks & Clears:** Plain grid clicks and selection clears now update only the changed photos instead of copying the entire library array twice.
+- **Smoother 4K/8K Viewer & Hidden UI Freeze:** The Large Image Viewer now normalizes decoded frames to GPU-native 32-bit BGRA off the main thread, checks EXIF orientation only for HEIF containers, coalesces loader publishes, skips redundant reloads on unchanged cached frames, freezes hidden sidebar diffs while open, and guards `WindowConfigurator` against repeated configuration dispatches.
+- **Faster Warm Grid Scrolling:** `ThumbnailView` now returns immediately on an exact RAM cache hit without dispatching a redundant disk `stat()`.
+
+### 🚀 Faster Library Loads & Insights
+
+- **Instant Insights Sheet:** `computeInsights()` now runs once when opening the Insights sheet instead of re-aggregating 10,000 photos on every UI redraw while open.
+- **Faster Cold & Warm Metadata Pipeline:** Queries embedded XMP tags directly via `CGImageMetadataCopyTagWithPath` instead of serializing EXIF to XML and re-parsing with `XMLParser`, splits `SQLiteMetadataCache` lookups/stores into lock-minimal phases with parallel `stat()` and JSON work for large batches, carries discovered `.xmp` paths from `FileScanner` to skip missing sidecars and double reads, mutates `photoMetadata` in place to eliminate Copy-on-Write clones, and moves post-scan sorting off the main actor.
+- **No More Bloated `tags.json`:** Stopped persisting ephemeral photo-UUID assignments into `tags.json` (XMP sidecars and SQLite remain the path-keyed durable source of truth), pre-sorted category tags once in `TagStore`, and kept legacy `tags.json` files loading cleanly.
+
+### 🧠 People, Face Scanning & Background Polish
+
+- **Faster YuNet & Recognizer Pipeline:** Reuses preallocated `CGContext`, planar buffers, and `MLMultiArray` inputs using Accelerate (`vImage`/`vDSP`) instead of allocating scratch buffers per tile, and reads dense Float32/Float16 outputs directly (with `Float16` pointer conversion gated to Apple Silicon so Intel builds remain clean).
+- **Non-Blocking People Reviews & Faster Restore:** Stopped bumping `confirmationRevision` on unconfirmed face updates (eliminating O(N²) `pendingConfirmedTagCount()` scans during background analysis), added a `faceToPhotoID` reverse map, moved `.plist`/`groups.json`/`index` writes onto a utility queue, batched scan UI publishes, cached `modelIdentity` by per-file `stat()` bundle signatures, parallelized `restoreAll`, and consolidated `PeopleWorkspace` passes into a cached snapshot.
+- **Background Polish:** Reused cached thumbnails and fast RAW previews in `VisionEngineActor`, moved `DiskThumbnailCache` launch scans/eviction/clearing off the actor executor, switched `PreFlightVisualizerView` to `LazyVStack` with an O(1) child map and cached `totalFilesCount`, and trimmed unused `FaceClusteringService` helpers.
+- **Verified Test Suite:** All **306 tests across 44 suites** passing.
+
+---
+
 ### How to Upgrade
 
 1. Open **DuckSort → Check for Updates…** (or **Settings → Updates → Check for Updates**), or download directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
