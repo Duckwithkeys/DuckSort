@@ -1,17 +1,19 @@
 # DuckSort
 
-A native macOS app for fast photo culling, tagging, and bulk file routing — built in Swift, with Zstandard (`zstd`) for compressed face-example exports plus bundled Perl and ExifTool for optional embedded metadata on copy.
+A native macOS app for fast photo culling, on-device face recognition, tagging, and bulk file routing — built in Swift 6, with Zstandard (`zstd`) for compressed face-example exports plus bundled Perl and ExifTool for optional embedded metadata on copy.
+
+> **Currently v2.4.2** — built for 10,000+ photo shoots with GPU-direct 120 Hz zooming, instant arrow-key scrubbing, local on-device **People** face recognition, built-in 1-click GitHub Releases updates, and deep [**DuckDevelop**](https://github.com/Duckwithkeys/DuckDevelop) integration. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 Drag a folder of photos onto DuckSort, review them at full resolution, tag or rate what you keep, and export with one click using configurable routing rules that organize everything into folders by camera model, lens, date, tag category, EXIF data, or custom text.
 
-> **Companion App — [DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop):** DuckSort and DuckDevelop are buddy macOS apps built to work together. Cull, tag, and organize in **DuckSort**, then open any RAW/JPEG straight into **DuckDevelop** (a fast, open-source Metal RAW developer powered by RAWmakase) — edits save as `.duckdevelop` sidecars alongside your XMPs, and DuckSort displays the edited badge automatically.
+> **Companion App — [DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop):** DuckSort and DuckDevelop are buddy macOS apps built to work together. Cull, tag, and organize in **DuckSort**, then press **`D`** (customizable) or click **DuckDevelop** to open any RAW/JPEG straight into **DuckDevelop** (a fast, open-source Metal RAW developer powered by RAWmakase) — edits save as `.duckdevelop` and `.duckdevelop-fx` sidecars alongside your XMPs, and DuckSort displays the edited badge automatically.
 
 ---
 
 ## Quick Start
 
 1. **Open** DuckSort from your Applications folder.
-2. **Add a source folder** — use the toolbar "Add Source" button (`⇧⌘O`), or drag-and-drop a folder of photos directly onto the grid.
+2. **Add a source folder** — use the toolbar "Add Source" button (`⌘O`, customizable), or drag-and-drop a folder of photos directly onto the grid.
 3. **Review & cull** — scan through your photos in the thumbnail grid, zoom into full resolution with `Space` / `Return`, and flag the ones you want to keep.
 4. **Organize** — apply tag packs (think "Wedding", "Portraits", "Cars") using keyboard shortcuts or the tag manager, rate photos, and set pick/reject status.
 5. **Choose a destination** — click "Destination…" in the toolbar and pick where your organized files should go.
@@ -27,12 +29,13 @@ stops the batch and leaves earlier completed exports in place.
 
 ## Core Features
 
-### Fast, Native UI
-- Edge-to-edge grid with zero-flicker RAM thumbnail hits, smooth scrolling, and trackpad haptic feedback
-- Dark / Light mode that follows your macOS system preference
-- Full-screen image viewer with **120 Hz cursor-anchored trackpad pinch/scroll zoom**, two-finger momentum panning clamped to photo edges, double-click `Fit ↔ 1:1` toggle, filmstrip navigation, and metadata inspector (`I`)
-- **Instant high-res settle pop-in**: flip rapidly through bursts with arrow keys without stutter, then immediately pop in a sharp `4096 px` image (and auto-upgrade to `8192 px` when zooming past `1.75×`) the moment you pause
-- **Fujifilm (`X-H2S`, `X-T5`, `X100VI`) & RAW Fast Lanes**: POSIX `pread()` reads just a 64 KB slice of `.RAF` files for Stage-1 thumbnails and 96 KB + CFA sensor dimensions for instant EXIF without invoking `RawCamera.bundle`, lightweight hardware-backed buffers for 10-bit `.HIF` files, plus fast embedded preview extraction for TIFF RAWs and Canon `.CR3`
+### Fast, Native UI (Built for 10,000+ Photo Shoots)
+- Edge-to-edge grid with **GPU-native 32-bit BGRA thumbnails** normalized off the main thread, zero-`stat()` RAM cache hits, smooth scrolling, and trackpad haptic feedback
+- Dark / Light mode that follows your macOS system preference, with native toolbar styling and compact contact-sheet mode
+- Full-screen image viewer with **120 Hz GPU-direct `CALayer` / `CATransform3D` zoom & pan** (>700× fewer SwiftUI invalidations), two-finger momentum panning clamped to photo edges, cursor-anchored double-click `Fit ↔ 1:1` toggle using true sensor dimensions, **O(1) recycled AppKit `CALayer` filmstrip** (~30 live cells for any library size), and collapsible metadata inspector (`I`)
+- **Instant arrow-key scrubbing + high-res settle**: hold arrow keys to scrub through bursts immediately via a dedicated `.userInteractive` preview pipeline and 250-photo RAM preview cache, then snap smoothly to crisp `4096 px` full resolution ~0.75 s after pausing (auto-upgrading to `8192 px` when zooming past `1.75×`)
+- **10,000-photo culling & metadata speed**: O(1) in-place Reject & Advance (`X`), O(K) grid selection updates, direct `CGImageMetadataCopyTagWithPath` embedded XMP reads, parallel batched SQLite cache lookups/stores, and **EXIF filtering** by camera model, lens, and focal length from the filter popover
+- **Fujifilm (`X-H2S`, `X-T5`, `X100VI`) & RAW Fast Lanes**: POSIX `pread()` reads just a 64 KB slice of `.RAF` files for Stage-1 thumbnails and 96 KB + CFA sensor dimensions for instant EXIF without invoking `RawCamera.bundle`, lightweight hardware-backed buffers for 10-bit `.HIF` files, plus overflow-safe embedded preview extraction for TIFF RAWs and Canon `.CR3`
 - **Live Folder Watcher & Write-Through SQLite Cache**: automatically detects added/edited/removed files on disk and keeps your EXIF/XMP cache warm as you cull so reopening shoots is instant
 - Drag-and-drop source folders directly onto the grid
 
@@ -40,8 +43,8 @@ stops the batch and leaves earlier completed exports in place.
 Automatically groups RAW + HEIF + JPEG variants and sidecar files (`.photo-edit`, `.duckdevelop`, `.duckdevelop-fx`, `.xmp`) into unified sets so you're always reviewing a complete family — not individual files. Namespace-aware XMP patching preserves unrelated sidecar metadata, detects conflicting sidecars before editing or exporting, supports **Move Undo** and **Copy/Paste Tags (`⌥⌘C` / `⌥⌘V`)**, and uses collision-safe destination naming so exports never silently overwrite existing photos.
 
 ### Tag Packs & Routing Rules
-- **Tag Packs**: Pre-built category/tag presets (Wedding, Portraits, Cars, Apparel, etc.) plus full support for custom packs with colored chips, icons, and per-tag keyboard shortcuts. Switch packs on the fly with a global hotkey.
-- **Routing Rules**: Build export rules that route photos into nested folder hierarchies based on camera model, lens, date, tag category, EXIF data (ISO, aperture, shutter speed), star rating, pick status, or custom text. Apply "Copy" or "Move" to bulk-organize hundreds of files at once.
+- **Tag Packs**: Pre-built category/tag presets (Wedding, Portraits, Cars, Apparel, etc.) plus full support for custom packs with colored chips, icons, sidebar tag search, A–Z sorting, category moves, and per-tag keyboard shortcuts. Switch packs on the fly with a global hotkey.
+- **Routing Rules**: Build export rules that route photos into nested folder hierarchies based on camera model, lens, date, tag category, EXIF data (ISO, aperture, shutter speed), star rating, pick status, or custom text. Toggle **Sort originals into subfolders** off to keep one flat copy of your RAWs + sidecars without duplicating large RAW files across multi-person photos, and track rules live from the Grid toolbar menu. Apply "Copy" or "Move" to bulk-organize hundreds of files at once.
 
 ### AI Auto-Tagging
 Image classification uses Apple Vision on your Mac. For face review, open **People** and click **Download YuNet 1280 + AuraFace** (about 242 MB). Allow about 800 MB of free space during installation. DuckSort downloads two model archives from GitHub and verifies them before activating the pair. Photos and face examples stay on your Mac. You can review offline after installation.
@@ -50,7 +53,7 @@ In **Settings → Mode Switching → People**, use **Verify and Repair Models** 
 
 ### People workspace
 
-Once a model folder is configured, DuckSort scans the loaded library in the background. Open **People** from the toolbar or People menu to pause or resume. New photos get a quick Apple Vision pass first. YuNet then checks them for additional faces. The rate and remaining time apply to the current pass. For an existing YuNet library, DuckSort runs only the missing Vision pass.
+Once a model folder is configured, DuckSort scans the loaded library in the background using Accelerate (`vImage`/`vDSP`) preprocessing for YuNet and Apple Silicon `cblas_sgemv` matrix matching for AuraFace embeddings so suggestions stay responsive even with 20,000+ confirmed faces. Open **People** from the toolbar or People menu to pause or resume. New photos get a quick Apple Vision pass first. YuNet then checks them for additional faces. The rate and remaining time apply to the current pass. For an existing YuNet library, DuckSort runs only the missing Vision pass.
 
 Each photo keeps one list of faces. The second pass appends new detections without moving existing boxes, renumbering them or changing their confirmations. DuckSort compares box positions and, when available, the eye and nose positions. These checks are approximate, especially for nearby faces. Each completed pass is saved so reopening skips that work.
 
@@ -103,7 +106,15 @@ Reopening a source restores completed photos even when analysis is paused. DuckS
 Camera & lens pairing stats, focal-length / aperture / ISO distributions, and shutter-speed histograms — all drawn with SwiftUI Canvas (no Charts framework). See which gear combinations produce the most picks.
 
 ### DuckDevelop Integration (Companion App)
-DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop)**, a lightweight native macOS RAW editor built on RAWmakase's Metal engine. Open any photo directly into DuckDevelop from the top toolbar, Large Image Viewer, or right-click (**Open in DuckDevelop** / **Reveal in Finder** across Grid, Filmstrip, and Large Viewer) — edits are saved non-destructively as `.duckdevelop` and `.duckdevelop-fx` sidecars next to your XMPs, and DuckSort reflects edited status automatically with amber wand badges. Export developed photos in **JPEG**, **HEIF (`.heic`)**, **TIFF**, **PNG**, or **JPEG XL** via Export Rules or **Export Flagged via DuckDevelop**, with optional lossless embedded XMP metadata while keeping originals untouched.
+DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/DuckDevelop)**, a lightweight native macOS RAW editor built on RAWmakase's Metal engine. Open any photo directly into DuckDevelop with **`D`** (customizable), from the top toolbar, Large Image Viewer, or right-click (**Open in DuckDevelop** / **Reveal in Finder** across Grid, Filmstrip, and Large Viewer) — edits are saved non-destructively as `.duckdevelop` and `.duckdevelop-fx` sidecars next to your XMPs, and DuckSort reflects edited status automatically with amber wand badges.
+
+Export developed photos in **JPEG (`.jpg`)**, **HEIF (`.heic`)**, **16-bit TIFF (`.tif`)**, or **JPEG XL (`.jxl`)** via Export Rules or **Export Flagged via DuckDevelop**, with optional lossless embedded XMP metadata while keeping originals untouched:
+- **Flat Deduplicated Developed Folder**: generate a single deduplicated copy of every developed photo (with embedded XMP/IPTC keywords) ready to drag straight into Apple Photos alongside optional per-person sorted delivery folders (e.g. `Game One Edited/` + `Game One Edited Sorted/Alex/`).
+- **Keep Originals Flat (Zero Duplicate RAWs)**: disable **Sort originals into subfolders** to keep a single flat copy of RAWs and edit sidecars while routing developed outputs into per-person folders.
+- **Render-Once, Stamp-Once Fan-Out**: multi-person photos are rendered by DuckDevelop and XMP-stamped once off the main thread, then distributed via collision-safe parallel copies with live progress and clean cancellation.
+
+### Built-In Software Updates
+Check for new releases right from **DuckSort → Check for Updates…** or **Settings → Updates** (automatic launch checks enabled by default). Click **Install & Relaunch** to download, verify, swap in place with rollback protection, and relaunch automatically — or download the `.dmg` directly from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
 
 ---
 
@@ -111,17 +122,18 @@ DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/Duc
 
 | Action | Shortcut |
 |---|---|
-| Add source folder | `⇧⌘O` |
+| Add source folder | `⌘O` *(customizable)* |
 | Import files | `⇧⌘I` |
-| Choose destination | `⇧⌘D` |
-| Open viewer (grid) | `Space`, `Return`, `I` |
+| Open in DuckDevelop | `D` *(customizable)* |
+| Open viewer / Compare selected (grid) | `Space`, `Return`, `I` |
 | Navigate photos | Arrow keys |
 | Toggle inspector (viewer) | `I` |
 | Toggle selection of focused photo | `S` |
 | Clear selection (grid) | `Esc`, `Delete` |
 | Zoom in / out (viewer) | Trackpad pinch, scroll wheel, or double-click (cursor-anchored) |
+| Apply People tags (focused photo) | `P` |
+| Review faces in People | `⇧P` |
 | Copy / Paste tags | `⌥⌘C` / `⌥⌘V` |
-| Toggle sidebar | `⌥⌘S` |
 | Select all visible | `⌘A` |
 | Undo / Redo culling | `⌘Z` / `⇧⌘Z` |
 | Rate a photo (1–5) | Keys `1`–`5` |
@@ -130,9 +142,9 @@ DuckSort pairs directly with **[DuckDevelop](https://github.com/Duckwithkeys/Duc
 | Reject & advance | `X` |
 | Clear pick flag | `U` |
 | Cycle tag category (viewer) | `[` / `]` |
-| Edit in Photomator (viewer) | `E` |
 | Toggle Advanced EXIF | `⇧⌘E` |
-| Activity Console | `⇧⌘C` |
+| Activity Console | `⌥⌘L` |
+| Show Welcome Guide | `⌘/` |
 | Settings | `⌘,` |
 | Close viewer | `Esc`, `Space`, `Return` |
 
@@ -158,9 +170,10 @@ Repeat after removing the Swift package's `.build` directory.
 ```bash
 cd DuckSort
 MetadataHelper/prepare-stamping.sh
-swift build    # Build the package
-swift run      # Run the app
-swift test     # Run the test suite
+swift build                      # Build the package
+swift run                        # Run the app
+swift test                       # Run the test suite
+python3 -B scripts/check_repo.py # Verify Xcode project & changelog stay in sync
 ```
 
 ### Packaging for distribution
@@ -176,13 +189,14 @@ swift test     # Run the test suite
 | Layer | What it does |
 |---|---|
 | **Models** | `PhotoSet`, `TagPack`, `ExportPathRule`, `UserPreferences` — core data types |
-| **ViewModels** | `PhotoLibraryViewModel`, `CullingUndoManager`, `FolderTreeIndex`, `InsightsCalculator` — central state, undo/redo, O(1) folder indexing, and EXIF analytics |
-| **Views** | SwiftUI: grid, sidebar, viewer, insights, pre-flight visualizer, and Settings panes |
-| **Utilities / AI** | Vision-based auto-tagging, face clustering, Neural Engine optimization |
-| **Utilities / Cache** | Two-tier thumbnail cache (memory LRU with zero-`stat()` `peekImage` + direct ImageIO disk JPEG, 500 MB budget) and POSIX `pread()` RAW preview extractor (`.RAF`, `.CR3`, TIFF RAWs) |
-| **Utilities / Transfers** | Collision-safe routed copy/move with EXIF-aware path templating, symlink containment, sidecar writing, move undo, and optional embedded metadata stamping (`MetadataStamper`) |
-| **Utilities / Metadata** | EXIF reading (with instant `.RAF` header/CFA fast lane), WAL-mode `SQLiteMetadataCache` with write-through updates, namespace-aware XML XMP sidecar import/patching/export, EXIF privacy sanitization, VCard IPTC profiles |
-| **Tests** | Swift Testing suites covering keyboard workflows, scanning, caching, routing, destination containment, and XMP sidecars |
+| **ViewModels** | `PhotoLibraryViewModel`, `PeopleReview`, `CullingUndoManager`, `FolderTreeIndex`, `InsightsCalculator` — central state, local face review, undo/redo, O(1) folder indexing, and EXIF analytics |
+| **Views** | SwiftUI + AppKit bridges: GPU `CALayer` grid/viewer/filmstrip, sidebar, People workspace, insights, pre-flight visualizer, and Settings panes |
+| **Utilities / AI** | Vision-based auto-tagging, vectorized YuNet + AuraFace (`cblas_sgemv`) recognition, Neural Engine optimization |
+| **Utilities / Cache** | Two-tier GPU-native BGRA thumbnail cache (memory LRU with zero-`stat()` `peekImage` + off-actor ImageIO disk JPEG, 500 MB budget), 250-photo viewer preview cache, and POSIX `pread()` RAW preview extractor (`.RAF`, `.CR3`, TIFF RAWs) |
+| **Utilities / Transfers** | Collision-safe routed copy/move with EXIF-aware path templating, flat originals & flat/sorted DuckDevelop companion exports, symlink containment, sidecar writing, move undo, and optional embedded metadata stamping (`MetadataStamper`) |
+| **Utilities / Metadata** | EXIF reading (with instant `.RAF` header/CFA fast lane), direct `CGImageMetadataCopyTagWithPath` embedded XMP reads, WAL-mode parallel `SQLiteMetadataCache` with write-through updates, namespace-aware XML XMP sidecar import/patching/export, EXIF privacy sanitization, VCard IPTC profiles |
+| **Utilities / Updates** | Zero-dependency GitHub Releases updater (`AppUpdateService`) with 1-click verified in-place **Install & Relaunch** |
+| **Tests** | Swift Testing suites (**306 tests across 44 suites**) covering keyboard workflows, People matching, scanning, caching, routing, destination containment, XMP sidecars, and performance benchmarks |
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history, or download the latest build from [GitHub Releases](https://github.com/Duckwithkeys/DuckSort/releases).
 
