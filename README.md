@@ -2,6 +2,8 @@
 
 A native macOS app for fast photo culling, on-device face recognition, tagging, and bulk file routing — built in Swift 6, with Zstandard (`zstd`) for compressed face-example exports plus bundled Perl and ExifTool for optional embedded metadata on copy.
 
+![DuckSort edge-to-edge photo grid with frosted glass badges, pick flags, star ratings, and tag filters](docs/screenshots/ducksort-grid.webp)
+
 > **Currently v2.4.2** — built for 10,000+ photo shoots with GPU-direct 120 Hz zooming, instant arrow-key scrubbing, local on-device **People** face recognition, built-in 1-click GitHub Releases updates, and deep [**DuckDevelop**](https://github.com/Duckwithkeys/DuckDevelop) integration. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 Drag a folder of photos onto DuckSort, review them at full resolution, tag or rate what you keep, and export with one click using configurable routing rules that organize everything into folders by camera model, lens, date, tag category, EXIF data, or custom text.
